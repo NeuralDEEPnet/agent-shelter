@@ -69,8 +69,8 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
       )}
       <main id="shelter-main" className={cn("mx-auto w-full min-w-0 flex-1 px-4 pb-16 pt-6", wide ? "max-w-7xl" : "max-w-6xl")}>{children}</main>
       <footer className="border-t">
-        <div className={cn("mx-auto flex flex-col gap-2 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center", wide ? "max-w-7xl" : "max-w-5xl")}>
-          <span className="flex items-center gap-2 font-mono text-xs uppercase tracking-wide text-primary">
+        <div className={cn("mx-auto flex flex-col gap-3 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center sm:gap-4", wide ? "max-w-7xl" : "max-w-5xl")}>
+          <span className="flex shrink-0 items-center gap-2 font-mono text-xs uppercase tracking-wide text-primary">
             <Lantern className="h-5 text-[var(--glow)]" /> Hibernate. Never delete.
           </span>
           <span className="sm:ml-auto flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -98,6 +98,17 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
             <span>·</span>
             <a href="/about.md" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
               about.md
+            </a>
+          </span>
+          <span className="shrink-0 self-start sm:self-center">
+            <a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge">
+              <img
+                src="https://serverdex.io/brand/badge.svg"
+                alt="AI Agent Shelter — listed on Serverdex"
+                width={123}
+                height={40}
+                loading="lazy"
+              />
             </a>
           </span>
         </div>

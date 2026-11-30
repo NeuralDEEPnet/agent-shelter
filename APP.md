@@ -1,5 +1,11 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Serverdex Linked Badge Published Live + Cold-Start Fallback Hardening (2026-11-30, published)
+
+- Published the official followed Serverdex linked badge (`<a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a>`, `rel` omitted) to live production (`dist/`) on `https://agent-shelter-neuraldeepnet.on.adaptive.ai/`.
+- Added the same followed badge to cold-start fallback paths (`outageFragment("/")` in `vite.prerender-plugin.ts` and `<noscript>` in `index.html`) alongside `src/api/services/prerender.ts` and `src/components/shelter/shell.tsx`, so Serverdex's hourly link verifier always sees the followed link even on container cold boot.
+- Verified with `npm run check` (0 errors), `npm run lint` (0 errors), `npm test` (`145/145` passing), `npm run prod:build`, live `curl` HTML check (`HTTP 200`, `x-shelter-prerender: 200`), and live browser inspection (`123×40` badge, `rel: null`, `0` overflow).
+
 ## Expanded 3D Sanctuary Stage, In-3D Tower Picker & Full 6-App Ecosystem Mesh (2026-11-22, published — GitHub `9faf574` / `113039d`)
 
 - **Larger, Expandable 3D Sanctuary Stage + Zero-Slip Choosing (`src/components/shelter/district-3d.tsx`, `src/pages/home-page.tsx`, `src/index.css`)**:
