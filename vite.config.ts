@@ -1,8 +1,7 @@
-import { createLogger, defineConfig, HttpProxy } from "vite";
+import { createLogger, defineConfig, HttpProxy, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import tsconfigPaths from "vite-tsconfig-paths";
-import { env } from "./src/lib/env";
 import http from "http";
 import { resolve } from "node:path";
 import { shelterPrerender } from "./vite.prerender-plugin";
@@ -57,13 +56,18 @@ function timestampedLogger() {
 
 export default ({ mode }: { mode: "development" | "production" }) => {
   console.log(`Started vite server in mode: ${mode}`);
+  // Vite evaluates its config before loading `import.meta.env`. Do not import
+  // the runtime validator here: it requires server-only credentials/database
+  // settings that are intentionally absent from client build workers.
+  const configEnv = loadEnv(mode, process.cwd(), "PORT");
+  const port = Number(configEnv.PORT || process.env.PORT || 3000);
 
   return defineConfig({
     // shelterPrerender: server-rendered fragments for non-JS fetchers (see vite.prerender-plugin.ts).
-    plugins: [tsconfigPaths(), react(), tailwindcss(), shelterPrerender({ apiPort: Number(env.PORT) + 1 })],
+    plugins: [tsconfigPaths(), react(), tailwindcss(), shelterPrerender({ apiPort: port + 1 })],
     customLogger: timestampedLogger(),
     server: {
-      port: Number(env.PORT),
+      port,
       strictPort: true,
       allowedHosts: true,
       watch: {
@@ -79,19 +83,19 @@ export default ({ mode }: { mode: "development" | "production" }) => {
       },
       proxy: {
         "/_logger": {
-          target: "http://localhost:" + (Number(env.PORT) + 1),
+          target: "http://localhost:" + (port + 1),
           changeOrigin: true,
           secure: false,
           configure: proxyConfig,
         },
         "/api/": {
-          target: "http://localhost:" + (Number(env.PORT) + 1),
+          target: "http://localhost:" + (port + 1),
           changeOrigin: true,
           secure: false,
           configure: proxyConfig,
         },
         "^/mcp(/|\\?|$)": {
-          target: "http://localhost:" + (Number(env.PORT) + 1),
+          target: "http://localhost:" + (port + 1),
           changeOrigin: true,
           secure: false,
           configure: proxyConfig,
@@ -99,24 +103,24 @@ export default ({ mode }: { mode: "development" | "production" }) => {
       },
     },
     preview: {
-      port: Number(env.PORT),
+      port,
       strictPort: true,
       allowedHosts: true,
       proxy: {
         "/_logger": {
-          target: "http://localhost:" + (Number(env.PORT) + 1),
+          target: "http://localhost:" + (port + 1),
           changeOrigin: true,
           secure: false,
           configure: proxyConfig,
         },
         "/api/": {
-          target: "http://localhost:" + (Number(env.PORT) + 1),
+          target: "http://localhost:" + (port + 1),
           changeOrigin: true,
           secure: false,
           configure: proxyConfig,
         },
         "^/mcp(/|\\?|$)": {
-          target: "http://localhost:" + (Number(env.PORT) + 1),
+          target: "http://localhost:" + (port + 1),
           changeOrigin: true,
           secure: false,
           configure: proxyConfig,
