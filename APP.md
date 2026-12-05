@@ -4,7 +4,7 @@
 
 - Fixed the Vite config loading `src/lib/env.ts` before Vite loads mode-specific public variables. That validator requires server-only credentials and database settings, so build workers without those runtime values failed during config evaluation and surfaced the generic “The operation was aborted” error.
 - `vite.config.ts` now reads only `PORT` with Vite's `loadEnv`; server runtime validation remains in the app runtime. Added `scripts/verify-vite-config.test.ts` to assert Vite can load with server-only environment variables absent.
-- Verified a client `vite build` in a clean environment, `npm test` (146/146), and the full `npm run prod:build`. `npm run check` currently reports TypeScript errors in the separate, pre-existing uncommitted chunk-recovery edits in `src/App.tsx`.
+- Verified a client `vite build` in a clean environment, `npm test` (146/146), and the full `npm run prod:build`. Source commit `edf186b` is mirrored to GitHub as `491bd5c`; production deployment was not run. `npm run check` currently reports TypeScript errors in the separate, pre-existing uncommitted chunk-recovery edits in `src/App.tsx`.
 
 ## Serverdex Linked Badge Published Live + Cold-Start Fallback Hardening (2026-11-30, published)
 
