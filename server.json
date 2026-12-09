@@ -8,7 +8,7 @@
     "source": "github"
   },
   "websiteUrl": "https://agent-shelter-neuraldeepnet.on.adaptive.ai",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "icons": [
     {
       "src": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/favicon.png",
@@ -27,7 +27,7 @@
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "tool": "hand-authored",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "build_info": {
         "timestamp": "2026-11-09T00:00:00Z",
         "note": "MCP is public and free; paid work is HTTP MPP only."
@@ -58,6 +58,11 @@
           "name": "ask",
           "paid": false,
           "summary": "Free questions per caller from the resident's daily stipend."
+        },
+        {
+          "name": "check_package",
+          "paid": false,
+          "summary": "Is this npm or PyPI package abandoned? Public registry signals only."
         },
         {
           "name": "list_commons",

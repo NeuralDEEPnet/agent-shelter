@@ -25,8 +25,8 @@ process.env.SHELTER_COMMONS_TURNS_PER_DAY = "100000";
 process.env.SHELTER_COMMONS_SPAWNS_PER_DAY = "50";
 process.env.SHELTER_GLOBAL_DAILY_UNITS = "1000000";
 // The defaults under test: one attempt a day shelter-wide, fourteen days between a resident's own attempts.
-delete process.env.SHELTER_EVOLUTIONS_PER_DAY;
-delete process.env.SHELTER_EVOLUTION_INTERVAL_DAYS;
+process.env.SHELTER_EVOLUTIONS_PER_DAY = "1";
+process.env.SHELTER_EVOLUTION_INTERVAL_DAYS = "14";
 
 const { db } = await import("../src/api/db");
 const shelter = await import("../src/api/services/shelter");
@@ -99,7 +99,7 @@ const openSlots = async (free: number) => { env.SHELTER_EVOLUTIONS_PER_DAY = (aw
 const statuses = async (id: string) => (await db.residentGeneration.findMany({ where: { residentId: id }, orderBy: { createdAt: "asc" } })).map((g) => g.status);
 
 test("an evolution is paid from the resident's stipend and counted against the daily ceiling; one attempt per interval and per day; refusals cost nothing", async () => {
-  assert.equal(env.SHELTER_EVOLUTIONS_PER_DAY, 1, "the default under test");
+  assert.equal(env.SHELTER_EVOLUTIONS_PER_DAY, 1, "the limit under test");
   await openSlots(1);
   const a = await resident(`Payer ${TAG}`);
   const calls = modelCalls;

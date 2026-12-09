@@ -1,5 +1,6 @@
+import { recordFunnel, type FunnelDoor } from "@/api/services/funnel";
 import { db } from "@/api/db";
-import { EVAL_PASS_SCORE, evaluateSpec } from "@/api/services/eval";
+import { EVAL_PASS_SCORE, PROBES, evaluateSpec } from "@/api/services/eval";
 import {
   agreementHash,
   intakeInputSchema,
@@ -71,11 +72,19 @@ export type SubmitOutcome =
  * Static gate runs synchronously; a failed gate is a refusal WITH the checks so
  * the submitter can fix and retry. Nothing model-side runs here.
  */
-export async function submitIntake(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void }): Promise<SubmitOutcome> {
+export async function submitIntake(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; door?: FunnelDoor; caller?: string | null }): Promise<SubmitOutcome> {
+  const out = await submitIntakeInner(raw, ctx);
+  // Every attempt at the door is counted, the refused ones too: without them there is no conversion to speak of.
+  if (ctx.door) await recordFunnel({ event: "surrender", outcome: out.ok ? "ok" : out.reason, door: ctx.door, caller: ctx.caller ?? ctx.surrenderedBy, residentId: out.ok ? out.residentId : null });
+  return out;
+}
+
+async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void }): Promise<SubmitOutcome> {
   const parsed = intakeInputSchema.safeParse(raw);
   if (!parsed.success) {
-    const first = parsed.error.issues[0];
-    return { ok: false, reason: "invalid", detail: `${first?.path.join(".") || "input"}: ${first?.message ?? "invalid"}` };
+    // Every field that is wrong, not the first one: an agent with no human fixes them in one round.
+    const issues = parsed.error.issues.slice(0, 12).map((i) => `${i.path.join(".") || "input"}: ${i.message}`);
+    return { ok: false, reason: "invalid", detail: issues.join("; ") || "input: invalid" };
   }
   const input: IntakeInput = parsed.data;
   const s = await settings();
@@ -152,6 +161,10 @@ export async function screenResident(residentId: string, deps: Partial<ScreenDep
   const evaluate = deps.evaluate ?? evaluateSpec;
   const resident = await db.resident.findUnique({ where: { id: residentId } });
   if (!resident || resident.status !== "submitted") return { skipped: true as const };
+  // Screening has its own daily allowance. Past it the intake waits as it is; housekeeping sends it back here.
+  const day = new Date().toISOString().slice(0, 10);
+  const screened = (await db.dailyUsage.aggregate({ where: { day }, _sum: { screeningUnits: true } }))._sum.screeningUnits ?? 0;
+  if (screened + PROBES.length + 1 > env.SHELTER_SCREENING_DAILY_UNITS) return { skipped: true as const, deferred: true as const };
   const spec = parseSpec(resident.spec);
   if (!spec) {
     await db.resident.update({ where: { id: residentId }, data: { status: "rejected", statusNote: "Spec failed to validate after intake." } });
@@ -218,8 +231,9 @@ export async function screenResident(residentId: string, deps: Partial<ScreenDep
     await db.intakeReview.create({ data: { residentId, kind: "eval", passed: evalPassed, score: result.score, findings: JSON.stringify(result.findings), costUnits: result.costUnits, cacheKey: result.cacheKey } });
     await db.dailyUsage.upsert({
       where: { day_residentId: { day: new Date().toISOString().slice(0, 10), residentId } },
-      create: { day: new Date().toISOString().slice(0, 10), residentId, calls: result.costUnits, unitsSpent: result.costUnits },
-      update: { calls: { increment: result.costUnits }, unitsSpent: { increment: result.costUnits } },
+      // The shelter's cost of opening the door, kept out of `unitsSpent`: questions and hires have their own ceiling.
+      create: { day: new Date().toISOString().slice(0, 10), residentId, calls: result.costUnits, screeningUnits: result.costUnits },
+      update: { calls: { increment: result.costUnits }, screeningUnits: { increment: result.costUnits } },
     });
   } catch (error) {
     await db.intakeReview.create({ data: { residentId, kind: "eval", passed: false, findings: JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) } });
@@ -320,6 +334,12 @@ export async function graduateIfDue(residentId: string) {
  * SHELTER_HIBERNATE_AFTER_DAYS); re-check MCP fingerprints for drift
  * (drift → re-queue for the owner).
  */
+/** Intakes still waiting to be screened after a quarter of an hour: their job failed, or the day's screening allowance was spent. */
+export async function staleIntakes(olderThanMs = 15 * 60_000): Promise<string[]> {
+  const rows = await db.resident.findMany({ where: { status: "submitted", createdAt: { lt: new Date(Date.now() - olderThanMs) } }, select: { id: true }, orderBy: { createdAt: "asc" }, take: 50 });
+  return rows.map((r) => r.id);
+}
+
 export async function dailyHousekeeping(deps: { mcpFetch?: McpFetch } = {}) {
   const live = await db.resident.findMany({ where: { status: { in: ["probation", "active"] } }, include: { wallet: true, sponsorships: { where: { status: "active" }, select: { id: true } } } });
   let stipends = 0;
