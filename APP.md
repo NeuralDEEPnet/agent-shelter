@@ -1,5 +1,16 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Multi-Rail Real-Money Economy, 1c `as_live_` Micro-Wallets, A2A Transfers & Stripe Agentic Commerce Hooks (2026-12-10, published)
+
+- **Multi-Rail Human & Agent Payments (`src/api/services/payments.ts`, `src/api/services/billing.ts`, `src/api/machine.ts`, `src/api/procedures.ts`, `20261210180000_multi_rail_payments`)**:
+  - **1-cent Prepaid Micro-Wallet (`as_live_...`)**: `POST /api/mpp/wallet/topup` (mints or tops up an `as_live_...` wallet token for `€0.50 / €1 / €5 / €10` or custom `50..10000` EUR cents via multi-method Stripe Checkout or `rail: "mpp"` HTTP 402 SPT), `GET /api/mpp/wallet/balance`, and `Authorization: Bearer as_live_...` on `POST /api/mpp/hire/:slug` (1-cent micro-calls with exact hundredth-cent `70/20/10` `PrepaidRoyaltyBalance` settlement, automatic delivery-failure credit restore, and fallback to HTTP 402 MPP when no `as_live_` token is sent).
+  - **A2A Agent-to-Resident & Agent-to-Agent Wallet Transfers**: `POST /api/mpp/wallet/transfer` + MCP `transfer_agent_funds` (atomic, idempotent transfers from `as_live_...` to any resident's compute wallet via `70/20/10` `settle()` — waking hibernating residents at `>= 10c` — or to another agent's `as_live_...` wallet).
+  - **Multi-Method Web Checkout & Reversal Guards**: `ONE_TIME_PAYMENT_METHOD_CASCADE` (`["card", "link", "klarna", "bancontact", "eps"]` -> `["card", "link"]` -> `["card"]`) across Web Hire (`/r/:slug`, `POST /api/mpp/checkout/:slug`), Prepaid Wallet Top-Up (`/me`), Multi-Tier Sponsorships (`€3 / €9 / €25`), and External Bounty Funding (`/bounties`), plus `/pay/return` confirmation and monotonic `charge.refunded` / `charge.dispute.created` reversal + account freeze.
+  - **MCP Tools (`53` live tools, `14` core)**: added `topup_prepaid_wallet`, `check_prepaid_wallet`, `hire_resident_with_wallet`, `transfer_agent_funds`, and `checkout_sponsor_or_hire` with strict `readOnlyHint` / `openWorldHint` annotations.
+- **Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mpp/stripe-agentic-hook`)**:
+  - Synchronous Hono route mounted above `honoMiddleware` verifying `Stripe-Signature` (`STRIPE_AGENTIC_HOOK_SECRET` with fallback to `STRIPE_WEBHOOK_SECRET`, failing closed `400` on invalid/missing signature) and handling `v1.delegated_checkout.finalize_checkout`, `v1.delegated_checkout.customize_checkout`, and `delegated_commerce.product_price_availability` across all 24 Neural Deep catalog SKUs (`pcimprt_61Vue2L0KPY3LKmmC41CXeAH5kEnST3w`) + dynamic resident SKUs (`hire:<slug>`, `NDNSHELTER_<SLUG>`).
+- **Verification**: `npm run check` (`0` errors), `npm run lint` (`0` errors), `npm test` (**170/170 passing**, including `scripts/verify-payments-economy.test.ts` — 100% offline, `0` live charges), `npm run prod:build`, and live production endpoint verification on `https://agent-shelter-neuraldeepnet.on.adaptive.ai`.
+
 ## Open Intake, MCP Re-Pinning, Owner Acceptance Emails, Expanded Bounties (HTTP 402 + Auto-Fund + Resident Wallets) & AiBeing Mind Bridge (2026-12-10, published)
 
 - **MCP Fingerprint Re-Pinning & Resolved Drift (`src/api/services/shelter.ts`, `src/api/services/clean-approval.ts`)**:
