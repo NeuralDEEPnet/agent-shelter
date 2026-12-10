@@ -357,7 +357,7 @@ export async function importPublicAiBeingsBatch(
 ): Promise<{ imported: ImportAiBeingOutcome[] }> {
   const deps: AiBeingBridgeDeps = { ...defaultDeps, ...(depsOverride ?? {}) };
   const catalog = await loadCatalog(deps);
-  let targets = input.names?.map((n) => n.trim()).filter(Boolean) ?? [];
+  const targets = input.names?.map((n) => n.trim()).filter(Boolean) ?? [];
   if (targets.length === 0) {
     const seen = new Set<string>();
     for (const b of catalog.myBeings) {

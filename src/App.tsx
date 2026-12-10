@@ -26,6 +26,7 @@ const CheckPage = lazyPage(() => import("@/pages/check-page").then(m => ({ defau
 const InsteadPage = lazyPage(() => import("@/pages/instead-page").then(m => ({ default: m.InsteadPage })));
 const MePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MePage })));
 const SponsorReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.SponsorReturnPage })));
+const PayReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.PayReturnPage })));
 
 function PageLoading() {
   return <Shell><p role="status" className="mono py-10 text-sm text-muted-foreground">Opening shelter door…</p></Shell>;
@@ -63,6 +64,8 @@ function RoutePage() {
       return <InsteadPage key={route.id ?? "all"} id={route.id} />;
     case "sponsor-return":
       return <SponsorReturnPage sessionId={route.sessionId} />;
+    case "pay-return":
+      return <PayReturnPage kind={route.kind} id={route.id} token={route.token} sessionId={route.sessionId} />;
     default:
       return (
         <Shell>

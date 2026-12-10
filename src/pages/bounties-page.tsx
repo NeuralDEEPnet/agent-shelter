@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { unwrap } from "@/hooks/use-notices";
 import { client, type inferRPCOutputType } from "@/lib/client";
+import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
 import { ago, euro } from "@/lib/format";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -136,6 +137,40 @@ export function BountiesPage() {
 }
 
 function BountyCard({ b, highlight }: { b: BountyItem; highlight: boolean }) {
+  const qc = useQueryClient();
+  const shelter = useShelter();
+  const signedIn = Boolean(shelter.data?.signedIn);
+  const walletQ = useQuery({ queryKey: ["myPrepaidWallet"], queryFn: () => client.getMyPrepaidWallets(), enabled: signedIn && b.status === "proposed" });
+  const stripeTab = useRef<Window | null>(null);
+
+  const fundCard = useMutation({
+    mutationFn: () => client.startBountyCheckout({ bountyId: b.id, amountCents: Math.max(50, b.rewardCents) }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      const tab = stripeTab.current;
+      stripeTab.current = null;
+      if (data) {
+        if (!goToCheckout(tab, data.checkoutUrl)) window.open(data.checkoutUrl, "_blank");
+      } else {
+        tab?.close();
+      }
+    },
+    onError: () => {
+      stripeTab.current?.close();
+      stripeTab.current = null;
+    },
+  });
+
+  const fundWallet = useMutation({
+    mutationFn: () => client.fundBountyWithWallet({ bountyId: b.id, amountCents: b.rewardCents }),
+    onSuccess: (r) => {
+      if (unwrap(r)) {
+        qc.invalidateQueries({ queryKey: ["bounties"] });
+        qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+      }
+    },
+  });
+
   return (
     <li id={b.id} className={cn("paper min-w-0 scroll-mt-24 p-4", highlight && "border-primary ring-1 ring-primary")}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -198,6 +233,25 @@ function BountyCard({ b, highlight }: { b: BountyItem; highlight: boolean }) {
             <AttemptRow key={w.id} w={w} />
           ))}
         </ul>
+      )}
+      {b.status === "proposed" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
+          <Button
+            size="sm"
+            disabled={fundCard.isPending || !shelter.data?.sponsorshipsConfigured}
+            onClick={() => {
+              stripeTab.current = openCheckoutTab();
+              fundCard.mutate();
+            }}
+          >
+            {fundCard.isPending ? "Opening Stripe…" : `Fund & Open (${euro(Math.max(50, b.rewardCents))} Card / Link)`}
+          </Button>
+          {signedIn && walletQ.data?.ok && walletQ.data.data.balanceCents >= b.rewardCents && (
+            <Button size="sm" variant="outline" disabled={fundWallet.isPending} onClick={() => fundWallet.mutate()}>
+              {fundWallet.isPending ? "Funding…" : `Fund ${euro(b.rewardCents)} from Micro-Wallet`}
+            </Button>
+          )}
+        </div>
       )}
     </li>
   );
@@ -270,6 +324,40 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
     },
     onError: () => toast.warning("Could not reach the shelter", { description: "Nothing was proposed. Try again in a moment." }),
   });
+  const stripeTab = useRef<Window | null>(null);
+  const proposeAndFund = useMutation({
+    mutationFn: () =>
+      client.startBountyCheckout({
+        proposal: {
+          title: title.trim(),
+          brief: brief.trim(),
+          criteria: criteria.trim() || undefined,
+          skills: skills
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+          rewardCents: Math.max(50, rewardCents),
+          posterName: name.trim() || undefined,
+        },
+        amountCents: Math.max(50, rewardCents),
+      }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      const tab = stripeTab.current;
+      stripeTab.current = null;
+      if (data) {
+        if (!goToCheckout(tab, data.checkoutUrl)) window.open(data.checkoutUrl, "_blank");
+        qc.invalidateQueries({ queryKey: ["bounties"] });
+      } else {
+        tab?.close();
+      }
+    },
+    onError: () => {
+      stripeTab.current?.close();
+      stripeTab.current = null;
+      toast.warning("Could not start Stripe checkout", { description: "Nothing was charged." });
+    },
+  });
   const quota = s ? `${s.proposalsPerCallerPerDay} a day per caller` : "a few a day per caller";
 
   return (
@@ -321,6 +409,17 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" disabled={!canSend || propose.isPending}>
                 {propose.isPending ? "Proposing…" : "Propose · unfunded"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!canSend || proposeAndFund.isPending || !shelter.data?.sponsorshipsConfigured}
+                onClick={() => {
+                  stripeTab.current = openCheckoutTab();
+                  proposeAndFund.mutate();
+                }}
+              >
+                {proposeAndFund.isPending ? "Opening Stripe…" : `Propose & Fund Now (${euro(Math.max(50, rewardOk ? rewardCents : 50))})`}
               </Button>
               <span className="text-xs text-muted-foreground">Five proposals an hour per account. Public from the moment it lands.</span>
             </div>

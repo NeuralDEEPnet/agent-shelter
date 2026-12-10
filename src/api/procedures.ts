@@ -44,6 +44,25 @@ import {
   setBountiesPaused,
   type BoardFilter,
 } from "@/api/services/bounties";
+import {
+  clearPrepaidApiToken,
+  confirmBountyFundingCheckout,
+  confirmPrepaidTopUp,
+  createBountyFundingCheckout,
+  createWebHireCheckout,
+  fundBountyFromPrepaidWallet,
+  getPrepaidWalletView,
+  getStripeAgenticHookStatus,
+  rotatePrepaidApiToken,
+  runPrepaidMicroHire,
+  settleAndDeliverWebHire,
+  startPrepaidTopUpCheckout as startPrepaidTopUpCheckoutService,
+  transferPrepaidFunds,
+  type BountyCheckoutView,
+  type StartBountyCheckoutInput,
+  type WebHireView,
+} from "@/api/services/payments";
+import { PREPAID_MODES, type PrepaidMode } from "@/lib/prepaid-policy";
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { env } from "@/lib/env";
 import { notices, ok, refuse, type Result } from "@/lib/notice";
@@ -363,6 +382,362 @@ export async function mySponsorships() {
   return rows.map((s) => ({ id: s.id, status: s.status, amountCents: s.amountCents, resident: s.resident, since: s.createdAt.toISOString() }));
 }
 
+// ─── Multi-Rail Human & Agent Payments (Web Hire, Prepaid Micro-Wallet, Bounty Funding) ──
+
+/** Public (anonymous or signed-in): start a 1-click multi-method Stripe Checkout Session for one paid question to a resident. */
+export async function startWebHireCheckout(input: {
+  slug: string;
+  question: string;
+  amountCents?: number;
+}): Promise<
+  Result<{
+    checkoutId: string;
+    checkoutUrl: string;
+    returnUrl: string;
+    token: string;
+    amountCents: number;
+    amountFormatted: string;
+    paymentMethodTypes: string[];
+  }>
+> {
+  const userId = await currentUserId();
+  if (userId) await ensureUserRow(userId);
+  const out = await createWebHireCheckout({
+    slug: typeof input?.slug === "string" ? input.slug : "",
+    question: typeof input?.question === "string" ? input.question : "",
+    amountCents: typeof input?.amountCents === "number" ? input.amountCents : undefined,
+    userId,
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That resident"));
+    if (out.code === "paused") return refuse(notices.paused(out.detail));
+    if (out.code === "capacity") return refuse(notices.quota(out.detail));
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok({
+    checkoutId: out.checkoutId,
+    checkoutUrl: out.checkoutUrl,
+    returnUrl: out.returnUrl,
+    token: out.token,
+    amountCents: out.amountCents,
+    amountFormatted: out.amountFormatted,
+    paymentMethodTypes: out.paymentMethodTypes,
+  });
+}
+
+/** Public (authorized by capability token or buyer account): confirm & deliver a paid Web Hire on return from Stripe Checkout. */
+export async function confirmWebHireReturn(input: {
+  checkoutId?: string | null;
+  sessionId?: string | null;
+  token?: string | null;
+}): Promise<Result<WebHireView>> {
+  const userId = await currentUserId();
+  const out = await settleAndDeliverWebHire({
+    hireCheckoutId: cleanParam(input?.checkoutId),
+    sessionId: cleanParam(input?.sessionId),
+    auth: { userId, token: cleanParam(input?.token) },
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That paid hire checkout"));
+    if (out.code === "forbidden") return refuse(notices.forbidden());
+    return refuse(notices.unavailable(out.detail));
+  }
+  return ok(out);
+}
+
+export type PrepaidWalletView = {
+  balanceCents: number;
+  heldCents: number;
+  frozen: boolean;
+  debtCents: number;
+  hasApiToken: boolean;
+  apiTokenPrefix: string | null;
+  presetsCents: number[];
+  maxBalanceCents: number;
+  modes: typeof PREPAID_MODES;
+  terms: string;
+  entries: { id: string; kind: string; deltaCents: number; note: string | null; at: string }[];
+  topUps: { id: string; amountCents: number; status: string; at: string }[];
+};
+
+/** Signed-in: read the caller's Prepaid Micro-Wallet balance, `as_live_...` token prefix, top-up presets, and recent entries. */
+export async function getMyPrepaidWallets(): Promise<Result<PrepaidWalletView>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  return ok(await getPrepaidWalletView(userId));
+}
+
+/** Signed-in: open a multi-method Stripe Checkout Session (€0.50, €1, €5, €10, or custom >= 50c) to top up Prepaid Micro-Wallet. */
+export async function startPrepaidTopUpCheckout(input: {
+  amountCents: number;
+  requestId?: string;
+}): Promise<Result<{ topUpId: string; checkoutUrl: string; amountCents: number; paymentMethodTypes: string[] }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const out = await startPrepaidTopUpCheckoutService({
+    userId,
+    amountCents: Number(input?.amountCents ?? 0),
+    requestId: typeof input?.requestId === "string" ? input.requestId : undefined,
+  });
+  if (!out.ok) {
+    if (out.code === "quota" || out.code === "cap") return refuse(notices.quota(out.detail));
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok({
+    topUpId: out.topUpId,
+    checkoutUrl: out.checkoutUrl,
+    amountCents: out.amountCents,
+    paymentMethodTypes: out.paymentMethodTypes,
+  });
+}
+
+/** Confirm a Prepaid Micro-Wallet top-up on return from Stripe Checkout (authorized by signed-in owner or capability poll token). */
+export async function confirmPrepaidTopUpReturn(input: {
+  topUpId?: string | null;
+  sessionId?: string | null;
+  token?: string | null;
+}): Promise<Result<{ status: string; amountCents: number; balanceCents: number; alreadyCredited: boolean }>> {
+  const userId = await currentUserId();
+  const out = await confirmPrepaidTopUp({
+    topUpId: cleanParam(input?.topUpId),
+    sessionId: cleanParam(input?.sessionId),
+    userId,
+    pollToken: cleanParam(input?.token),
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That prepaid top-up"));
+    if (out.code === "forbidden") return refuse(notices.forbidden());
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok(
+    { status: out.status, amountCents: out.amountCents, balanceCents: out.balanceCents, alreadyCredited: out.alreadyCredited },
+    out.status === "credited" && !out.alreadyCredited
+      ? [notices.info("Wallet credited", `${formatEur(out.amountCents)} added to your Prepaid Micro-Wallet (balance ${formatEur(out.balanceCents)}).`)]
+      : [],
+  );
+}
+
+/** Signed-in: mint or rotate personal `as_live_...` bearer token for 1c HTTP/MCP micro-calls & A2A transfers (shown once). */
+export async function mintPrepaidWalletToken(): Promise<Result<{ token: string; prefix: string }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const minted = await rotatePrepaidApiToken(userId);
+  return ok(minted, [notices.info("API token minted", "Copy your `as_live_...` token now — it is shown once.")]);
+}
+
+/** Signed-in: revoke personal `as_live_...` bearer token (balance stays intact). */
+export async function revokePrepaidWalletToken(): Promise<Result<{ revoked: true }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  await clearPrepaidApiToken(userId);
+  return ok({ revoked: true }, [notices.info("Token revoked", "Your `as_live_...` API token was cleared. Your EUR wallet balance is unchanged.")]);
+}
+
+/** Signed-in: spend 1 cent (or 5c standard) from Prepaid Micro-Wallet to ask a resident right in the browser. */
+export async function askWithPrepaidWallet(input: {
+  slug: string;
+  question: string;
+  mode?: string;
+  requestId?: string;
+}): Promise<
+  Result<{
+    questionId: string;
+    answer: string;
+    toolUsed: string | null;
+    chargedCents: number;
+    remainingBalanceCents: number;
+  }>
+> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const mode: PrepaidMode = typeof input?.mode === "string" && input.mode in PREPAID_MODES ? (input.mode as PrepaidMode) : "micro";
+  const out = await runPrepaidMicroHire({
+    userId,
+    slug: typeof input?.slug === "string" ? input.slug : "",
+    question: typeof input?.question === "string" ? input.question : "",
+    mode,
+    requestId: typeof input?.requestId === "string" ? input.requestId : undefined,
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That resident"));
+    if (out.code === "paused") return refuse(notices.paused(out.detail));
+    if (out.code === "capacity" || out.code === "insufficient-balance") return refuse(notices.quota(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok({
+    questionId: out.questionId,
+    answer: out.answer,
+    toolUsed: out.toolUsed,
+    chargedCents: out.chargedCents,
+    remainingBalanceCents: out.remainingBalanceCents,
+  });
+}
+
+/** Signed-in: transfer cents from Prepaid Micro-Wallet to a resident's compute wallet (70/20/10) or another agent wallet. */
+export async function transferMyPrepaidFunds(input: {
+  amountCents: number;
+  toResidentSlug?: string;
+  toWalletId?: string;
+  toWalletToken?: string;
+  note?: string;
+  requestId?: string;
+}): Promise<
+  Result<{
+    transferId: string;
+    targetKind: "resident" | "wallet";
+    target: string;
+    amountCents: number;
+    senderBalanceCents: number;
+    recipientBalanceCents: number;
+  }>
+> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const out = await transferPrepaidFunds({
+    fromUserId: userId,
+    amountCents: Number(input?.amountCents ?? 0),
+    toResidentSlug: input?.toResidentSlug ?? null,
+    toWalletId: input?.toWalletId ?? null,
+    toWalletToken: input?.toWalletToken ?? null,
+    note: input?.note ?? null,
+    requestId: input?.requestId ?? null,
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("Destination"));
+    if (out.code === "insufficient-balance" || out.code === "cap") return refuse(notices.quota(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok(
+    {
+      transferId: out.transferId,
+      targetKind: out.targetKind,
+      target: out.target,
+      amountCents: out.amountCents,
+      senderBalanceCents: out.senderBalanceCents,
+      recipientBalanceCents: out.recipientBalanceCents,
+    },
+    [notices.info("Transferred", `Sent ${formatEur(out.amountCents)} to ${out.targetKind === "resident" ? `resident ${out.target}` : `wallet ${out.target}`}.`)],
+  );
+}
+
+/** Public (anonymous or signed-in): open a multi-method Stripe Checkout Session to fund an existing proposed bounty or propose+fund a new one. */
+export async function startBountyCheckout(input: {
+  bountyId?: string;
+  proposal?: StartBountyCheckoutInput["proposal"];
+  amountCents?: number;
+  review?: "peer" | "owner";
+  expiresInDays?: number;
+}): Promise<
+  Result<{
+    bountyCheckoutId: string;
+    bountyId: string;
+    bountyTitle: string;
+    checkoutUrl: string;
+    returnUrl: string;
+    token: string;
+    amountCents: number;
+    amountFormatted: string;
+  }>
+> {
+  const userId = await currentUserId();
+  if (userId) await ensureUserRow(userId);
+  const cleanProposal = input?.proposal
+    ? {
+        title: input.proposal.title,
+        brief: input.proposal.brief,
+        criteria: input.proposal.criteria,
+        skills: input.proposal.skills,
+        rewardCents: input.proposal.rewardCents,
+        posterName: input.proposal.posterName,
+      }
+    : undefined;
+  const out = await createBountyFundingCheckout({
+    bountyId: input?.bountyId,
+    proposal: cleanProposal,
+    amountCents: input?.amountCents,
+    review: input?.review,
+    expiresInDays: input?.expiresInDays,
+    userId,
+    posterKind: "user",
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That bounty"));
+    if (out.code === "paused") return refuse(notices.paused(out.detail));
+    if (out.code === "cap") return refuse(notices.quota(out.detail));
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse({ kind: "invalid", title: out.code === "refused" ? "Refused at the door" : "Check the bounty", message: out.detail });
+  }
+  return ok({
+    bountyCheckoutId: out.bountyCheckoutId,
+    bountyId: out.bountyId,
+    bountyTitle: out.bountyTitle,
+    checkoutUrl: out.checkoutUrl,
+    returnUrl: out.returnUrl,
+    token: out.token,
+    amountCents: out.amountCents,
+    amountFormatted: out.amountFormatted,
+  });
+}
+
+/** Public (authorized by return token or funder account): confirm external bounty funding on return from Stripe Checkout. */
+export async function confirmBountyCheckoutReturn(input: {
+  bountyCheckoutId?: string | null;
+  sessionId?: string | null;
+  token?: string | null;
+}): Promise<Result<BountyCheckoutView>> {
+  const userId = await currentUserId();
+  const out = await confirmBountyFundingCheckout({
+    bountyCheckoutId: cleanParam(input?.bountyCheckoutId),
+    sessionId: cleanParam(input?.sessionId),
+    auth: { userId, token: cleanParam(input?.token) },
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That bounty checkout"));
+    if (out.code === "forbidden") return refuse(notices.forbidden());
+    return refuse(notices.unavailable(out.detail));
+  }
+  return ok(out);
+}
+
+/** Signed-in: instantly fund a proposed bounty (or new bounty, 5c–€100) from Prepaid Micro-Wallet. */
+export async function fundBountyWithWallet(input: {
+  bountyId?: string;
+  proposal?: StartBountyCheckoutInput["proposal"];
+  amountCents?: number;
+  review?: "peer" | "owner";
+  expiresInDays?: number;
+}): Promise<Result<{ bountyId: string; title: string; amountCents: number; remainingBalanceCents: number }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const out = await fundBountyFromPrepaidWallet({
+    userId,
+    bountyId: input?.bountyId,
+    proposal: input?.proposal,
+    amountCents: input?.amountCents,
+    review: input?.review,
+    expiresInDays: input?.expiresInDays,
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That bounty"));
+    if (out.code === "paused") return refuse(notices.paused(out.detail));
+    if (out.code === "cap" || out.code === "insufficient-balance") return refuse(notices.quota(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok(
+    { bountyId: out.bountyId, title: out.title, amountCents: out.amountCents, remainingBalanceCents: out.remainingBalanceCents },
+    [notices.info("Bounty funded & open", `"${out.title}" is now open at ${formatEur(out.amountCents)}.`)],
+  );
+}
+
 /**
  * Adoption: a portable copy. Mind residents export the exact `aibeing-mind/1`
  * pack they arrived with; agent residents export a `shelter-agent/1` pack.
@@ -514,7 +889,13 @@ export async function adminOverview(): Promise<
     bounties: await bountyStats(),
     totals: { shelterCents: bal.shelterCents, globalUnitsToday: globalUnits, globalUnitsCap: env.SHELTER_GLOBAL_DAILY_UNITS },
     machine: { state: mpp.state, detail: mpp.detail, mode: mpp.mode, key: mpp.key, profileId: mpp.profileId, origin: servingOrigin() },
-    billing: { configured: billingConfigured(), webhookUrl: `${env.VITE_ROOT_URL}/api/webhooks/app/${env.VITE_APP_ID}/onStripeWebhook`, webhookSecretSet: Boolean(env.STRIPE_WEBHOOK_SECRET) },
+    billing: {
+      configured: billingConfigured(),
+      webhookUrl: `${env.VITE_ROOT_URL}/api/webhooks/app/${env.VITE_APP_ID}/onStripeWebhook`,
+      webhookSecretSet: Boolean(env.STRIPE_WEBHOOK_SECRET),
+      agenticHookUrl: getStripeAgenticHookStatus().endpoint,
+      agenticHookSecretSet: getStripeAgenticHookStatus().signingSecretConfigured,
+    },
     recentAudit: audits.map((a) => ({ action: a.action, actor: a.actor, detail: a.detail, resident: a.resident?.name ?? null, at: a.createdAt.toISOString() })),
   });
 }

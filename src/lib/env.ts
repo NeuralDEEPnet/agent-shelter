@@ -78,6 +78,8 @@ const serverSchema = z.object({
   // Stripe (sponsorships) through the computer's Composio connection.
   STRIPE_CONNECTED_ACCOUNT_ID: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  /** Optional dedicated signing secret for Stripe Agentic Commerce Delegated Checkout Hooks (/api/mpp/stripe-agentic-hook). Falls back to STRIPE_WEBHOOK_SECRET when unset. */
+  STRIPE_AGENTIC_HOOK_SECRET: z.string().optional(),
 
   // Stripe machine payments (MPP). Restricted key only — the kit refuses sk_.
   STRIPE_RESTRICTED_KEY: z.string().optional(),

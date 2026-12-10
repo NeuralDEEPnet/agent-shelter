@@ -18,6 +18,7 @@ export type Route =
   | { name: "admin" }
   | { name: "me" }
   | { name: "sponsor-return"; sessionId: string | null }
+  | { name: "pay-return"; kind: string | null; id: string | null; token: string | null; sessionId: string | null }
   | { name: "machine" }
   | { name: "commons" }
   | { name: "bounties" }
@@ -43,6 +44,15 @@ export function parsePath(pathAndQuery: string): Route {
   if (parts[0] === "me") return { name: "me" };
   if (parts[0] === "machine") return { name: "machine" };
   if (parts[0] === "sponsor" && parts[1] === "return") return { name: "sponsor-return", sessionId: params.get("session_id") };
+  if (parts[0] === "pay" && parts[1] === "return") {
+    return {
+      name: "pay-return",
+      kind: params.get("kind"),
+      id: params.get("id"),
+      token: params.get("token"),
+      sessionId: params.get("session_id"),
+    };
+  }
   return { name: "not-found" };
 }
 

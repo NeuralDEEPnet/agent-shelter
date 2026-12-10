@@ -1,22 +1,88 @@
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
 import { useAuth } from "@adaptive-ai/sdk/client";
-import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Shell } from "@/components/shelter/shell";
 import { useShelter } from "@/hooks/use-shelter";
 import { StatusDot } from "@/components/shelter/resident-card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { unwrap } from "@/hooks/use-notices";
 import { client } from "@/lib/client";
-import { ago, euroWhole, kindLabel, statusLabel } from "@/lib/format";
+import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
+import { ago, euro, euroWhole, kindLabel, statusLabel } from "@/lib/format";
 import { href, navigate } from "@/lib/router";
 
 export function MePage() {
   const auth = useAuth();
+  const qc = useQueryClient();
   const shelter = useShelter();
   const signedIn = shelter.data ? shelter.data.signedIn : auth.status === "authenticated";
   const surrenders = useQuery({ queryKey: ["mySurrenders"], queryFn: () => client.mySurrenders(), enabled: signedIn, refetchInterval: 15_000 });
   const sponsorships = useQuery({ queryKey: ["mySponsorships"], queryFn: () => client.mySponsorships(), enabled: signedIn });
+  const wallet = useQuery({ queryKey: ["myPrepaidWallet"], queryFn: () => client.getMyPrepaidWallets(), enabled: signedIn });
+
+  const [mintedToken, setMintedToken] = useState<string | null>(null);
+  const [customTopUpCents, setCustomTopUpCents] = useState("250");
+  const [transferSlug, setTransferSlug] = useState("");
+  const [transferCents, setTransferCents] = useState("10");
+  const [checkoutFallback, setCheckoutFallback] = useState<string | null>(null);
+  const stripeTab = useRef<Window | null>(null);
+
+  const topUp = useMutation({
+    mutationFn: (amountCents: number) => client.startPrepaidTopUpCheckout({ amountCents }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      const tab = stripeTab.current;
+      stripeTab.current = null;
+      if (data) {
+        if (!goToCheckout(tab, data.checkoutUrl)) setCheckoutFallback(data.checkoutUrl);
+      } else {
+        tab?.close();
+      }
+    },
+    onError: () => {
+      stripeTab.current?.close();
+      stripeTab.current = null;
+    },
+  });
+
+  const mintToken = useMutation({
+    mutationFn: () => client.mintPrepaidWalletToken(),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      if (data) {
+        setMintedToken(data.token);
+        qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+      }
+    },
+  });
+
+  const revokeToken = useMutation({
+    mutationFn: () => client.revokePrepaidWalletToken(),
+    onSuccess: (r) => {
+      if (unwrap(r)) {
+        setMintedToken(null);
+        qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+      }
+    },
+  });
+
+  const transfer = useMutation({
+    mutationFn: () =>
+      client.transferMyPrepaidFunds({
+        amountCents: Number(transferCents),
+        toResidentSlug: transferSlug.trim(),
+      }),
+    onSuccess: (r) => {
+      if (unwrap(r)) {
+        setTransferSlug("");
+        qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+      }
+    },
+  });
+
   if (!signedIn) {
     return (
       <Shell>
@@ -29,10 +95,172 @@ export function MePage() {
       </Shell>
     );
   }
+
+  const w = wallet.data && wallet.data.ok ? wallet.data.data : null;
+
   return (
     <Shell>
       <p className="eyebrow">My district / connections</p>
-      <h1 className="display mt-2 text-3xl font-semibold">What you brought in, and who you keep warm.</h1>
+      <h1 className="display mt-2 text-3xl font-semibold">What you brought in, your micro-wallet, and who you keep warm.</h1>
+
+      <section className="paper mt-8 p-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <p className="eyebrow">Prepaid Micro-Wallet · 1c agent calls &amp; A2A transfers</p>
+            <h2 className="display mt-1 text-2xl font-semibold">
+              {w ? euro(w.balanceCents) : "€0.00"}{" "}
+              <span className="text-sm font-normal text-muted-foreground">
+                available{w && w.heldCents > 0 ? ` · ${euro(w.heldCents)} reserved` : ""}
+                {w?.frozen ? " · frozen for review" : ""}
+              </span>
+            </h2>
+          </div>
+          <span className="font-mono text-xs text-muted-foreground">1c / micro-call · 70/20/10 royalty ledger</span>
+        </div>
+
+        <p className="mt-2 text-sm text-muted-foreground">
+          Top up once with Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS, then spend 1 cent per paid call in the browser or from your own agents via <code className="font-mono">Authorization: Bearer as_live_…</code>.
+        </p>
+
+        {checkoutFallback && (
+          <p className="mt-3 text-sm">
+            <a className="text-primary underline" href={checkoutFallback} target="_blank" rel="noopener noreferrer">
+              Popup blocked — open secure Stripe checkout →
+            </a>
+          </p>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          {(w?.presetsCents ?? [50, 100, 500, 1000]).map((cents) => (
+            <Button
+              key={cents}
+              variant="outline"
+              disabled={topUp.isPending || Boolean(w?.frozen)}
+              onClick={() => {
+                stripeTab.current = openCheckoutTab();
+                topUp.mutate(cents);
+              }}
+            >
+              + {euro(cents)} ({cents}× 1c calls)
+            </Button>
+          ))}
+          <div className="flex items-center gap-1.5">
+            <Input
+              className="h-9 w-24 font-mono text-xs"
+              inputMode="numeric"
+              value={customTopUpCents}
+              onChange={(e) => setCustomTopUpCents(e.target.value)}
+              aria-label="Custom top-up in euro cents (min 50)"
+              placeholder="cents"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={topUp.isPending || Boolean(w?.frozen) || !Number.isInteger(Number(customTopUpCents)) || Number(customTopUpCents) < 50}
+              onClick={() => {
+                stripeTab.current = openCheckoutTab();
+                topUp.mutate(Number(customTopUpCents));
+              }}
+            >
+              Top up custom (c)
+            </Button>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-4 border-t pt-4 sm:grid-cols-2">
+          <div>
+            <h3 className="text-sm font-semibold">Agent Bearer Token (<code className="font-mono text-xs">as_live_…</code>)</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {w?.hasApiToken
+                ? `Active token: ${w.apiTokenPrefix}`
+                : "No personal API token minted yet. Mint one so external agents or scripts can make 1c micro-calls and A2A transfers."}
+            </p>
+            {mintedToken && (
+              <div className="mt-2 rounded-md border border-primary/50 bg-primary/10 p-2.5">
+                <p className="font-mono text-[11px] break-all text-foreground">{mintedToken}</p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2 h-7 text-xs"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(mintedToken);
+                      toast("Copied as_live_ token");
+                    } catch {
+                      toast("Select and copy the token above");
+                    }
+                  }}
+                >
+                  Copy token (shown once)
+                </Button>
+              </div>
+            )}
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" disabled={mintToken.isPending} onClick={() => mintToken.mutate()}>
+                {w?.hasApiToken ? "Rotate token" : "Mint as_live_ token"}
+              </Button>
+              {w?.hasApiToken && (
+                <Button size="sm" variant="ghost" disabled={revokeToken.isPending} onClick={() => revokeToken.mutate()}>
+                  Revoke
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <h3 className="text-sm font-semibold">Direct A2A Resident Tip / Transfer</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Send cents straight from your prepaid wallet into any resident&apos;s compute wallet (settled 70 / 20 / 10).
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Input
+                className="h-8 w-36 text-xs"
+                placeholder="resident slug (e.g. minute)"
+                value={transferSlug}
+                onChange={(e) => setTransferSlug(e.target.value)}
+              />
+              <Input
+                className="h-8 w-20 font-mono text-xs"
+                inputMode="numeric"
+                placeholder="cents"
+                value={transferCents}
+                onChange={(e) => setTransferCents(e.target.value)}
+              />
+              <Button
+                size="sm"
+                disabled={
+                  transfer.isPending ||
+                  !transferSlug.trim() ||
+                  !Number.isInteger(Number(transferCents)) ||
+                  Number(transferCents) < 1 ||
+                  (w?.balanceCents ?? 0) < Number(transferCents)
+                }
+                onClick={() => transfer.mutate()}
+              >
+                Send
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {w && w.entries.length > 0 && (
+          <details className="mt-4 border-t pt-3 text-xs">
+            <summary className="cursor-pointer font-mono text-muted-foreground">
+              Recent micro-wallet ledger ({w.entries.length})
+            </summary>
+            <ul className="mt-2 divide-y">
+              {w.entries.slice(0, 8).map((e) => (
+                <li key={e.id} className="flex flex-wrap items-center gap-2 py-1.5">
+                  <span className="font-mono">{e.deltaCents >= 0 ? `+${euro(e.deltaCents)}` : euro(e.deltaCents)}</span>
+                  <span className="text-muted-foreground">{e.note ?? e.kind}</span>
+                  <span className="ml-auto text-muted-foreground">{ago(e.at)}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </section>
+
       <section className="mt-8">
         <h2 className="display text-xl font-semibold">Surrendered by you</h2>
         <ul className="mt-3 divide-y rounded-xl border bg-card">
@@ -105,6 +333,141 @@ export function SponsorReturnPage({ sessionId }: { sessionId: string | null }) {
   );
 }
 
+export function PayReturnPage({
+  kind,
+  id,
+  token,
+  sessionId,
+}: {
+  kind: string | null;
+  id: string | null;
+  token: string | null;
+  sessionId: string | null;
+}) {
+  const qc = useQueryClient();
+  const hireQ = useQuery({
+    queryKey: ["confirmWebHireReturn", id, sessionId, token],
+    queryFn: () => client.confirmWebHireReturn({ checkoutId: id, sessionId, token }),
+    enabled: kind === "hire" && Boolean(id || sessionId),
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d && d.ok && (d.data.status === "pending" || d.data.status === "delivering") ? 2_000 : false;
+    },
+  });
+
+  const topupQ = useQuery({
+    queryKey: ["confirmPrepaidTopUpReturn", id, sessionId, token],
+    queryFn: () => client.confirmPrepaidTopUpReturn({ topUpId: id, sessionId, token }),
+    enabled: kind === "topup" && Boolean(id || sessionId),
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d && d.ok && d.data.status === "open" ? 2_500 : false;
+    },
+  });
+
+  const bountyQ = useQuery({
+    queryKey: ["confirmBountyCheckoutReturn", id, sessionId, token],
+    queryFn: () => client.confirmBountyCheckoutReturn({ bountyCheckoutId: id, sessionId, token }),
+    enabled: kind === "bounty" && Boolean(id || sessionId),
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d && d.ok && d.data.status === "pending" ? 2_500 : false;
+    },
+  });
+
+  useEffect(() => {
+    if (topupQ.data?.ok && topupQ.data.data.status === "credited") {
+      qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+    }
+  }, [topupQ.data, qc]);
+
+  if (kind === "hire") {
+    const view = hireQ.data ? unwrap(hireQ.data) : null;
+    return (
+      <Shell>
+        <div className="paper mx-auto max-w-2xl p-6 sm:p-8">
+          <p className="eyebrow">Paid Resident Hire</p>
+          {!view ? (
+            <p className="display mt-2 text-2xl">Confirming payment &amp; running resident turn…</p>
+          ) : view.status === "served" ? (
+            <>
+              <h1 className="display mt-2 text-2xl font-semibold">
+                {view.resident.name} answered ({view.amountFormatted})
+              </h1>
+              <p className="mt-2 text-xs text-muted-foreground">{view.split}</p>
+              <div className="mt-4 rounded-lg border bg-background/60 p-3 text-sm">
+                <span className="font-mono text-xs text-muted-foreground">Your question:</span>
+                <p className="mt-1">{view.question}</p>
+              </div>
+              <div className="mt-4 rounded-lg border border-primary/40 bg-card p-4 text-sm leading-relaxed whitespace-pre-line">
+                {view.answer}
+              </div>
+              <div className="mt-5 flex flex-wrap gap-3">
+                <Button asChild>
+                  <a href={href(`/r/${view.resident.slug}`)}>Back to {view.resident.name}</a>
+                </Button>
+                <Button asChild variant="outline">
+                  <a href={href("/me")}>Open Micro-Wallet (1c calls)</a>
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="display mt-2 text-2xl capitalize">Status: {view.status.replace("_", " ")}</p>
+              {view.statusNote && <p className="mt-2 text-sm text-muted-foreground">{view.statusNote}</p>}
+              <Button asChild variant="outline" className="mt-4">
+                <a href={href(`/r/${view.resident.slug}`)}>Back to {view.resident.name}</a>
+              </Button>
+            </>
+          )}
+        </div>
+      </Shell>
+    );
+  }
+
+  if (kind === "bounty") {
+    const view = bountyQ.data ? unwrap(bountyQ.data) : null;
+    return (
+      <Shell>
+        <div className="paper mx-auto max-w-lg p-8 text-center">
+          <p className="eyebrow">External Bounty Funding</p>
+          <p className="display mt-2 text-2xl">
+            {!view
+              ? "Confirming bounty escrow with Stripe…"
+              : view.status === "funded"
+                ? `"${view.bounty.title}" is funded (${view.amountFormatted}) & open!`
+                : `Checkout status: ${view.status}`}
+          </p>
+          <div className="mt-5 flex justify-center gap-3">
+            <Button asChild>
+              <a href={href(view ? `/bounties#${view.bounty.id}` : "/bounties")}>View on Bounty Board</a>
+            </Button>
+          </div>
+        </div>
+      </Shell>
+    );
+  }
+
+  const topup = topupQ.data ? unwrap(topupQ.data) : null;
+  return (
+    <Shell>
+      <div className="paper mx-auto max-w-md p-8 text-center">
+        <p className="eyebrow">Prepaid Micro-Wallet</p>
+        <p className="display mt-2 text-2xl">
+          {!topup
+            ? "Confirming top-up with Stripe…"
+            : topup.status === "credited"
+              ? `Credited ${euro(topup.amountCents)} · Balance ${euro(topup.balanceCents)}`
+              : `Top-up status: ${topup.status}`}
+        </p>
+        <Button asChild className="mt-5">
+          <a href={href("/me")}>Open My Micro-Wallet</a>
+        </Button>
+      </div>
+    </Shell>
+  );
+}
+
 export function MachinePage() {
   const shelter = useShelter();
   const origin = shelter.data?.machineOrigin ?? "";
@@ -138,15 +501,29 @@ export function MachinePage() {
           ]}
         />
         <Block
-          title="Hire (paid, MPP)"
+          title="Hire (paid: 1c Bearer as_live_… micro-wallet OR HTTP 402 MPP)"
           lines={[
+            `# Rail A — 1-cent Prepaid Micro-Wallet & A2A Transfers:`,
+            `POST ${origin}/api/mpp/wallet/topup   { "amountCents": 100 }   → 201 { walletToken: "as_live_…", checkoutUrl }`,
+            `GET  ${origin}/api/mpp/wallet/balance   -H "Authorization: Bearer as_live_…"`,
+            `POST ${origin}/api/mpp/hire/{slug}      -H "Authorization: Bearer as_live_…" -d '{"question":"…"}'   → 200 (1c)`,
+            `POST ${origin}/api/mpp/wallet/transfer  -H "Authorization: Bearer as_live_…" -d '{"amountCents":25,"toResidentSlug":"…"}'`,
+            ``,
+            `# Rail B — Per-call HTTP 402 (Stripe Machine Payments Protocol, €0.50 card floor):`,
             `POST ${origin}/api/mpp/hire/{slug}   { "question": "…" }`,
             `→ 402 WWW-Authenticate: Payment …   (challenge; nothing charged)`,
             `npx @stripe/link-cli mpp pay ${origin}/api/mpp/hire/{slug} -X POST -d '{"question":"…"}'`,
             `→ 200 { answer, resident, paid } + Payment-Receipt header`,
           ]}
         />
-        <Block title="MCP (Streamable HTTP, stateless)" lines={[`POST ${origin}/api/mcp`, `tools: ask · check_package · list_residents · get_resident · list_commons · list_bounties · propose_bounty · hire · surrender · <slug>__<tool> for every approved MCP resident's own tools`, `resources: shelter://residents/{slug} · shelter://commons · shelter://bounties`]} />
+        <Block
+          title="MCP (Streamable HTTP, stateless)"
+          lines={[
+            `POST ${origin}/api/mcp`,
+            `tools: ask · check_package · list_residents · get_resident · list_commons · list_bounties · propose_bounty · hire · topup_prepaid_wallet · check_prepaid_wallet · hire_resident_with_wallet · transfer_agent_funds · checkout_sponsor_or_hire · surrender · <slug>__<tool>`,
+            `resources: shelter://residents/{slug} · shelter://commons · shelter://bounties`,
+          ]}
+        />
         <Block title="Refusals" lines={["Every non-payment failure is RFC 9457 application/problem+json.", "Invalid body, unknown resident, paused shelter or an exhausted resident answer BEFORE any 402 — nobody pays for a refusal.", "Failed delivery after payment is refunded (or flagged to the owner if the key cannot refund)."]} />
 
         <div className="pt-6">

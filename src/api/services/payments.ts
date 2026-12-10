@@ -9,6 +9,7 @@ import {
   currentStripeGateway,
   registerOneTimeWebhookHandler,
   stripeIdOf,
+  verifyStripeSignature,
   type StripeCheckoutSession,
   type StripeEvent,
 } from "@/api/services/billing";
@@ -75,19 +76,24 @@ function mintCapabilityToken(prefix = "shchk"): { token: string; tokenHash: stri
   return { token, tokenHash: sha256Hex(token) };
 }
 
-export function mintPersonalApiToken(): { token: string; tokenHash: string; prefix: string } {
+export function mintPersonalApiToken(prefix: "as_live" | "shlt_live" = "as_live"): { token: string; tokenHash: string; prefix: string } {
   const raw = randomBytes(24).toString("base64url");
-  const token = `shlt_live_${raw}`;
+  const token = `${prefix}_${raw}`;
   return {
     token,
     tokenHash: sha256Hex(token),
-    prefix: `${token.slice(0, 15)}…${token.slice(-4)}`,
+    prefix: `${token.slice(0, 14)}…${token.slice(-4)}`,
   };
+}
+
+export function isPrepaidBearerHeader(authHeader: string | null | undefined): boolean {
+  if (!authHeader) return false;
+  return /^Bearer\s+(?:as_live|shlt_live)_/i.test(authHeader.trim());
 }
 
 export function extractPrepaidBearerToken(authHeader: string | null | undefined): string | null {
   if (!authHeader) return null;
-  const match = /^Bearer\s+(shlt_live_[A-Za-z0-9_-]{20,80})\s*$/i.exec(authHeader.trim());
+  const match = /^Bearer\s+((?:as_live|shlt_live)_[A-Za-z0-9_-]{20,80})\s*$/i.exec(authHeader.trim());
   return match ? match[1]! : null;
 }
 
@@ -444,10 +450,10 @@ export async function settleAndDeliverWebHire(input: {
   return toView(served);
 }
 
-// ─── Door 2: Prepaid Micro-Wallet (€0.50 / €1 / €5 / €10 + shlt_live_ API) ──
+// ─── Door 2: Prepaid Micro-Wallet (€0.50 / €1 / €5 / €10 / custom >= 50c + as_live_ API) ──
 
 export function isPrepaidTopUpAmount(cents: number): boolean {
-  return (PREPAID_TOPUPS as readonly number[]).includes(cents);
+  return Number.isInteger(cents) && cents >= MIN_STRIPE_CHECKOUT_CENTS && cents <= MAX_PREPAID_BALANCE_CENTS;
 }
 
 export async function ensurePrepaidAccount(userId: string) {
@@ -494,12 +500,12 @@ export async function getPrepaidWalletView(userId: string) {
 
 export async function rotatePrepaidApiToken(userId: string): Promise<{ token: string; prefix: string }> {
   await ensurePrepaidAccount(userId);
-  const minted = mintPersonalApiToken();
+  const minted = mintPersonalApiToken("as_live");
   await db.prepaidAccount.update({
     where: { userId },
     data: { apiTokenHash: minted.tokenHash, apiTokenPrefix: minted.prefix },
   });
-  await audit({ actor: "sponsor", action: "prepaid-token-minted", detail: `Account ${userId.slice(0, 12)} rotated shlt_live_ token (${minted.prefix})` });
+  await audit({ actor: "sponsor", action: "prepaid-token-minted", detail: `Account ${userId.slice(0, 12)} rotated as_live_ token (${minted.prefix})` });
   return { token: minted.token, prefix: minted.prefix };
 }
 
@@ -511,12 +517,33 @@ export async function clearPrepaidApiToken(userId: string): Promise<void> {
   });
 }
 
-export async function userIdForPrepaidBearer(token: string | null | undefined): Promise<string | null> {
-  if (!token || !/^shlt_live_[A-Za-z0-9_-]{20,80}$/.test(token.trim())) return null;
+export async function lookupPrepaidAccountByToken(
+  token: string | null | undefined,
+): Promise<{ ok: true; userId: string } | { ok: false; code: "invalid" | "frozen"; detail: string }> {
+  if (!token || !/^(?:as_live|shlt_live)_[A-Za-z0-9_-]{20,80}$/.test(token.trim())) {
+    return { ok: false, code: "invalid", detail: "Invalid or unknown prepaid wallet token. Send `Authorization: Bearer as_live_...`." };
+  }
   const hash = sha256Hex(token.trim());
   const row = await db.prepaidAccount.findUnique({ where: { apiTokenHash: hash }, select: { userId: true, frozen: true } });
-  if (!row || row.frozen) return null;
-  return row.userId;
+  if (!row) {
+    return { ok: false, code: "invalid", detail: "Unknown or revoked prepaid wallet token." };
+  }
+  if (row.frozen) {
+    return { ok: false, code: "frozen", detail: "This prepaid wallet is held for a payment review. Contact the Shelter owner." };
+  }
+  return { ok: true, userId: row.userId };
+}
+
+export async function userIdForPrepaidBearer(token: string | null | undefined): Promise<string | null> {
+  const found = await lookupPrepaidAccountByToken(token);
+  return found.ok ? found.userId : null;
+}
+
+function pollHashFromRequestKey(requestKey: string): string | null {
+  const idx = requestKey.lastIndexOf(":pt_");
+  if (idx === -1) return null;
+  const h = requestKey.slice(idx + 4);
+  return /^[0-9a-f]{64}$/.test(h) ? h : null;
 }
 
 export async function startPrepaidTopUpCheckout(input: {
@@ -524,29 +551,48 @@ export async function startPrepaidTopUpCheckout(input: {
   amountCents: number;
   requestId?: string;
   origin?: string;
+  mintPollToken?: boolean;
 }): Promise<
-  | { ok: true; topUpId: string; checkoutSessionId: string; checkoutUrl: string; amountCents: number; paymentMethodTypes: string[] }
+  | {
+      ok: true;
+      topUpId: string;
+      checkoutSessionId: string;
+      checkoutUrl: string;
+      returnUrl: string;
+      pollUrl?: string;
+      pollToken?: string;
+      amountCents: number;
+      paymentMethodTypes: string[];
+    }
   | { ok: false; code: "invalid" | "frozen" | "cap" | "quota" | "unconfigured"; detail: string }
 > {
   if (!billingConfigured()) {
     return { ok: false, code: "unconfigured", detail: "Stripe checkout is not configured yet." };
   }
-  if (!isPrepaidTopUpAmount(input.amountCents)) {
-    return { ok: false, code: "invalid", detail: `Choose a valid prepaid top-up preset (${PREPAID_TOPUPS.map((c) => formatEur(c)).join(", ")}).` };
+  const amountCents = Math.round(input.amountCents);
+  if (!isPrepaidTopUpAmount(amountCents)) {
+    return {
+      ok: false,
+      code: "invalid",
+      detail: `Top-up amount must be an integer between ${formatEur(MIN_STRIPE_CHECKOUT_CENTS)} (${MIN_STRIPE_CHECKOUT_CENTS}c) and ${formatEur(MAX_PREPAID_BALANCE_CENTS)} (presets: ${PREPAID_TOPUPS.map((c) => formatEur(c)).join(", ")}).`,
+    };
   }
   const account = await ensurePrepaidAccount(input.userId);
   if (account.frozen) {
     return { ok: false, code: "frozen", detail: "Your prepaid balance is held for a payment review. Contact the Shelter owner." };
   }
-  if (account.balanceCents + account.heldCents + input.amountCents > MAX_PREPAID_BALANCE_CENTS) {
+  if (account.balanceCents + account.heldCents + amountCents > MAX_PREPAID_BALANCE_CENTS) {
     return { ok: false, code: "cap", detail: "Keep your prepaid usage balance at or below €100.00." };
   }
 
-  const reqId = input.requestId?.trim().slice(0, 80) || randomBytes(12).toString("hex");
-  const requestKey = `${input.userId}:${reqId}`;
-  const existing = await db.prepaidTopUp.findUnique({ where: { requestKey } });
+  const origin = input.origin ?? servingOrigin();
+  const poll = input.mintPollToken ? mintCapabilityToken("shtop") : null;
+  const reqId = input.requestId?.trim().slice(0, 64) || randomBytes(12).toString("hex");
+  const baseRequestKey = `${input.userId}:${reqId}`;
+  const requestKey = poll ? `${baseRequestKey}:pt_${poll.tokenHash}` : baseRequestKey;
+  const existing = !poll ? await db.prepaidTopUp.findUnique({ where: { requestKey } }) : null;
   if (existing && existing.checkoutUrl && existing.checkoutSessionId && existing.status === "open") {
-    if (existing.amountCents !== input.amountCents) {
+    if (existing.amountCents !== amountCents) {
       return { ok: false, code: "invalid", detail: "This top-up request ID was already used for another amount." };
     }
     return {
@@ -554,6 +600,7 @@ export async function startPrepaidTopUpCheckout(input: {
       topUpId: existing.id,
       checkoutSessionId: existing.checkoutSessionId,
       checkoutUrl: existing.checkoutUrl,
+      returnUrl: `${origin}/pay/return?kind=topup&id=${encodeURIComponent(existing.id)}`,
       amountCents: existing.amountCents,
       paymentMethodTypes: ["card", "link"],
     };
@@ -573,14 +620,14 @@ export async function startPrepaidTopUpCheckout(input: {
   const topUp = await db.prepaidTopUp.create({
     data: {
       userId: input.userId,
-      amountCents: input.amountCents,
+      amountCents,
       status: "creating",
       requestKey,
     },
   });
 
-  const origin = input.origin ?? servingOrigin();
-  const successUrl = `${origin}/pay/return?kind=topup&id=${encodeURIComponent(topUp.id)}&session_id={CHECKOUT_SESSION_ID}`;
+  const returnBase = `${origin}/pay/return?kind=topup&id=${encodeURIComponent(topUp.id)}${poll ? `&token=${encodeURIComponent(poll.token)}` : ""}`;
+  const successUrl = `${returnBase}&session_id={CHECKOUT_SESSION_ID}`;
   const cancelUrl = `${origin}/me`;
 
   try {
@@ -591,14 +638,14 @@ export async function startPrepaidTopUpCheckout(input: {
           quantity: 1,
           price_data: {
             currency: "eur",
-            unit_amount: input.amountCents,
+            unit_amount: amountCents,
             product_data: {
-              name: `AI Agent Shelter — ${formatEur(input.amountCents)} Micro-Wallet Top-Up`,
-              description: `Face-value non-transferable EUR micro-wallet credit for 1c–5c agent & MCP calls and micro-bounties.`,
+              name: `AI Agent Shelter — ${formatEur(amountCents)} Micro-Wallet Top-Up`,
+              description: `Face-value EUR micro-wallet credit for 1c–5c agent & MCP calls, A2A transfers, and micro-bounties.`,
               metadata: {
                 app: "agent-shelter",
                 kind: "prepaid-topup",
-                amountCents: String(input.amountCents),
+                amountCents: String(amountCents),
               },
             },
           },
@@ -612,7 +659,7 @@ export async function startPrepaidTopUpCheckout(input: {
         kind: "prepaid-topup",
         topUpId: topUp.id,
         userId: input.userId,
-        amountCents: String(input.amountCents),
+        amountCents: String(amountCents),
       },
     });
 
@@ -626,7 +673,14 @@ export async function startPrepaidTopUpCheckout(input: {
       topUpId: topUp.id,
       checkoutSessionId: created.id,
       checkoutUrl: created.url,
-      amountCents: input.amountCents,
+      returnUrl: returnBase,
+      ...(poll
+        ? {
+            pollToken: poll.token,
+            pollUrl: `${origin}/api/mpp/checkout/${encodeURIComponent(topUp.id)}?kind=topup&token=${encodeURIComponent(poll.token)}`,
+          }
+        : {}),
+      amountCents,
       paymentMethodTypes: created.paymentMethodTypes,
     };
   } catch (error) {
@@ -640,10 +694,12 @@ export async function confirmPrepaidTopUp(input: {
   topUpId?: string | null;
   sessionId?: string | null;
   userId?: string | null;
+  pollToken?: string | null;
+  bearerToken?: string | null;
   sessionSnapshot?: StripeCheckoutSession | null;
   internalWebhook?: boolean;
 }): Promise<
-  | { ok: true; status: "open" | "credited" | "reversed" | "expired"; amountCents: number; balanceCents: number; alreadyCredited: boolean }
+  | { ok: true; status: "open" | "credited" | "reversed" | "expired"; amountCents: number; balanceCents: number; alreadyCredited: boolean; walletId: string }
   | { ok: false; code: "not-found" | "forbidden" | "frozen" | "unconfigured"; detail: string }
 > {
   const row = input.topUpId
@@ -653,22 +709,29 @@ export async function confirmPrepaidTopUp(input: {
       : null;
 
   if (!row) return { ok: false, code: "not-found", detail: "No matching prepaid top-up checkout was found." };
-  if (!input.internalWebhook && (!input.userId || row.userId !== input.userId)) {
-    return { ok: false, code: "forbidden", detail: "This top-up checkout belongs to another account." };
+  if (!input.internalWebhook) {
+    const storedPollHash = pollHashFromRequestKey(row.requestKey);
+    const pollOk = Boolean(storedPollHash && input.pollToken && safeTokenMatch(storedPollHash, input.pollToken));
+    const bearerUserId = input.bearerToken ? await userIdForPrepaidBearer(input.bearerToken) : null;
+    const bearerOk = Boolean(bearerUserId && bearerUserId === row.userId);
+    const userOk = Boolean(input.userId && row.userId === input.userId);
+    if (!pollOk && !bearerOk && !userOk) {
+      return { ok: false, code: "forbidden", detail: "This top-up checkout belongs to another account or requires its poll/wallet token." };
+    }
   }
 
   const acctNow = await ensurePrepaidAccount(row.userId);
   if (row.status === "credited") {
-    return { ok: true, status: "credited", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: true };
+    return { ok: true, status: "credited", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: true, walletId: row.userId };
   }
   if (row.status === "reversed" || row.status === "expired") {
-    return { ok: true, status: row.status, amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false };
+    return { ok: true, status: row.status, amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false, walletId: row.userId };
   }
 
   let session = input.sessionSnapshot ?? null;
   const sessionId = input.sessionId ?? row.checkoutSessionId;
   if (!session) {
-    if (!sessionId) return { ok: true, status: "open", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false };
+    if (!sessionId) return { ok: true, status: "open", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false, walletId: row.userId };
     try {
       session = await currentStripeGateway().retrieveCheckout(sessionId);
     } catch (error) {
@@ -678,10 +741,10 @@ export async function confirmPrepaidTopUp(input: {
 
   if (session.status === "expired") {
     await db.prepaidTopUp.update({ where: { id: row.id }, data: { status: "expired" } });
-    return { ok: true, status: "expired", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false };
+    return { ok: true, status: "expired", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false, walletId: row.userId };
   }
   if (session.payment_status !== "paid") {
-    return { ok: true, status: "open", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false };
+    return { ok: true, status: "open", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false, walletId: row.userId };
   }
   if (acctNow.frozen) {
     return { ok: false, code: "frozen", detail: "Account is held for payment review; credit was not added." };
@@ -737,7 +800,252 @@ export async function confirmPrepaidTopUp(input: {
     amountCents: outcome.amountCents,
     balanceCents: outcome.balanceCents,
     alreadyCredited: outcome.already,
+    walletId: row.userId,
   };
+}
+
+/** Creates or resolves an agent/user wallet and opens a multi-method Stripe Checkout Session to fund an `as_live_...` wallet token. */
+export async function startMachineWalletTopUpCheckout(input: {
+  amountCents: number;
+  bearerToken?: string | null;
+  userId?: string | null;
+  agentName?: string | null;
+  requestId?: string;
+  origin?: string;
+}): Promise<
+  | {
+      ok: true;
+      topUpId: string;
+      walletId: string;
+      walletToken: string | null;
+      apiTokenPrefix: string | null;
+      checkoutSessionId: string;
+      checkoutUrl: string;
+      returnUrl: string;
+      pollUrl: string;
+      pollToken: string;
+      amountCents: number;
+      amountFormatted: string;
+      paymentMethodTypes: string[];
+    }
+  | { ok: false; code: "invalid" | "unauthorized" | "frozen" | "cap" | "quota" | "unconfigured"; detail: string }
+> {
+  const amountCents = Math.round(input.amountCents);
+  if (!isPrepaidTopUpAmount(amountCents)) {
+    return {
+      ok: false,
+      code: "invalid",
+      detail: `Top-up amount must be an integer between ${formatEur(MIN_STRIPE_CHECKOUT_CENTS)} (${MIN_STRIPE_CHECKOUT_CENTS}c) and ${formatEur(MAX_PREPAID_BALANCE_CENTS)} (presets: ${PREPAID_TOPUPS.map((c) => formatEur(c)).join(", ")}).`,
+    };
+  }
+  if (!billingConfigured()) {
+    return { ok: false, code: "unconfigured", detail: "Stripe checkout is not configured on this shelter yet." };
+  }
+
+  let targetUserId: string;
+  let mintedToken: string | null = null;
+  let apiTokenPrefix: string | null = null;
+  let createdFreshAgentUser = false;
+
+  if (input.bearerToken) {
+    const resolved = await lookupPrepaidAccountByToken(input.bearerToken);
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        code: resolved.code === "frozen" ? "frozen" : "unauthorized",
+        detail: resolved.detail,
+      };
+    }
+    targetUserId = resolved.userId;
+    const acct = await ensurePrepaidAccount(targetUserId);
+    apiTokenPrefix = acct.apiTokenPrefix;
+  } else if (input.userId) {
+    targetUserId = input.userId;
+    const acct = await ensurePrepaidAccount(targetUserId);
+    if (!acct.apiTokenHash) {
+      const minted = await rotatePrepaidApiToken(targetUserId);
+      mintedToken = minted.token;
+      apiTokenPrefix = minted.prefix;
+    } else {
+      apiTokenPrefix = acct.apiTokenPrefix;
+    }
+  } else {
+    targetUserId = `agt_${randomBytes(12).toString("hex")}`;
+    const minted = mintPersonalApiToken("as_live");
+    const displayName = (input.agentName?.trim() || "Autonomous Agent Wallet").slice(0, 80);
+    await db.$transaction([
+      db.user.create({ data: { id: targetUserId, name: displayName } }),
+      db.prepaidAccount.create({
+        data: {
+          userId: targetUserId,
+          balanceCents: 0,
+          apiTokenHash: minted.tokenHash,
+          apiTokenPrefix: minted.prefix,
+        },
+      }),
+    ]);
+    mintedToken = minted.token;
+    apiTokenPrefix = minted.prefix;
+    createdFreshAgentUser = true;
+  }
+
+  const started = await startPrepaidTopUpCheckout({
+    userId: targetUserId,
+    amountCents,
+    requestId: input.requestId,
+    origin: input.origin,
+    mintPollToken: true,
+  });
+
+  if (!started.ok) {
+    if (createdFreshAgentUser) {
+      await db.prepaidAccount.delete({ where: { userId: targetUserId } }).catch(() => undefined);
+      await db.user.delete({ where: { id: targetUserId } }).catch(() => undefined);
+    }
+    return started;
+  }
+
+  return {
+    ok: true,
+    topUpId: started.topUpId,
+    walletId: targetUserId,
+    walletToken: mintedToken,
+    apiTokenPrefix,
+    checkoutSessionId: started.checkoutSessionId,
+    checkoutUrl: started.checkoutUrl,
+    returnUrl: started.returnUrl,
+    pollUrl: started.pollUrl!,
+    pollToken: started.pollToken!,
+    amountCents,
+    amountFormatted: formatEur(amountCents),
+    paymentMethodTypes: started.paymentMethodTypes,
+  };
+}
+
+/** Credits an instant MPP HTTP 402 SPT wallet top-up into an existing `as_live_...` wallet or mints a brand-new `as_live_...` wallet. */
+export async function creditMppWalletTopUp(input: {
+  paymentId: string;
+  amountCents: number;
+  bearerToken?: string | null;
+  agentName?: string | null;
+}): Promise<
+  | {
+      ok: true;
+      walletId: string;
+      walletToken: string | null;
+      apiTokenPrefix: string | null;
+      creditedCents: number;
+      balanceCents: number;
+      alreadyCredited: boolean;
+    }
+  | { ok: false; code: "unauthorized" | "frozen" | "cap" | "invalid"; detail: string }
+> {
+  const amountCents = Math.round(input.amountCents);
+  if (!isPrepaidTopUpAmount(amountCents)) {
+    return { ok: false, code: "invalid", detail: `MPP top-up amount must be ${MIN_STRIPE_CHECKOUT_CENTS}–${MAX_PREPAID_BALANCE_CENTS} cents.` };
+  }
+
+  const existingTopUp = await db.prepaidTopUp.findUnique({ where: { paymentIntentId: input.paymentId } });
+  if (existingTopUp) {
+    const acct = await ensurePrepaidAccount(existingTopUp.userId);
+    return {
+      ok: true,
+      walletId: existingTopUp.userId,
+      walletToken: null,
+      apiTokenPrefix: acct.apiTokenPrefix,
+      creditedCents: existingTopUp.amountCents,
+      balanceCents: acct.balanceCents,
+      alreadyCredited: true,
+    };
+  }
+
+  let targetUserId: string | null = null;
+  if (input.bearerToken) {
+    const resolved = await lookupPrepaidAccountByToken(input.bearerToken);
+    if (!resolved.ok) {
+      return { ok: false, code: resolved.code === "frozen" ? "frozen" : "unauthorized", detail: resolved.detail };
+    }
+    const acct = await ensurePrepaidAccount(resolved.userId);
+    if (acct.balanceCents + acct.heldCents + amountCents > MAX_PREPAID_BALANCE_CENTS) {
+      return { ok: false, code: "cap", detail: "Keep your prepaid usage balance at or below €100.00." };
+    }
+    targetUserId = resolved.userId;
+  }
+
+  const minted = targetUserId ? null : mintPersonalApiToken("as_live");
+  const userId = targetUserId ?? `agt_${randomBytes(12).toString("hex")}`;
+  const displayName = (input.agentName?.trim() || "Autonomous Agent Wallet").slice(0, 80);
+
+  const settled = await db.$transaction(async (tx) => {
+    if (!targetUserId && minted) {
+      await tx.user.create({ data: { id: userId, name: displayName } });
+      await tx.prepaidAccount.create({
+        data: {
+          userId,
+          balanceCents: 0,
+          apiTokenHash: minted.tokenHash,
+          apiTokenPrefix: minted.prefix,
+        },
+      });
+    }
+    const topUp = await tx.prepaidTopUp.create({
+      data: {
+        userId,
+        amountCents,
+        status: "credited",
+        requestKey: `mpp:${input.paymentId}`,
+        paymentIntentId: input.paymentId,
+        creditedAt: new Date(),
+      },
+    });
+    const acct = await tx.prepaidAccount.update({
+      where: { userId },
+      data: { balanceCents: { increment: amountCents } },
+    });
+    await tx.prepaidEntry.create({
+      data: {
+        userId,
+        reference: `mpp-topup:${input.paymentId}`,
+        kind: "topup",
+        deltaCents: amountCents,
+        note: `Top-up ${formatEur(amountCents)} via MPP HTTP 402 (${topUp.id})`,
+      },
+    });
+    return acct;
+  });
+
+  return {
+    ok: true,
+    walletId: userId,
+    walletToken: minted ? minted.token : null,
+    apiTokenPrefix: settled.apiTokenPrefix,
+    creditedCents: amountCents,
+    balanceCents: settled.balanceCents,
+    alreadyCredited: false,
+  };
+}
+
+export async function getPrepaidWalletStatusByToken(
+  token: string | null | undefined,
+  opts?: { reconcileOpen?: boolean },
+): Promise<
+  | ({ ok: true; walletId: string } & Awaited<ReturnType<typeof getPrepaidWalletView>>)
+  | { ok: false; code: "invalid" | "frozen"; detail: string }
+> {
+  const found = await lookupPrepaidAccountByToken(token);
+  if (!found.ok) return found;
+  if (opts?.reconcileOpen && billingConfigured()) {
+    const openRows = await db.prepaidTopUp.findMany({
+      where: { userId: found.userId, status: "open", checkoutSessionId: { not: null } },
+      orderBy: { createdAt: "desc" },
+      take: 3,
+    });
+    for (const r of openRows) {
+      await confirmPrepaidTopUp({ topUpId: r.id, userId: found.userId }).catch(() => undefined);
+    }
+  }
+  const view = await getPrepaidWalletView(found.userId);
+  return { ok: true, walletId: found.userId, ...view };
 }
 
 /** Monotonic refund/dispute reversal: deducts unspent balance, converts spent remainder into debt, and freezes account. */
@@ -936,10 +1244,10 @@ export async function runPrepaidMicroHire(input: {
   const resident = cap.resident;
 
   const priceCents =
-    mode === "simple"
-      ? PREPAID_MODES.simple.cents
+    mode === "simple" || mode === "micro"
+      ? 1
       : mode === "standard"
-        ? Math.max(resident.hirePriceCents, PREPAID_MODES.standard.cents)
+        ? PREPAID_MODES.standard.cents
         : Math.max(1, resident.hirePriceCents);
 
   const reqId = input.requestId?.trim().slice(0, 80) || randomBytes(12).toString("hex");
@@ -1619,3 +1927,528 @@ export async function handleOneTimePaymentWebhook(
 }
 
 registerOneTimeWebhookHandler(handleOneTimePaymentWebhook);
+
+// ─── Door 4: A2A Agent-to-Resident & Agent-to-Agent Prepaid Transfers ────────
+
+export type TransferPrepaidFundsInput = {
+  fromUserId: string;
+  amountCents: number;
+  toResidentSlug?: string | null;
+  toWalletToken?: string | null;
+  toWalletId?: string | null;
+  note?: string | null;
+  requestId?: string | null;
+};
+
+export type TransferPrepaidFundsOutcome =
+  | {
+      ok: true;
+      transferId: string;
+      targetKind: "resident" | "wallet";
+      target: string;
+      amountCents: number;
+      senderBalanceCents: number;
+      recipientBalanceCents: number;
+      split?: { resident: number; shelter: number; creator: number };
+      replayed: boolean;
+    }
+  | {
+      ok: false;
+      code: "invalid" | "not-found" | "frozen" | "insufficient-balance" | "cap";
+      detail: string;
+    };
+
+export async function transferPrepaidFunds(input: TransferPrepaidFundsInput): Promise<TransferPrepaidFundsOutcome> {
+  const amountCents = Math.round(input.amountCents);
+  if (!Number.isInteger(amountCents) || amountCents < 1 || amountCents > MAX_PREPAID_BALANCE_CENTS) {
+    return { ok: false, code: "invalid", detail: `Transfer amount must be 1–${MAX_PREPAID_BALANCE_CENTS} euro cents.` };
+  }
+
+  const residentSlug = input.toResidentSlug?.trim() || "";
+  const walletToken = input.toWalletToken?.trim() || "";
+  const walletId = input.toWalletId?.trim() || "";
+  const targetsChosen = [Boolean(residentSlug), Boolean(walletToken || walletId)].filter(Boolean).length;
+  if (targetsChosen !== 1) {
+    return {
+      ok: false,
+      code: "invalid",
+      detail: "Specify exactly one destination: either `toResidentSlug` (resident compute wallet) or `toWalletToken` / `toWalletId` (another agent's prepaid wallet).",
+    };
+  }
+
+  const reqKey = input.requestId?.trim().slice(0, 64) || randomBytes(12).toString("hex");
+  const outRef = `a2a-out:${input.fromUserId}:${reqKey}`;
+
+  if (residentSlug) {
+    const resident = await db.resident.findFirst({
+      where: { slug: residentSlug, status: { in: ["active", "probation", "hibernated"] } },
+    });
+    if (!resident) {
+      return { ok: false, code: "not-found", detail: `No resident "${residentSlug}" is eligible to receive transfers.` };
+    }
+
+    const existingOut = await db.prepaidEntry.findUnique({ where: { reference: outRef } });
+    if (existingOut) {
+      const [sender, resWallet] = await Promise.all([
+        ensurePrepaidAccount(input.fromUserId),
+        db.wallet.findUnique({ where: { residentId: resident.id } }),
+      ]);
+      return {
+        ok: true,
+        transferId: existingOut.id,
+        targetKind: "resident",
+        target: resident.slug,
+        amountCents: Math.abs(existingOut.deltaCents),
+        senderBalanceCents: sender.balanceCents,
+        recipientBalanceCents: resWallet?.balanceCents ?? 0,
+        replayed: true,
+      };
+    }
+
+    const debited = await db.$transaction(async (tx) => {
+      const sender = await tx.prepaidAccount.upsert({
+        where: { userId: input.fromUserId },
+        create: { userId: input.fromUserId },
+        update: {},
+      });
+      if (sender.frozen) {
+        return { ok: false as const, code: "frozen" as const, detail: "Sender prepaid wallet is frozen for payment review." };
+      }
+      if (sender.balanceCents < amountCents) {
+        return {
+          ok: false as const,
+          code: "insufficient-balance" as const,
+          detail: `Sender balance (${formatEur(sender.balanceCents)}) is below ${formatEur(amountCents)}.`,
+        };
+      }
+      const upd = await tx.prepaidAccount.updateMany({
+        where: { userId: input.fromUserId, frozen: false, balanceCents: { gte: amountCents } },
+        data: { balanceCents: { decrement: amountCents } },
+      });
+      if (upd.count === 0) {
+        return { ok: false as const, code: "insufficient-balance" as const, detail: "Insufficient prepaid balance." };
+      }
+      const entry = await tx.prepaidEntry.create({
+        data: {
+          userId: input.fromUserId,
+          reference: outRef,
+          kind: "a2a-transfer-out",
+          deltaCents: -amountCents,
+          note: `A2A transfer to resident "${resident.name}" (${formatEur(amountCents)})${input.note ? ` — ${input.note.slice(0, 80)}` : ""}`,
+        },
+      });
+      const after = await tx.prepaidAccount.findUnique({ where: { userId: input.fromUserId } });
+      return { ok: true as const, entryId: entry.id, senderBalanceCents: after?.balanceCents ?? 0 };
+    });
+
+    if (!debited.ok) return debited;
+
+    const settled = await settle({
+      residentId: resident.id,
+      reference: outRef,
+      kind: "tool-call",
+      amountCents,
+      creatorSharePct: resident.creatorSharePct,
+      note: `A2A wallet transfer (${formatEur(amountCents)})${input.note ? ` — ${input.note.slice(0, 80)}` : ""}`,
+    });
+
+    if (resident.status === "hibernated" && amountCents >= 10) {
+      await wakeResident(resident.id, "system", `Woken by an A2A wallet transfer (${formatEur(amountCents)}).`);
+    }
+
+    const resWallet = await db.wallet.findUnique({ where: { residentId: resident.id } });
+    return {
+      ok: true,
+      transferId: debited.entryId,
+      targetKind: "resident",
+      target: resident.slug,
+      amountCents,
+      senderBalanceCents: debited.senderBalanceCents,
+      recipientBalanceCents: resWallet?.balanceCents ?? 0,
+      ...(settled.outcome === "settled" ? { split: settled.split } : {}),
+      replayed: false,
+    };
+  }
+
+  // Wallet-to-wallet A2A transfer
+  let recipientUserId: string | null = null;
+  if (walletToken) {
+    const resolved = await lookupPrepaidAccountByToken(walletToken);
+    if (!resolved.ok) {
+      return { ok: false, code: resolved.code === "frozen" ? "frozen" : "not-found", detail: `Recipient wallet: ${resolved.detail}` };
+    }
+    recipientUserId = resolved.userId;
+  } else {
+    const acct = await db.prepaidAccount.findUnique({ where: { userId: walletId }, select: { userId: true, frozen: true } });
+    if (!acct) return { ok: false, code: "not-found", detail: `No recipient prepaid wallet "${walletId}" exists.` };
+    if (acct.frozen) return { ok: false, code: "frozen", detail: "Recipient prepaid wallet is frozen." };
+    recipientUserId = acct.userId;
+  }
+
+  if (recipientUserId === input.fromUserId) {
+    return { ok: false, code: "invalid", detail: "Cannot transfer funds to the same prepaid wallet." };
+  }
+
+  const inRef = `a2a-in:${input.fromUserId}:${reqKey}`;
+  const existingOut = await db.prepaidEntry.findUnique({ where: { reference: outRef } });
+  if (existingOut) {
+    const [sender, recipient] = await Promise.all([
+      ensurePrepaidAccount(input.fromUserId),
+      ensurePrepaidAccount(recipientUserId),
+    ]);
+    return {
+      ok: true,
+      transferId: existingOut.id,
+      targetKind: "wallet",
+      target: recipientUserId,
+      amountCents: Math.abs(existingOut.deltaCents),
+      senderBalanceCents: sender.balanceCents,
+      recipientBalanceCents: recipient.balanceCents,
+      replayed: true,
+    };
+  }
+
+  const moved = await db.$transaction(async (tx) => {
+    const sender = await tx.prepaidAccount.upsert({
+      where: { userId: input.fromUserId },
+      create: { userId: input.fromUserId },
+      update: {},
+    });
+    if (sender.frozen) return { ok: false as const, code: "frozen" as const, detail: "Sender prepaid wallet is frozen." };
+    if (sender.balanceCents < amountCents) {
+      return {
+        ok: false as const,
+        code: "insufficient-balance" as const,
+        detail: `Sender balance (${formatEur(sender.balanceCents)}) is below ${formatEur(amountCents)}.`,
+      };
+    }
+    const recipient = await tx.prepaidAccount.findUnique({ where: { userId: recipientUserId! } });
+    if (!recipient) return { ok: false as const, code: "not-found" as const, detail: "Recipient prepaid wallet not found." };
+    if (recipient.frozen) return { ok: false as const, code: "frozen" as const, detail: "Recipient prepaid wallet is frozen." };
+    if (recipient.balanceCents + recipient.heldCents + amountCents > MAX_PREPAID_BALANCE_CENTS) {
+      return { ok: false as const, code: "cap" as const, detail: "Transfer would push recipient prepaid wallet over the €100.00 balance cap." };
+    }
+
+    const debit = await tx.prepaidAccount.updateMany({
+      where: { userId: input.fromUserId, frozen: false, balanceCents: { gte: amountCents } },
+      data: { balanceCents: { decrement: amountCents } },
+    });
+    if (debit.count === 0) {
+      return { ok: false as const, code: "insufficient-balance" as const, detail: "Insufficient prepaid balance." };
+    }
+
+    const updatedRecipient = await tx.prepaidAccount.update({
+      where: { userId: recipientUserId! },
+      data: { balanceCents: { increment: amountCents } },
+    });
+    const updatedSender = await tx.prepaidAccount.findUnique({ where: { userId: input.fromUserId } });
+
+    const outEntry = await tx.prepaidEntry.create({
+      data: {
+        userId: input.fromUserId,
+        reference: outRef,
+        kind: "a2a-transfer-out",
+        deltaCents: -amountCents,
+        note: `A2A transfer to wallet ${recipientUserId!.slice(0, 14)} (${formatEur(amountCents)})${input.note ? ` — ${input.note.slice(0, 80)}` : ""}`,
+      },
+    });
+    await tx.prepaidEntry.create({
+      data: {
+        userId: recipientUserId!,
+        reference: inRef,
+        kind: "a2a-transfer-in",
+        deltaCents: amountCents,
+        note: `A2A transfer from wallet ${input.fromUserId.slice(0, 14)} (${formatEur(amountCents)})${input.note ? ` — ${input.note.slice(0, 80)}` : ""}`,
+      },
+    });
+
+    return {
+      ok: true as const,
+      entryId: outEntry.id,
+      senderBalanceCents: updatedSender?.balanceCents ?? 0,
+      recipientBalanceCents: updatedRecipient.balanceCents,
+    };
+  });
+
+  if (!moved.ok) return moved;
+
+  return {
+    ok: true,
+    transferId: moved.entryId,
+    targetKind: "wallet",
+    target: recipientUserId,
+    amountCents,
+    senderBalanceCents: moved.senderBalanceCents,
+    recipientBalanceCents: moved.recipientBalanceCents,
+    replayed: false,
+  };
+}
+
+// ─── Door 5: Stripe Agentic Commerce Delegated Checkout Hooks ────────────────
+
+/** All 24 Neural Deep Network Ltd catalog SKUs (`pcimprt_61Vue2L0KPY3LKmmC41CXeAH5kEnST3w`) + common aliases. */
+export const NEURALDEEP_CATALOG_SKU_CENTS: Readonly<Record<string, { cents: number; shelterOwned: boolean }>> = {
+  // AI Agent Shelter (8 catalog rows + lookup aliases)
+  NDNSHELTERSPONSORM: { cents: 300, shelterOwned: true },
+  SHELTER_SPONSOR_300_MONTHLY: { cents: 300, shelterOwned: true },
+  NDNSHELTERSPONSOR9M: { cents: 900, shelterOwned: true },
+  NDNSHELTERSPONSOR900M: { cents: 900, shelterOwned: true },
+  SHELTER_SPONSOR_900_MONTHLY: { cents: 900, shelterOwned: true },
+  NDNSHELTERSPONSOR25M: { cents: 2500, shelterOwned: true },
+  NDNSHELTERSPONSOR2500M: { cents: 2500, shelterOwned: true },
+  SHELTER_SPONSOR_2500_MONTHLY: { cents: 2500, shelterOwned: true },
+  NDNSHELTERHIRE50: { cents: 50, shelterOwned: true },
+  NDNSHELTERWALLET50: { cents: 50, shelterOwned: true },
+  NDNSHELTERTOPUP50: { cents: 50, shelterOwned: true },
+  NDNSHELTERWALLET100: { cents: 100, shelterOwned: true },
+  NDNSHELTERTOPUP100: { cents: 100, shelterOwned: true },
+  NDNSHELTERWALLET500: { cents: 500, shelterOwned: true },
+  NDNSHELTERTOPUP500: { cents: 500, shelterOwned: true },
+  NDNSHELTERWALLET1000: { cents: 1000, shelterOwned: true },
+  NDNSHELTERTOPUP1000: { cents: 1000, shelterOwned: true },
+  // SketchMonkey (6 catalog rows)
+  NDNSKETCHCHIMPM: { cents: 900, shelterOwned: false },
+  NDNSKETCHCHIMPY: { cents: 9000, shelterOwned: false },
+  NDNSKETCHGORILLAM: { cents: 2900, shelterOwned: false },
+  NDNSKETCHGORILLAY: { cents: 29000, shelterOwned: false },
+  NDNSKETCHSILVERM: { cents: 9900, shelterOwned: false },
+  NDNSKETCHSILVERY: { cents: 99000, shelterOwned: false },
+  // 3DJ (4 catalog rows)
+  NDN3DJMAKERM: { cents: 1900, shelterOwned: false },
+  NDN3DJMAKERY: { cents: 19000, shelterOwned: false },
+  NDN3DJSTUDIOM: { cents: 4900, shelterOwned: false },
+  NDN3DJSTUDIOY: { cents: 49000, shelterOwned: false },
+  // AiBeing (4 catalog rows)
+  NDNAIBEINGRAISEM: { cents: 900, shelterOwned: false },
+  NDNAIBEINGRAISEY: { cents: 9000, shelterOwned: false },
+  NDNAIBEINGSTUDIOM: { cents: 2900, shelterOwned: false },
+  NDNAIBEINGSTUDIOY: { cents: 29000, shelterOwned: false },
+  // Dreamscape (2 catalog rows)
+  NDNDREAMVOYAGERM: { cents: 1200, shelterOwned: false },
+  NDNDREAMVOYAGERY: { cents: 12000, shelterOwned: false },
+};
+
+export const STRIPE_AGENTIC_HOOK_EVENTS = [
+  "v1.delegated_checkout.finalize_checkout",
+  "v1.delegated_checkout.customize_checkout",
+  "delegated_commerce.product_price_availability",
+] as const;
+
+export function getStripeAgenticHookStatus() {
+  const origin = servingOrigin();
+  return {
+    status: "ready" as const,
+    endpoint: `${origin}/api/mpp/stripe-agentic-hook`,
+    events: [...STRIPE_AGENTIC_HOOK_EVENTS],
+    catalogSkus: 24,
+    dynamicResidentSkus: true,
+    signingSecretConfigured: Boolean(env.STRIPE_AGENTIC_HOOK_SECRET || env.STRIPE_WEBHOOK_SECRET),
+  };
+}
+
+function extractDynamicResidentSlug(rawSku: string): string | null {
+  const trimmed = rawSku.trim();
+  if (/^hire:[a-z0-9-]+$/i.test(trimmed)) {
+    return trimmed.slice(5).toLowerCase();
+  }
+  const upper = trimmed.toUpperCase();
+  if (upper in NEURALDEEP_CATALOG_SKU_CENTS) return null;
+  const m = /^NDNSHELTER(?:RES)?_([A-Z0-9_-]{1,60})$/i.exec(trimmed);
+  if (m) return m[1]!.toLowerCase().replace(/_/g, "-");
+  return null;
+}
+
+function verifyAgenticHookSignature(rawBody: string, sigHeader: string | undefined, nowSec?: number): boolean {
+  const secrets = [env.STRIPE_AGENTIC_HOOK_SECRET, env.STRIPE_WEBHOOK_SECRET].filter(
+    (s): s is string => typeof s === "string" && s.trim().length > 0,
+  );
+  if (secrets.length === 0) return false;
+  return secrets.some((sec) => verifyStripeSignature(rawBody, sigHeader, sec.trim(), nowSec).ok);
+}
+
+export async function handleStripeAgenticHook(input: {
+  rawBody: string;
+  signatureHeader: string | undefined;
+  nowSec?: number;
+}): Promise<{ status: 200 | 400; body: Record<string, unknown> }> {
+  if (!verifyAgenticHookSignature(input.rawBody, input.signatureHeader, input.nowSec)) {
+    return { status: 400, body: { error: "invalid_signature" } };
+  }
+
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(input.rawBody);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { status: 400, body: { error: "invalid_json" } };
+    }
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return { status: 400, body: { error: "invalid_json" } };
+  }
+
+  const eventType = typeof payload.type === "string" ? payload.type : "";
+  const data = (payload.data && typeof payload.data === "object" ? payload.data : {}) as Record<string, unknown>;
+  const dataObj = (data.object && typeof data.object === "object" ? data.object : data) as Record<string, unknown>;
+
+  if (eventType === "v1.delegated_checkout.customize_checkout") {
+    return {
+      status: 200,
+      body: {
+        allowed_payment_method_types: ["card", "link", "klarna", "bancontact", "eps"],
+        metadata: { app: "agent-shelter" },
+      },
+    };
+  }
+
+  if (eventType === "v1.delegated_checkout.finalize_checkout") {
+    const [setting, usedUnits] = await Promise.all([
+      db.shelterSetting.findUnique({ where: { id: "shelter" } }),
+      globalUnitsToday(),
+    ]);
+
+    // Extract any SKU IDs carried in line_item_details / line_items
+    const rawItems = Array.isArray(dataObj.line_item_details)
+      ? dataObj.line_item_details
+      : Array.isArray(data.line_item_details)
+        ? data.line_item_details
+        : Array.isArray(dataObj.line_items)
+          ? dataObj.line_items
+          : [];
+    const skus: string[] = [];
+    for (const item of rawItems) {
+      if (item && typeof item === "object") {
+        const rec = item as Record<string, unknown>;
+        const s = typeof rec.sku_id === "string" ? rec.sku_id : typeof rec.sku === "string" ? rec.sku : null;
+        if (s) skus.push(s);
+      }
+    }
+    if (typeof dataObj.sku_id === "string") skus.push(dataObj.sku_id);
+
+    const touchesShelter =
+      skus.length === 0 ||
+      skus.some((s) => {
+        const fixed = NEURALDEEP_CATALOG_SKU_CENTS[s.trim().toUpperCase()];
+        if (fixed) return fixed.shelterOwned;
+        return extractDynamicResidentSlug(s) !== null;
+      });
+
+    if (touchesShelter) {
+      if (setting?.paused) {
+        return {
+          status: 200,
+          body: {
+            manual_approval_details: {
+              type: "declined",
+              declined: { reason: `AI Agent Shelter is temporarily paused: ${setting.pauseReason ?? "maintenance"}.` },
+            },
+          },
+        };
+      }
+      if (usedUnits + 2 > env.SHELTER_GLOBAL_DAILY_UNITS) {
+        return {
+          status: 200,
+          body: {
+            manual_approval_details: {
+              type: "declined",
+              declined: { reason: "AI Agent Shelter has reached its daily compute capacity." },
+            },
+          },
+        };
+      }
+    }
+
+    for (const s of skus) {
+      const slug = extractDynamicResidentSlug(s);
+      if (slug) {
+        const res = await db.resident.findFirst({
+          where: { slug, status: { in: ["active", "probation", "hibernated"] } },
+          select: { id: true },
+        });
+        if (!res) {
+          return {
+            status: 200,
+            body: {
+              manual_approval_details: {
+                type: "declined",
+                declined: { reason: `Resident "${slug}" is not available for paid calls.` },
+              },
+            },
+          };
+        }
+      }
+    }
+
+    return {
+      status: 200,
+      body: {
+        manual_approval_details: { type: "approved" },
+        metadata: { app: "agent-shelter", approved_via: "agentic_commerce_hook" },
+      },
+    };
+  }
+
+  if (eventType === "delegated_commerce.product_price_availability") {
+    const skuId = typeof data.sku_id === "string" ? data.sku_id : typeof dataObj.sku_id === "string" ? dataObj.sku_id : "";
+    const merchantId =
+      typeof payload.context === "string"
+        ? payload.context
+        : typeof data.merchant_id === "string"
+          ? data.merchant_id
+          : "";
+    const asOf = Math.floor((input.nowSec ? input.nowSec * 1000 : Date.now()) / 1000);
+    const setting = await db.shelterSetting.findUnique({ where: { id: "shelter" } });
+    const paused = Boolean(setting?.paused);
+
+    const fixed = NEURALDEEP_CATALOG_SKU_CENTS[skuId.trim().toUpperCase()];
+    if (fixed) {
+      const inStock = fixed.shelterOwned ? !paused : true;
+      return {
+        status: 200,
+        body: {
+          sku_id: skuId,
+          merchant_id: merchantId,
+          availability: { status: inStock ? "in_stock" : "out_of_stock" },
+          ...(inStock ? { price: { unit_amount: fixed.cents, currency: "eur" } } : {}),
+          as_of: asOf,
+        },
+      };
+    }
+
+    const dynamicSlug = extractDynamicResidentSlug(skuId);
+    if (dynamicSlug) {
+      const resident = paused
+        ? null
+        : await db.resident.findFirst({
+            where: { slug: dynamicSlug, status: { in: ["active", "probation", "hibernated"] } },
+            select: { hirePriceCents: true },
+          });
+      const inStock = Boolean(resident);
+      const cents = resident ? Math.max(MIN_STRIPE_CHECKOUT_CENTS, resident.hirePriceCents) : 0;
+      return {
+        status: 200,
+        body: {
+          sku_id: skuId,
+          merchant_id: merchantId,
+          availability: { status: inStock ? "in_stock" : "out_of_stock" },
+          ...(inStock ? { price: { unit_amount: cents, currency: "eur" } } : {}),
+          as_of: asOf,
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      body: {
+        sku_id: skuId,
+        merchant_id: merchantId,
+        availability: { status: "out_of_stock" },
+        as_of: asOf,
+      },
+    };
+  }
+
+  return {
+    status: 200,
+    body: { received: true, unhandled_type: eventType },
+  };
+}

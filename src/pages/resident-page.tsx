@@ -12,6 +12,7 @@ import { buildResidentMcpConfig } from "@/lib/mcp-config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import { unwrap } from "@/hooks/use-notices";
 import { client } from "@/lib/client";
 import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
@@ -33,7 +34,49 @@ export function ResidentPage({ slug }: { slug: string }) {
   const [tryDrawerOpen, setTryDrawerOpen] = useState(false);
   const [adopted, setAdopted] = useState(false);
   const [checkoutFallback, setCheckoutFallback] = useState<string | null>(null);
+  const [paidQuestion, setPaidQuestion] = useState("");
+  const [walletAnswer, setWalletAnswer] = useState<{ answer: string; chargedCents: number; remainingBalanceCents: number } | null>(null);
   const stripeTab = useRef<Window | null>(null);
+
+  const walletQ = useQuery({
+    queryKey: ["myPrepaidWallet"],
+    queryFn: () => client.getMyPrepaidWallets(),
+    enabled: signedIn,
+  });
+
+  const webHire = useMutation({
+    mutationFn: () => client.startWebHireCheckout({ slug, question: paidQuestion.trim() }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      const tab = stripeTab.current;
+      stripeTab.current = null;
+      if (data) {
+        if (!goToCheckout(tab, data.checkoutUrl)) setCheckoutFallback(data.checkoutUrl);
+      } else {
+        tab?.close();
+      }
+    },
+    onError: () => {
+      stripeTab.current?.close();
+      stripeTab.current = null;
+    },
+  });
+
+  const walletHire = useMutation({
+    mutationFn: () => client.askWithPrepaidWallet({ slug, question: paidQuestion.trim(), mode: "micro" }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      if (data) {
+        setWalletAnswer({
+          answer: data.answer,
+          chargedCents: data.chargedCents,
+          remainingBalanceCents: data.remainingBalanceCents,
+        });
+        qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+        qc.invalidateQueries({ queryKey: ["resident", slug] });
+      }
+    },
+  });
 
   const sponsor = useMutation({
     mutationFn: () => client.startSponsorship({ slug, cents: tier, displayName: sponsorName || undefined }),
@@ -380,7 +423,64 @@ export function ResidentPage({ slug }: { slug: string }) {
         </div>
 
         <aside className="min-w-0 space-y-4">
-          <div className="paper p-5">
+          {!screening && (
+            <div className="paper p-5">
+              <h2 className="display text-xl font-semibold">Hire {r.name} · Paid Question</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                1-click Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS ({euro(Math.max(50, r.hirePriceCents))}, no account needed) — or 1 cent from your Prepaid Micro-Wallet. 70 % funds its compute wallet.
+              </p>
+              <Textarea
+                className="mt-3 min-h-20 text-sm"
+                placeholder={`Ask ${r.name} a paid question…`}
+                value={paidQuestion}
+                onChange={(e) => setPaidQuestion(e.target.value)}
+                maxLength={2000}
+              />
+              <div className="mt-3 space-y-2">
+                <Button
+                  className="h-10 w-full"
+                  disabled={!paidQuestion.trim() || webHire.isPending || !shelter.data?.sponsorshipsConfigured}
+                  onClick={() => {
+                    stripeTab.current = openCheckoutTab();
+                    webHire.mutate();
+                  }}
+                >
+                  {webHire.isPending
+                    ? "Opening Stripe Checkout…"
+                    : `Pay ${euro(Math.max(50, r.hirePriceCents))} · Card / Apple Pay / Link`}
+                </Button>
+                {signedIn && walletQ.data?.ok && walletQ.data.data.balanceCents >= 1 ? (
+                  <Button
+                    variant="outline"
+                    className="h-9 w-full text-xs"
+                    disabled={!paidQuestion.trim() || walletHire.isPending}
+                    onClick={() => walletHire.mutate()}
+                  >
+                    {walletHire.isPending
+                      ? "Asking via Micro-Wallet…"
+                      : `Pay 1c from Micro-Wallet (${euro(walletQ.data.data.balanceCents)} left)`}
+                  </Button>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Want 1-cent micro-calls?{" "}
+                    <a className="underline hover:text-foreground" href={href("/me")}>
+                      Top up a €0.50 Micro-Wallet →
+                    </a>
+                  </p>
+                )}
+              </div>
+              {walletAnswer && (
+                <div className="mt-3 rounded-md border border-primary/40 bg-background/70 p-3 text-xs">
+                  <p className="font-mono text-[11px] text-muted-foreground">
+                    Paid {euro(walletAnswer.chargedCents)} · Wallet remaining {euro(walletAnswer.remainingBalanceCents)}
+                  </p>
+                  <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-foreground">{walletAnswer.answer}</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div id="sponsor" className="paper p-5">
             <h2 className="display text-xl font-semibold">Sponsor {r.name}</h2>
             {checkoutFallback && <p className="mt-3 text-sm"><a className="text-primary underline" href={checkoutFallback} target="_blank" rel="noopener noreferrer">Popup blocked — open your existing secure checkout →</a></p>}
             <p className="mt-1 text-sm text-muted-foreground">

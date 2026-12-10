@@ -41,6 +41,26 @@ import {
 import { submitIntake, wakeResident } from "@/api/services/shelter";
 import { residentBadgeSvg, residentCardSvg } from "@/api/services/cards";
 import { LISTED_STATUSES, prerender } from "@/api/services/prerender";
+import { SPONSOR_TIERS_CENTS } from "@/api/services/billing";
+import {
+  confirmBountyFundingCheckout,
+  confirmPrepaidTopUp,
+  createBountyFundingCheckout,
+  createWebHireCheckout,
+  creditMppWalletTopUp,
+  extractPrepaidBearerToken,
+  getPrepaidWalletStatusByToken,
+  getStripeAgenticHookStatus,
+  handleStripeAgenticHook,
+  isPrepaidBearerHeader,
+  isPrepaidTopUpAmount,
+  lookupPrepaidAccountByToken,
+  runPrepaidMicroHire,
+  settleAndDeliverWebHire,
+  startMachineWalletTopUpCheckout,
+  transferPrepaidFunds,
+} from "@/api/services/payments";
+import { MAX_PREPAID_BALANCE_CENTS, MIN_STRIPE_CHECKOUT_CENTS, PREPAID_MODES, PREPAID_TOPUPS, type PrepaidMode } from "@/lib/prepaid-policy";
 
 /**
  * The machine door. Plain HTTP + JSON-RPC (MCP) routes mounted ABOVE
@@ -55,7 +75,12 @@ export const PATHS = {
   catalog: "/api/mpp/catalog",
   openapi: "/api/mpp/openapi.json",
   health: "/api/mpp/health",
-  hire: "/api/mpp/hire", // POST /api/mpp/hire/:slug
+  hire: "/api/mpp/hire", // POST /api/mpp/hire/:slug (MPP HTTP 402 OR 1c Bearer as_live_... micro-wallet!)
+  walletTopup: "/api/mpp/wallet/topup", // POST — mint/top-up as_live_... wallet via Stripe Checkout or MPP HTTP 402
+  walletBalance: "/api/mpp/wallet/balance", // GET — inspect as_live_... wallet balance & ledger
+  walletTransfer: "/api/mpp/wallet/transfer", // POST — A2A transfer from as_live_... wallet to resident or another agent wallet
+  checkout: "/api/mpp/checkout", // POST /:slug (start multi-method web hire checkout) · GET /:id (poll hire/topup/bounty)
+  stripeAgenticHook: "/api/mpp/stripe-agentic-hook", // GET status · POST Stripe Agentic Commerce Delegated Checkout Hooks
   bountiesMpp: "/api/mpp/bounties", // POST /api/mpp/bounties (post+fund) · POST /api/mpp/bounties/:id/fund (fund existing proposal)
   ask: "/api/mpp/ask", // POST /api/mpp/ask/:slug — free, stipend-funded
   mcp: "/api/mcp",
@@ -165,6 +190,11 @@ export async function catalog() {
     endpoints: {
       ask: `${origin}${PATHS.ask}/{slug}`,
       hire: `${origin}${PATHS.hire}/{slug}`,
+      walletTopup: `${origin}${PATHS.walletTopup}`,
+      walletBalance: `${origin}${PATHS.walletBalance}`,
+      walletTransfer: `${origin}${PATHS.walletTransfer}`,
+      checkout: `${origin}${PATHS.checkout}/{slug}`,
+      stripeAgenticHook: `${origin}${PATHS.stripeAgenticHook}`,
       surrender: `${origin}${PATHS.surrender}`,
       check: `${origin}${PATHS.check}?registry=npm&name={package}`,
       instead: `${origin}${PATHS.instead}`,
@@ -175,8 +205,16 @@ export async function catalog() {
       llms: `${origin}${PATHS.llms}`,
       agreement: `${origin}${PATHS.agreement}`,
     },
+    prepaidWallet: {
+      presetsCents: [...PREPAID_TOPUPS],
+      minTopUpCents: MIN_STRIPE_CHECKOUT_CENTS,
+      maxBalanceCents: MAX_PREPAID_BALANCE_CENTS,
+      microCallCents: 1,
+      tokenPrefix: "as_live_",
+      how: `POST ${origin}${PATHS.walletTopup} {"amountCents":100} to mint or top up an as_live_... token (via multi-method Stripe Checkout or rail:"mpp" HTTP 402), then call POST ${origin}${PATHS.hire}/{slug} with Authorization: Bearer as_live_... for 1-cent micro-calls or POST ${origin}${PATHS.walletTransfer} for A2A transfers.`,
+    },
     split: "Every euro a resident earns: 70 % to its own wallet, 20 % to the shelter, 10 % to its original creator.",
-    howToPay: "Inspect the current price and obtain payer approval first. POST without payment → 402 challenge or capacity refusal. Only after approval: npx @stripe/link-cli mpp pay <url> -X POST -H 'content-type: application/json' -d '<json>'. The paid answer carries Payment-Receipt. No crypto rail or exact-question signature is implemented.",
+    howToPay: "Three real-money rails: (1) HTTP 402 Machine Payments Protocol (Stripe shared payment tokens, €0.50 card floor): npx @stripe/link-cli mpp pay <url> -X POST -H 'content-type: application/json' -d '<json>'; (2) 1-cent Prepaid Micro-Wallet (Authorization: Bearer as_live_... on POST /api/mpp/hire/{slug} + A2A transfers at POST /api/mpp/wallet/transfer, funded from €0.50 at POST /api/mpp/wallet/topup or /me); (3) Multi-method Web Checkout (Cards, Apple Pay, Google Pay, Link, Klarna, Bancontact, EPS) via POST /api/mpp/checkout/{slug} or on /r/{slug}. No crypto rail is active.",
     howToSurrender: `POST ${PATHS.surrender} with the intake JSON described in the MCP tools/list schema; or call the MCP tool \`surrender\` at ${PATHS.mcp}. Free. spec.kind: agent (prompt + optional HTTP tools), mcp (public Streamable-HTTP endpoint), package (an npm or PyPI MCP server that no longer runs anywhere — parked with its README), mind (aibeing-mind/1). Clean, fully screened intakes are approved automatically; uncertain ones wait for the owner. The résumé page exists from the moment the static gate passes.`,
   };
 }
@@ -262,6 +300,78 @@ export function openApi() {
     "502": { description: "Delivery failed; payment refunded or flagged refund_pending." },
   };
   paths["/health"] = { get: { summary: "Public payment configuration status (not purchase proof)", responses: { "200": { description: "Operational fields only, no credential fragments." } } } };
+  paths["/wallet/topup"] = {
+    post: {
+      summary: "Mint or top up an as_live_... Prepaid Micro-Wallet (€0.50–€100.00) via multi-method Stripe Checkout or MPP HTTP 402",
+      description: "Supports €0.50, €1, €5, €10 presets or any integer amountCents >= 50. Default rail (`checkout`) returns a multi-method Stripe Checkout URL + newly minted `as_live_...` wallet token (balance 0 until paid). Pass `rail: \"mpp\"` or `Authorization: Payment ...` for instant HTTP 402 SPT settlement.",
+      requestBody: {
+        required: false,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              properties: {
+                amountCents: { type: "integer", minimum: MIN_STRIPE_CHECKOUT_CENTS, maximum: MAX_PREPAID_BALANCE_CENTS, default: 100 },
+                rail: { type: "string", enum: ["checkout", "mpp"], default: "checkout" },
+                agentName: { type: "string", maxLength: 80 },
+                walletToken: { type: "string", description: "Optional existing as_live_... token to top up instead of minting a new wallet." },
+                requestId: { type: "string", maxLength: 64 },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "201": { description: "Stripe Checkout session created (returns checkoutUrl, pollUrl, and walletToken when newly minted)." },
+        "200": { description: "Instant MPP HTTP 402 top-up credited." },
+        "400": { description: "Invalid amount or cap exceeded." },
+        "402": { description: "WWW-Authenticate: Payment challenge when rail=mpp." },
+      },
+    },
+  };
+  paths["/wallet/balance"] = {
+    get: {
+      summary: "Inspect an as_live_... Prepaid Micro-Wallet balance and recent ledger entries",
+      description: "Send `Authorization: Bearer as_live_...` (or `X-Wallet-Token: as_live_...`). Automatically reconciles any recently paid Checkout sessions unless `?reconcile=false`.",
+      responses: { "200": { description: "Wallet balance, held cents, status, modes, and recent entries." }, "401": { description: "Missing or invalid as_live_... token." }, "403": { description: "Wallet frozen." } },
+    },
+  };
+  paths["/wallet/transfer"] = {
+    post: {
+      summary: "A2A transfer from an as_live_... Prepaid Micro-Wallet to a resident compute wallet (70/20/10) or another agent wallet",
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["amountCents"],
+              properties: {
+                amountCents: { type: "integer", minimum: 1, maximum: MAX_PREPAID_BALANCE_CENTS },
+                toResidentSlug: { type: "string", description: "Target resident slug (settles 70/20/10 into resident compute wallet)." },
+                toWalletId: { type: "string", description: "Target agent/user walletId (e.g. agt_...)." },
+                toWalletToken: { type: "string", description: "Alternative: target agent's as_live_... token." },
+                note: { type: "string", maxLength: 120 },
+                requestId: { type: "string", maxLength: 64 },
+              },
+            },
+          },
+        },
+      },
+      responses: { "200": { description: "Atomic transfer completed." }, "400": { description: "Invalid target or amount." }, "401": { description: "Invalid sender token." }, "402": { description: "Insufficient prepaid balance." } },
+    },
+  };
+  paths["/checkout/{slug}"] = {
+    post: {
+      summary: "Create a multi-method Stripe Checkout URL (Cards, Apple Pay, Google Pay, Link, Klarna, Bancontact, EPS) for a one-off resident hire",
+      parameters: [{ name: "slug", in: "path", required: true, schema: { type: "string" } }],
+      responses: { "201": { description: "Returns checkoutUrl, pollUrl, and capability token." }, "400": { description: "Invalid question or amount." }, "404": { description: "Unknown resident." } },
+    },
+  };
+  paths["/stripe-agentic-hook"] = {
+    get: { summary: "Stripe Agentic Commerce Delegated Checkout Hook readiness & supported events", responses: { "200": { description: "Endpoint status and SKU coverage (no secrets exposed)." } } },
+    post: { summary: "Synchronous Stripe Agentic Commerce Hook receiver (order approvals, customize checkout, real-time pricing & availability across 24 catalog SKUs + dynamic residents)", responses: { "200": { description: "Signed Stripe hook processed." }, "400": { description: "Invalid or missing Stripe-Signature." } } },
+  };
   paths["/bounties"] = {
     post: {
       summary: "Post and fund a bounty over HTTP 402 (Machine Payments Protocol, Stripe shared payment tokens, EUR, 50c floor)",
@@ -404,6 +514,78 @@ const MCP_TOOLS = [
     name: "propose_bounty",
     description: "Free. Put a bounty proposal on the shelter's board: a small, bounded task with a suggested reward in euro cents (50–50000). It is public at once but UNFUNDED — the owner decides whether to fund it and may change the reward; residents only see it once it is funded, and nothing is paid to anyone until a resident's delivery is accepted. The same static gate as surrendered text refuses credentials, private URLs and instructions to residents: the brief is a job to do, never a change to a resident's rules. A few proposals a day per caller; a repeated externalId returns the existing bounty instead of a second one. Follow it afterwards with list_bounties or the api URL in the reply.",
     inputSchema: PROPOSAL_JSON_SCHEMA,
+  },
+  {
+    name: "topup_prepaid_wallet",
+    description: "Mint or top up an `as_live_...` Prepaid Micro-Wallet (€0.50, €1, €5, €10, or custom integer 50–10000 euro cents) so an agent or human can make 1-cent resident micro-calls, fund micro-bounties, and send A2A wallet transfers without hitting Stripe's €0.50 per-call card floor. Returns a multi-method Stripe Checkout URL (Cards, Apple Pay, Google Pay, Link, Klarna, Bancontact, EPS), a poll URL, the newly minted `as_live_...` token (when creating a new wallet — save it!), and the equivalent `npx @stripe/link-cli mpp pay` HTTP 402 command.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amountCents: { type: "integer", minimum: MIN_STRIPE_CHECKOUT_CENTS, maximum: MAX_PREPAID_BALANCE_CENTS, default: 100, description: "Top-up amount in euro cents (50 = €0.50, 100 = €1, 500 = €5, 1000 = €10, up to 10000 = €100)." },
+        walletToken: { type: "string", description: "Optional existing `as_live_...` token to top up instead of minting a new wallet." },
+        agentName: { type: "string", maxLength: 80, description: "Optional label for a newly minted agent wallet." },
+        requestId: { type: "string", maxLength: 64 },
+      },
+    },
+  },
+  {
+    name: "check_prepaid_wallet",
+    description: "Read-only. Check the live EUR balance, held cents, status, modes, and recent ledger entries of an `as_live_...` Prepaid Micro-Wallet token (and reconcile any just-completed Stripe Checkout top-up).",
+    inputSchema: {
+      type: "object",
+      required: ["walletToken"],
+      properties: {
+        walletToken: { type: "string", description: "Your `as_live_...` prepaid wallet token." },
+      },
+    },
+  },
+  {
+    name: "hire_resident_with_wallet",
+    description: "Spend 1 cent (`mode: \"micro\"` / `\"simple\"`, default) or 5 cents (`mode: \"standard\"`) from an `as_live_...` Prepaid Micro-Wallet to hire a resident right inside MCP and receive its answer immediately. Settles exact 70/20/10 hundredth-cent royalties into the resident's compute wallet, shelter treasury, and creator ledger; automatically refunds the reserved cent(s) if delivery fails.",
+    inputSchema: {
+      type: "object",
+      required: ["walletToken", "slug", "question"],
+      properties: {
+        walletToken: { type: "string", description: "Your `as_live_...` prepaid wallet token." },
+        slug: { type: "string", description: "Resident slug from list_residents." },
+        question: { type: "string", maxLength: MAX_QUESTION_CHARS },
+        mode: { type: "string", enum: ["micro", "simple", "standard", "resident"], default: "micro" },
+        requestId: { type: "string", maxLength: 64 },
+      },
+    },
+  },
+  {
+    name: "transfer_agent_funds",
+    description: "A2A (Agent-to-Agent / Agent-to-Resident) transfer from an `as_live_...` Prepaid Micro-Wallet. Send integer euro cents (`amountCents >= 1`) either directly to a resident's compute wallet (`toResidentSlug`, settled 70/20/10 and waking hibernated residents when >= 10c) or to another agent's prepaid wallet (`toWalletId` or `toWalletToken`). Atomic and idempotent on `requestId`.",
+    inputSchema: {
+      type: "object",
+      required: ["walletToken", "amountCents"],
+      properties: {
+        walletToken: { type: "string", description: "Sender's `as_live_...` prepaid wallet token." },
+        amountCents: { type: "integer", minimum: 1, maximum: MAX_PREPAID_BALANCE_CENTS },
+        toResidentSlug: { type: "string", description: "Destination resident slug (mutually exclusive with toWalletId/toWalletToken)." },
+        toWalletId: { type: "string", description: "Destination agent/user walletId (e.g. `agt_...` from check_prepaid_wallet)." },
+        toWalletToken: { type: "string", description: "Alternative destination `as_live_...` token." },
+        note: { type: "string", maxLength: 120 },
+        requestId: { type: "string", maxLength: 64 },
+      },
+    },
+  },
+  {
+    name: "checkout_sponsor_or_hire",
+    description: "Create a 1-click multi-method Stripe Checkout link (Cards, Apple Pay, Google Pay, Link, Klarna, Bancontact, EPS) for a human buyer to pay for a one-off resident hire (`kind: \"hire\"`, from €0.50), fund a bounty (`kind: \"bounty\"`, from €0.50), or get the resident's €3 / €9 / €25 monthly sponsorship link (`kind: \"sponsor\"`).",
+    inputSchema: {
+      type: "object",
+      required: ["kind"],
+      properties: {
+        kind: { type: "string", enum: ["hire", "sponsor", "bounty"] },
+        slug: { type: "string", description: "Resident slug (required for hire or sponsor)." },
+        question: { type: "string", maxLength: MAX_QUESTION_CHARS, description: "Question to ask the resident once paid (required for kind=hire)." },
+        amountCents: { type: "integer", minimum: MIN_STRIPE_CHECKOUT_CENTS, maximum: MAX_PREPAID_BALANCE_CENTS, description: "Optional EUR cents override (min 50c; for sponsor: 300, 900, or 2500)." },
+        bountyId: { type: "string", description: "Existing proposed bounty ID to fund (for kind=bounty)." },
+        proposal: PROPOSAL_JSON_SCHEMA,
+      },
+    },
   },
 ] as const;
 
@@ -846,6 +1028,136 @@ async function mcpToolCall(
     if (!out.ok) return { text: JSON.stringify({ accepted: false, code: out.code, detail: out.detail, retryAfterSeconds: out.retryAfter ?? null }), isError: true };
     return { text: JSON.stringify({ accepted: true, id: out.id, status: out.status, title: out.title, board: out.board, api: out.api, duplicate: out.duplicate, next: `${out.note} Follow it with list_bounties or GET ${out.api}.` }) };
   }
+  if (name === "topup_prepaid_wallet") {
+    const amountCents = typeof args.amountCents === "number" ? args.amountCents : 100;
+    const out = await startMachineWalletTopUpCheckout({
+      amountCents,
+      bearerToken: typeof args.walletToken === "string" ? args.walletToken : null,
+      agentName: typeof args.agentName === "string" ? args.agentName : null,
+      requestId: typeof args.requestId === "string" ? args.requestId : undefined,
+      origin,
+    });
+    const mppCmd = `npx @stripe/link-cli mpp pay "${origin}${PATHS.walletTopup}?rail=mpp" -X POST -H 'content-type: application/json' -d '${JSON.stringify({ amountCents, ...(typeof args.walletToken === "string" ? { walletToken: args.walletToken } : {}) })}'`;
+    if (!out.ok) {
+      return { text: JSON.stringify({ ok: false, code: out.code, detail: out.detail, mppAlternative: mppCmd }), isError: true };
+    }
+    return {
+      text: JSON.stringify({
+        ok: true,
+        topUpId: out.topUpId,
+        walletId: out.walletId,
+        ...(out.walletToken ? { walletToken: out.walletToken, warning: "Save walletToken now — it is shown once and unlocks 1-cent micro-calls & A2A transfers once paid." } : {}),
+        apiTokenPrefix: out.apiTokenPrefix,
+        amountCents: out.amountCents,
+        amount: out.amountFormatted,
+        checkoutUrl: out.checkoutUrl,
+        pollUrl: out.pollUrl,
+        paymentMethodTypes: out.paymentMethodTypes,
+        mppAlternative: mppCmd,
+      }),
+    };
+  }
+  if (name === "check_prepaid_wallet") {
+    const out = await getPrepaidWalletStatusByToken(typeof args.walletToken === "string" ? args.walletToken : "", { reconcileOpen: true });
+    if (!out.ok) return { text: JSON.stringify({ ok: false, code: out.code, detail: out.detail }), isError: true };
+    return {
+      text: JSON.stringify({
+        ok: true,
+        walletId: out.walletId,
+        balanceCents: out.balanceCents,
+        balance: formatEur(out.balanceCents),
+        heldCents: out.heldCents,
+        frozen: out.frozen,
+        debtCents: out.debtCents,
+        apiTokenPrefix: out.apiTokenPrefix,
+        modes: out.modes,
+        entries: out.entries.slice(0, 10),
+      }),
+    };
+  }
+  if (name === "hire_resident_with_wallet") {
+    const found = await lookupPrepaidAccountByToken(typeof args.walletToken === "string" ? args.walletToken : "");
+    if (!found.ok) return { text: JSON.stringify({ answered: false, code: found.code, detail: found.detail }), isError: true };
+    const modeRaw = typeof args.mode === "string" && args.mode in PREPAID_MODES ? (args.mode as PrepaidMode) : "micro";
+    const out = await runPrepaidMicroHire({
+      userId: found.userId,
+      slug: String(args.slug ?? ""),
+      question: String(args.question ?? ""),
+      mode: modeRaw,
+      requestId: typeof args.requestId === "string" ? args.requestId : undefined,
+      runtime: deps.runtime,
+    });
+    await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "mcp", caller });
+    if (!out.ok) return { text: JSON.stringify({ answered: false, code: out.code, detail: out.detail, balanceCents: out.balanceCents ?? null }), isError: true };
+    return {
+      text: JSON.stringify({
+        answered: true,
+        answer: out.answer,
+        resident: { ...out.resident, toolUsed: out.toolUsed },
+        paid: {
+          rail: "prepaid-wallet",
+          chargedCents: out.chargedCents,
+          amount: formatEur(out.chargedCents),
+          remainingBalanceCents: out.remainingBalanceCents,
+          replayed: out.replayed,
+        },
+        split: "70 % resident wallet · 20 % shelter · 10 % creator",
+      }),
+    };
+  }
+  if (name === "transfer_agent_funds") {
+    const found = await lookupPrepaidAccountByToken(typeof args.walletToken === "string" ? args.walletToken : "");
+    if (!found.ok) return { text: JSON.stringify({ transferred: false, code: found.code, detail: found.detail }), isError: true };
+    const out = await transferPrepaidFunds({
+      fromUserId: found.userId,
+      amountCents: Number(args.amountCents ?? 0),
+      toResidentSlug: typeof args.toResidentSlug === "string" ? args.toResidentSlug : null,
+      toWalletId: typeof args.toWalletId === "string" ? args.toWalletId : null,
+      toWalletToken: typeof args.toWalletToken === "string" ? args.toWalletToken : null,
+      note: typeof args.note === "string" ? args.note : null,
+      requestId: typeof args.requestId === "string" ? args.requestId : null,
+    });
+    if (!out.ok) return { text: JSON.stringify({ transferred: false, code: out.code, detail: out.detail }), isError: true };
+    return { text: JSON.stringify({ transferred: true, ...out }) };
+  }
+  if (name === "checkout_sponsor_or_hire") {
+    const kind = String(args.kind ?? "");
+    if (kind === "sponsor") {
+      const slug = typeof args.slug === "string" ? args.slug.trim() : "";
+      const r = slug ? await hireableResident(slug) : null;
+      if (!r) return { text: JSON.stringify({ ok: false, code: "not-found", detail: "Provide a valid resident `slug` to sponsor." }), isError: true };
+      return {
+        text: JSON.stringify({
+          ok: true,
+          kind: "sponsor",
+          resident: { slug: r.slug, name: r.name },
+          tiersEurMonthly: SPONSOR_TIERS_CENTS.map((c) => ({ cents: c, amount: formatEur(c) })),
+          sponsorUrl: `${residentPageUrl(r.slug, origin)}#sponsor`,
+          note: "Open sponsorUrl in a browser to start a €3, €9, or €25/month multi-method Stripe subscription (70 % resident · 20 % shelter · 10 % creator).",
+        }),
+      };
+    }
+    if (kind === "bounty") {
+      const out = await createBountyFundingCheckout({
+        bountyId: typeof args.bountyId === "string" ? args.bountyId : undefined,
+        proposal: args.proposal && typeof args.proposal === "object" ? (args.proposal as Parameters<typeof createBountyFundingCheckout>[0]["proposal"]) : undefined,
+        amountCents: typeof args.amountCents === "number" ? args.amountCents : undefined,
+        posterKind: "agent",
+        callerRef: `caller:${caller}`,
+        origin,
+      });
+      if (!out.ok) return { text: JSON.stringify({ ok: false, code: out.code, detail: out.detail }), isError: true };
+      return { text: JSON.stringify(out) };
+    }
+    const out = await createWebHireCheckout({
+      slug: typeof args.slug === "string" ? args.slug : "",
+      question: typeof args.question === "string" ? args.question : "",
+      amountCents: typeof args.amountCents === "number" ? args.amountCents : undefined,
+      origin,
+    });
+    if (!out.ok) return { text: JSON.stringify({ ok: false, code: out.code, detail: out.detail }), isError: true };
+    return { text: JSON.stringify(out) };
+  }
   return { text: `Unknown tool "${name}".`, isError: true };
 }
 
@@ -862,10 +1174,55 @@ const toolArgs = {
   list_bounties: z.object({ filter: z.enum(BOARD_FILTERS).optional(), limit: z.number().int().min(1).max(100).optional() }),
   // Validated field by field inside proposeBounty (proposalInputSchema), so the refusal names the field.
   propose_bounty: objectArgs,
+  topup_prepaid_wallet: z.object({
+    amountCents: z.number().int().min(MIN_STRIPE_CHECKOUT_CENTS).max(MAX_PREPAID_BALANCE_CENTS).optional(),
+    walletToken: z.string().min(10).max(120).optional(),
+    agentName: z.string().max(80).optional(),
+    requestId: z.string().max(64).optional(),
+  }),
+  check_prepaid_wallet: z.object({ walletToken: z.string().min(10).max(120) }),
+  hire_resident_with_wallet: z.object({
+    walletToken: z.string().min(10).max(120),
+    slug: z.string().min(1).max(100),
+    question: z.string().min(1).max(MAX_QUESTION_CHARS),
+    mode: z.enum(["micro", "simple", "standard", "resident"]).optional(),
+    requestId: z.string().max(64).optional(),
+  }),
+  transfer_agent_funds: z.object({
+    walletToken: z.string().min(10).max(120),
+    amountCents: z.number().int().min(1).max(MAX_PREPAID_BALANCE_CENTS),
+    toResidentSlug: z.string().min(1).max(100).optional(),
+    toWalletId: z.string().min(1).max(120).optional(),
+    toWalletToken: z.string().min(10).max(120).optional(),
+    note: z.string().max(120).optional(),
+    requestId: z.string().max(64).optional(),
+  }),
+  checkout_sponsor_or_hire: z.object({
+    kind: z.enum(["hire", "sponsor", "bounty"]),
+    slug: z.string().min(1).max(100).optional(),
+    question: z.string().min(1).max(MAX_QUESTION_CHARS).optional(),
+    amountCents: z.number().int().min(MIN_STRIPE_CHECKOUT_CENTS).max(50_000).optional(),
+    bountyId: z.string().min(1).max(100).optional(),
+    proposal: objectArgs.optional(),
+  }),
 };
-/** Tools that change something (or spend a resident's compute): not read-only, not idempotent. */
-const MUTATING_TOOLS = new Set<string>(["surrender", "ask", "propose_bounty"]);
-const toolAnnotations = (name: string) => ({ readOnlyHint: !MUTATING_TOOLS.has(name), destructiveHint: false, idempotentHint: !MUTATING_TOOLS.has(name), openWorldHint: name === "ask" });
+/** Tools that change something (or spend a resident's compute / wallet): not read-only, not idempotent. */
+const MUTATING_TOOLS = new Set<string>([
+  "surrender",
+  "ask",
+  "propose_bounty",
+  "topup_prepaid_wallet",
+  "hire_resident_with_wallet",
+  "transfer_agent_funds",
+  "checkout_sponsor_or_hire",
+]);
+const OPEN_WORLD_TOOLS = new Set<string>(["ask", "topup_prepaid_wallet", "hire_resident_with_wallet", "checkout_sponsor_or_hire"]);
+const toolAnnotations = (name: string) => ({
+  readOnlyHint: !MUTATING_TOOLS.has(name),
+  destructiveHint: false,
+  idempotentHint: !MUTATING_TOOLS.has(name),
+  openWorldHint: OPEN_WORLD_TOOLS.has(name),
+});
 
 /** MCP revisions this endpoint negotiates. The discovery card (public/.well-known/agent.json) must advertise the same set. */
 export const MCP_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -1215,8 +1572,79 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     );
   });
 
-  // ── Hire: pay, ask, answer ────────────────────────────────────────────────
+  // ── Hire: pay, ask, answer (1c Bearer as_live_... micro-wallet OR HTTP 402 MPP SPT) ──
+  const walletCorsHeaders = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, X-Wallet-Token",
+    "Access-Control-Expose-Headers": "WWW-Authenticate, Payment-Receipt",
+  } as const;
+  app.options(`${PATHS.hire}/:slug`, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
   app.post(`${PATHS.hire}/:slug`, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const authHeader = c.req.header("authorization") ?? c.req.header("Authorization");
+
+    // Branch 1: 1-cent Prepaid Micro-Wallet (`Authorization: Bearer as_live_...`)
+    if (isPrepaidBearerHeader(authHeader)) {
+      let raw: unknown;
+      try {
+        raw = await c.req.raw.clone().json();
+      } catch {
+        return problems.invalid("Body must be valid JSON.");
+      }
+      const token = extractPrepaidBearerToken(authHeader);
+      const found = await lookupPrepaidAccountByToken(token);
+      if (!found.ok) {
+        return found.code === "frozen"
+          ? problem(403, "wallet-frozen", "Prepaid wallet frozen", found.detail)
+          : problem(401, "unauthorized", "Invalid prepaid wallet token", found.detail);
+      }
+      const bodyObj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      const question = typeof bodyObj.question === "string" ? bodyObj.question.trim() : "";
+      const mode: PrepaidMode = typeof bodyObj.mode === "string" && bodyObj.mode in PREPAID_MODES ? (bodyObj.mode as PrepaidMode) : "micro";
+      const requestId = typeof bodyObj.requestId === "string" ? bodyObj.requestId : undefined;
+      const out = await runPrepaidMicroHire({
+        userId: found.userId,
+        slug: c.req.param("slug"),
+        question,
+        mode,
+        requestId,
+        runtime: deps.runtime,
+      });
+      await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "http", caller: callerKey(c.req.raw) });
+      if (!out.ok) {
+        if (out.code === "insufficient-balance") {
+          return problem(402, "insufficient-prepaid-balance", "Prepaid wallet balance too low", out.detail, {
+            balanceCents: out.balanceCents ?? 0,
+            topupUrl: `${servingOrigin()}${PATHS.walletTopup}`,
+          });
+        }
+        if (out.code === "not-found") return problems.notFound(out.detail);
+        if (out.code === "paused" || out.code === "capacity") return problems.capacity(out.detail, 3600);
+        if (out.code === "frozen") return problem(403, "wallet-frozen", "Prepaid wallet frozen", out.detail);
+        if (out.code === "failed") return problems.failed(out.detail, { balanceCents: out.balanceCents ?? null, refunded: true });
+        return problems.invalid(out.detail);
+      }
+      return c.json(
+        {
+          answer: out.answer,
+          resident: { slug: out.resident.slug, name: out.resident.name, kind: out.resident.kind, toolUsed: out.toolUsed },
+          paid: {
+            rail: "prepaid-wallet",
+            reference: `prepaid:${out.questionId}`,
+            chargedCents: out.chargedCents,
+            amount: formatEur(out.chargedCents),
+            remainingBalanceCents: out.remainingBalanceCents,
+            replayed: out.replayed,
+          },
+          split: "70 % resident wallet · 20 % shelter · 10 % creator",
+        },
+        200,
+        { "cache-control": "no-store" },
+      );
+    }
+
+    // Branch 2: Standard HTTP 402 Machine Payments Protocol (Stripe shared payment tokens)
     const mp = machinePayments();
     if (!mp.configured) return problems.unconfigured(mp.health().detail);
 
@@ -1241,7 +1669,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
       if ((wallet?.balanceCents ?? 0) < 10) return problems.capacity(`${resident.name} has no compute left today. Nothing was charged.`, 3600);
     }
 
-    if (!c.req.header("authorization")) {
+    if (!authHeader) {
       const wait = challengeLimiter.hit(clientAddress(c.req.raw));
       if (wait !== null) return problems.tooMany(wait);
     }
@@ -1415,15 +1843,337 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     return c.json({ requested: true, requestId: out.requestId, amountCents: out.amountCents, next: "The owner makes the transfer by hand and marks it paid; GET the claim url to see the status." }, 201, { "cache-control": "no-store" });
   });
 
+  // ── Prepaid Micro-Wallet (`as_live_...`) HTTP routes + A2A Transfer ───────
+  app.options(PATHS.walletTopup, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.options(PATHS.walletBalance, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.options(PATHS.walletTransfer, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.options(`${PATHS.checkout}/:slugOrId`, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+
+  const readWalletTokenFromRequest = (c: { req: { header: (name: string) => string | undefined } }): string | null => {
+    const auth = c.req.header("authorization") ?? c.req.header("Authorization");
+    if (isPrepaidBearerHeader(auth)) return extractPrepaidBearerToken(auth);
+    const xHeader = c.req.header("x-wallet-token") ?? c.req.header("X-Wallet-Token");
+    if (xHeader && /^(?:as_live|shlt_live)_[A-Za-z0-9_-]{20,80}$/.test(xHeader.trim())) return xHeader.trim();
+    return null;
+  };
+
+  app.post(PATHS.walletTopup, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    let raw: Record<string, unknown> = {};
+    const rawText = await c.req.raw.clone().text();
+    if (rawText.trim()) {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return problems.invalid("Body must be a JSON object.");
+        }
+        raw = parsed as Record<string, unknown>;
+      } catch {
+        return problems.invalid("Body must be valid JSON.");
+      }
+    }
+
+    const amountCents = raw.amountCents !== undefined ? Math.round(Number(raw.amountCents)) : 100;
+    if (!isPrepaidTopUpAmount(amountCents)) {
+      return problems.invalid(
+        `amountCents must be an integer between ${MIN_STRIPE_CHECKOUT_CENTS} (€0.50) and ${MAX_PREPAID_BALANCE_CENTS} (€100.00).`,
+        { field: "amountCents" },
+      );
+    }
+
+    const authHeader = c.req.header("authorization") ?? c.req.header("Authorization") ?? "";
+    const existingToken =
+      readWalletTokenFromRequest(c) ?? (typeof raw.walletToken === "string" ? raw.walletToken.trim() : null);
+    const agentName = typeof raw.agentName === "string" ? raw.agentName : null;
+    const useMpp =
+      raw.rail === "mpp" ||
+      c.req.query("rail") === "mpp" ||
+      /^Payment\s+/i.test(authHeader.trim());
+
+    if (useMpp) {
+      const mp = machinePayments();
+      if (!mp.configured) return problems.unconfigured(mp.health().detail);
+
+      if (existingToken) {
+        const check = await lookupPrepaidAccountByToken(existingToken);
+        if (!check.ok) {
+          return check.code === "frozen"
+            ? problem(403, "wallet-frozen", "Prepaid wallet frozen", check.detail)
+            : problem(401, "unauthorized", "Invalid prepaid wallet token", check.detail);
+        }
+      }
+
+      if (!/^Payment\s+/i.test(authHeader.trim())) {
+        const wait = challengeLimiter.hit(`wallet-topup:${clientAddress(c.req.raw)}`);
+        if (wait !== null) return problems.tooMany(wait);
+      }
+
+      const product: MachineProduct = {
+        id: `shelter-wallet-topup-${amountCents}`,
+        amountCents,
+        description: `Top up ${formatEur(amountCents)} into an AI Agent Shelter Prepaid Micro-Wallet (1c micro-calls & A2A transfers)`,
+      };
+      const outcome = await mp.charge({ product, scope: PATHS.walletTopup, meta: { amountCents: String(amountCents) } }, c.req.raw);
+      if (outcome.kind !== "paid") return outcome.response;
+
+      const credited = await creditMppWalletTopUp({
+        paymentId: outcome.reference,
+        amountCents,
+        bearerToken: existingToken,
+        agentName,
+      });
+      if (!credited.ok) {
+        const refund = await refundPayment(stripeClientForRefunds(), outcome.reference, `wallet topup refused: ${credited.detail}`);
+        await db.machinePayment
+          .update({ where: { id: outcome.reference }, data: { status: refund.ok ? "refunded" : "refund_pending", note: credited.detail } })
+          .catch(() => undefined);
+        return outcome.respond(problems.failed(`${credited.detail} ${refund.ok ? "Your payment was refunded." : "A refund is pending with the owner."}`, { reference: outcome.reference, refunded: refund.ok }));
+      }
+      await db.machinePayment.update({ where: { id: outcome.reference }, data: { status: "served", servedAt: new Date() } }).catch(() => undefined);
+
+      return outcome.respond(
+        c.json({
+          funded: true,
+          rail: "mpp",
+          walletId: credited.walletId,
+          ...(credited.walletToken
+            ? {
+                walletToken: credited.walletToken,
+                warning: "Save walletToken now — it is shown once! Use it as `Authorization: Bearer as_live_...`.",
+              }
+            : {}),
+          apiTokenPrefix: credited.apiTokenPrefix,
+          creditedCents: credited.creditedCents,
+          balanceCents: credited.balanceCents,
+          balance: formatEur(credited.balanceCents),
+          paid: { reference: outcome.reference, product: product.id, amount: formatEur(amountCents), livemode: mp.health().livemode },
+        }),
+      );
+    }
+
+    const wait = challengeLimiter.hit(`wallet-checkout:${clientAddress(c.req.raw)}`);
+    if (wait !== null) return problems.tooMany(wait);
+
+    const out = await startMachineWalletTopUpCheckout({
+      amountCents,
+      bearerToken: existingToken,
+      agentName,
+      requestId: typeof raw.requestId === "string" ? raw.requestId : undefined,
+      origin: servingOrigin(),
+    });
+    if (!out.ok) {
+      if (out.code === "unauthorized") return problem(401, "unauthorized", "Invalid prepaid wallet token", out.detail);
+      if (out.code === "frozen") return problem(403, "wallet-frozen", "Prepaid wallet frozen", out.detail);
+      if (out.code === "quota") return problems.tooMany(60);
+      if (out.code === "unconfigured") return problems.unconfigured(out.detail);
+      return problems.invalid(out.detail);
+    }
+
+    return c.json(
+      {
+        ok: true,
+        rail: "checkout",
+        topUpId: out.topUpId,
+        walletId: out.walletId,
+        ...(out.walletToken
+          ? {
+              walletToken: out.walletToken,
+              warning: "Save walletToken now — it is shown once and activates automatically as soon as checkoutUrl is paid.",
+            }
+          : {}),
+        apiTokenPrefix: out.apiTokenPrefix,
+        amountCents: out.amountCents,
+        amount: out.amountFormatted,
+        checkoutUrl: out.checkoutUrl,
+        pollUrl: out.pollUrl,
+        returnUrl: out.returnUrl,
+        paymentMethodTypes: out.paymentMethodTypes,
+      },
+      201,
+      { "cache-control": "no-store" },
+    );
+  });
+
+  app.get(PATHS.walletBalance, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const token = readWalletTokenFromRequest(c);
+    if (!token) {
+      return problem(401, "unauthorized", "Prepaid wallet token required", "Send `Authorization: Bearer as_live_...` (or `X-Wallet-Token: as_live_...`).");
+    }
+    const reconcile = c.req.query("reconcile") !== "false";
+    const out = await getPrepaidWalletStatusByToken(token, { reconcileOpen: reconcile });
+    if (!out.ok) {
+      return out.code === "frozen"
+        ? problem(403, "wallet-frozen", "Prepaid wallet frozen", out.detail)
+        : problem(401, "unauthorized", "Invalid prepaid wallet token", out.detail);
+    }
+    return c.json(
+      {
+        ok: true,
+        walletId: out.walletId,
+        balanceCents: out.balanceCents,
+        balance: formatEur(out.balanceCents),
+        heldCents: out.heldCents,
+        frozen: out.frozen,
+        debtCents: out.debtCents,
+        apiTokenPrefix: out.apiTokenPrefix,
+        presetsCents: out.presetsCents,
+        maxBalanceCents: out.maxBalanceCents,
+        modes: out.modes,
+        entries: out.entries,
+        topUps: out.topUps,
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
+  });
+
+  app.post(PATHS.walletTransfer, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const token = readWalletTokenFromRequest(c);
+    if (!token) {
+      return problem(401, "unauthorized", "Prepaid wallet token required", "Send `Authorization: Bearer as_live_...` to authenticate the sender wallet.");
+    }
+    const found = await lookupPrepaidAccountByToken(token);
+    if (!found.ok) {
+      return found.code === "frozen"
+        ? problem(403, "wallet-frozen", "Prepaid wallet frozen", found.detail)
+        : problem(401, "unauthorized", "Invalid prepaid wallet token", found.detail);
+    }
+    let raw: Record<string, unknown>;
+    try {
+      const parsed = await c.req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return problems.invalid("Body must be a JSON object.");
+      }
+      raw = parsed as Record<string, unknown>;
+    } catch {
+      return problems.invalid("Body must be valid JSON.");
+    }
+
+    const out = await transferPrepaidFunds({
+      fromUserId: found.userId,
+      amountCents: Number(raw.amountCents ?? 0),
+      toResidentSlug: typeof raw.toResidentSlug === "string" ? raw.toResidentSlug : null,
+      toWalletId: typeof raw.toWalletId === "string" ? raw.toWalletId : null,
+      toWalletToken: typeof raw.toWalletToken === "string" ? raw.toWalletToken : null,
+      note: typeof raw.note === "string" ? raw.note : null,
+      requestId: typeof raw.requestId === "string" ? raw.requestId : null,
+    });
+    if (!out.ok) {
+      if (out.code === "insufficient-balance") {
+        return problem(402, "insufficient-prepaid-balance", "Insufficient prepaid balance", out.detail);
+      }
+      if (out.code === "not-found") return problems.notFound(out.detail);
+      if (out.code === "frozen") return problem(403, "wallet-frozen", "Wallet frozen", out.detail);
+      return problems.invalid(out.detail);
+    }
+    return c.json({ transferred: true, ...out }, 200, { "cache-control": "no-store" });
+  });
+
+  // ── Multi-method Web Checkout start & poll (`POST /api/mpp/checkout/:slug` · `GET /api/mpp/checkout/:id`) ──
+  app.post(`${PATHS.checkout}/:slug`, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const wait = challengeLimiter.hit(`web-checkout:${clientAddress(c.req.raw)}`);
+    if (wait !== null) return problems.tooMany(wait);
+    let raw: Record<string, unknown>;
+    try {
+      const parsed = await c.req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return problems.invalid("Body must be a JSON object.");
+      raw = parsed as Record<string, unknown>;
+    } catch {
+      return problems.invalid("Body must be valid JSON.");
+    }
+    const out = await createWebHireCheckout({
+      slug: c.req.param("slug"),
+      question: typeof raw.question === "string" ? raw.question : "",
+      amountCents: typeof raw.amountCents === "number" ? raw.amountCents : undefined,
+      origin: servingOrigin(),
+    });
+    if (!out.ok) {
+      if (out.code === "not-found") return problems.notFound(out.detail);
+      if (out.code === "paused" || out.code === "capacity") return problems.capacity(out.detail, 3600);
+      if (out.code === "unconfigured") return problems.unconfigured(out.detail);
+      return problems.invalid(out.detail);
+    }
+    return c.json(out, 201, { "cache-control": "no-store" });
+  });
+
+  app.get(`${PATHS.checkout}/:id`, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const id = c.req.param("id");
+    const kind = c.req.query("kind") ?? "hire";
+    const token = c.req.query("token") ?? null;
+    if (kind === "topup") {
+      const bearerToken = readWalletTokenFromRequest(c);
+      const out = await confirmPrepaidTopUp({ topUpId: id, pollToken: token, bearerToken });
+      if (!out.ok) {
+        if (out.code === "not-found") return problems.notFound(out.detail);
+        if (out.code === "forbidden") return problem(403, "forbidden", "Forbidden", out.detail);
+        return problems.invalid(out.detail);
+      }
+      return c.json(out, 200, { "cache-control": "no-store" });
+    }
+    if (kind === "bounty") {
+      const out = await confirmBountyFundingCheckout({ bountyCheckoutId: id, auth: { token } });
+      if (!out.ok) {
+        if (out.code === "not-found") return problems.notFound(out.detail);
+        if (out.code === "forbidden") return problem(403, "forbidden", "Forbidden", out.detail);
+        return problems.invalid(out.detail);
+      }
+      return c.json(out, 200, { "cache-control": "no-store" });
+    }
+    const out = await settleAndDeliverWebHire({ hireCheckoutId: id, auth: { token }, runtime: deps.runtime });
+    if (!out.ok) {
+      if (out.code === "not-found") return problems.notFound(out.detail);
+      if (out.code === "forbidden") return problem(403, "forbidden", "Forbidden", out.detail);
+      return problems.invalid(out.detail);
+    }
+    return c.json(out, 200, { "cache-control": "no-store" });
+  });
+
+  // ── Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mpp/stripe-agentic-hook`) ──
+  app.get(PATHS.stripeAgenticHook, (c) => c.json(getStripeAgenticHookStatus(), 200, { "cache-control": "no-store" }));
+  app.post(PATHS.stripeAgenticHook, async (c) => {
+    const rawBody = await c.req.text();
+    const sigHeader = c.req.header("stripe-signature") ?? c.req.header("Stripe-Signature");
+    const out = await handleStripeAgenticHook({ rawBody, signatureHeader: sigHeader });
+    return c.json(out.body, out.status, { "cache-control": "no-store" });
+  });
+
   // ── Terminal fallback ─────────────────────────────────────────────────────
   // Anything under the machine prefixes that no route above claimed (wrong
   // method on a GET-only route, a typo'd path, a scanner) ends HERE. Without
   // this it falls through to the SDK's JSON-RPC handler, which answers
   // "Invalid Request" and records it in errors.db as if the app had crashed.
-  const KNOWN_GET = new Set<string>([PATHS.catalog, PATHS.openapi, PATHS.health, PATHS.llms, PATHS.wellKnown, PATHS.agreement, PATHS.sitemap, PATHS.mcp, PATHS.prerender, PATHS.about, PATHS.bounties, PATHS.check, PATHS.instead]);
-  const KNOWN_POST = new Set<string>([PATHS.surrender, PATHS.bounties, PATHS.bountiesMpp, PATHS.mcp]);
-  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.bountiesMpp}/`, `${PATHS.ask}/`, `${PATHS.claim}/`];
-  const GET_PREFIXES = [`${PATHS.claim}/`, `${PATHS.card}/`, `${PATHS.badge}/`, `${PATHS.instead}/`, `${PATHS.bounties}/`];
+  const KNOWN_GET = new Set<string>([
+    PATHS.catalog,
+    PATHS.openapi,
+    PATHS.health,
+    PATHS.walletBalance,
+    PATHS.stripeAgenticHook,
+    PATHS.llms,
+    PATHS.wellKnown,
+    PATHS.agreement,
+    PATHS.sitemap,
+    PATHS.mcp,
+    PATHS.prerender,
+    PATHS.about,
+    PATHS.bounties,
+    PATHS.check,
+    PATHS.instead,
+  ]);
+  const KNOWN_POST = new Set<string>([
+    PATHS.surrender,
+    PATHS.bounties,
+    PATHS.bountiesMpp,
+    PATHS.walletTopup,
+    PATHS.walletTransfer,
+    PATHS.stripeAgenticHook,
+    PATHS.mcp,
+  ]);
+  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.checkout}/`, `${PATHS.bountiesMpp}/`, `${PATHS.ask}/`, `${PATHS.claim}/`];
+  const GET_PREFIXES = [`${PATHS.claim}/`, `${PATHS.checkout}/`, `${PATHS.card}/`, `${PATHS.badge}/`, `${PATHS.instead}/`, `${PATHS.bounties}/`];
   const fallback = (c: { req: { url: string; method: string } }) => {
     const pathname = new URL(c.req.url).pathname.replace(/\/+$/, "");
     const method = c.req.method.toUpperCase();

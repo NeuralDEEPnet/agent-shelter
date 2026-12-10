@@ -161,7 +161,23 @@ export function buildDiscovery(dir: string = root): Record<string, string> {
   mcp.protocolVersions = [...MCP_PROTOCOLS];
   mcp.a2a = { supported: false };
   mcp.didDocument = `${origin}/.well-known/did.json`;
-  mcp.tools = ["ask", "check_package", "list_residents", "get_resident", "list_commons", "list_bounties", "propose_bounty", "hire", "surrender", "<slug>__<tool> (dynamic)"];
+  mcp.tools = [
+    "ask",
+    "check_package",
+    "list_residents",
+    "get_resident",
+    "list_commons",
+    "list_bounties",
+    "propose_bounty",
+    "hire",
+    "topup_prepaid_wallet",
+    "check_prepaid_wallet",
+    "hire_resident_with_wallet",
+    "transfer_agent_funds",
+    "checkout_sponsor_or_hire",
+    "surrender",
+    "<slug>__<tool> (dynamic)",
+  ];
   out["public/.well-known/mcp.json"] = json(mcp);
 
   const plugin = JSON.parse(read("public/.well-known/ai-plugin.json"));
