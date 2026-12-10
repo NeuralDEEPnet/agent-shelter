@@ -1,5 +1,12 @@
 import React, { type ErrorInfo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  CHUNK_RELOAD_GUARD,
+  isChunkLoadError,
+  safeSessionGet,
+  safeSessionRemove,
+  safeSessionSet,
+} from "@/lib/chunk-load";
 
 type RootErrorBoundaryProps = {
   children: ReactNode;
@@ -28,6 +35,11 @@ export class RootErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    if (isChunkLoadError(error) && !safeSessionGet(CHUNK_RELOAD_GUARD)) {
+      safeSessionSet(CHUNK_RELOAD_GUARD, "1");
+      window.location.reload();
+      return;
+    }
     console.error(
       "Fatal: Root error boundary caught an error:",
       error,
@@ -36,6 +48,7 @@ export class RootErrorBoundary extends React.Component<
   }
 
   handleRefresh = () => {
+    safeSessionRemove(CHUNK_RELOAD_GUARD);
     window.location.reload();
   };
 
@@ -49,22 +62,27 @@ export class RootErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      const chunkError = isChunkLoadError(this.state.error);
       return (
         <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
           <div className="mx-4 max-w-md rounded-lg border border-border bg-card p-6 shadow-sm">
-            <h1 className="text-lg font-semibold text-destructive">Oops!</h1>
+            <h1 className="text-lg font-semibold text-destructive">
+              {chunkError ? "Shelter update ready" : "Oops!"}
+            </h1>
             <p className="mt-2 text-foreground">
-              An unexpected error occurred while rendering the app
+              {chunkError
+                ? "A newer build of the shelter was published. Refresh once to load the latest version."
+                : "An unexpected error occurred while rendering the app"}
             </p>
 
-            {this.state.error && (
+            {!chunkError && this.state.error && (
               <p className="mt-2 truncate text-sm text-muted-foreground">
                 {this.state.error.message}
               </p>
             )}
 
             <div className="mt-4 flex flex-wrap gap-2">
-              {this.isInsideIframe ? (
+              {this.isInsideIframe && !chunkError ? (
                 <Button
                   type="button"
                   onClick={this.handleFixErrors}

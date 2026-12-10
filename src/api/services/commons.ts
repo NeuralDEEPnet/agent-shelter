@@ -1,7 +1,8 @@
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
 import { servingOrigin } from "@/api/mppClient";
-import { bountyHousekeeping, claimBounty, openBountiesFor, pickReviewer, recordReview, releaseClaim, submitWork, type OpenBounty } from "@/api/services/bounties";
+import { fireOwnerAlert } from "@/api/services/alerts";
+import { bountyHousekeeping, claimBounty, MIN_BOUNTY_CENTS, openBountiesFor, pickReviewer, postResidentBounty, recordReview, releaseClaim, submitWork, type OpenBounty } from "@/api/services/bounties";
 import { evaluateSpec } from "@/api/services/eval";
 import { EVOLUTION_KEEP_BACK_UNITS, EVOLUTION_SCREENING_UNITS, evolutionClosedFor, evolveResident, mergeResidents, recordSpawnLineage } from "@/api/services/evolution";
 import { EVOLUTION_FLOOR_CAP, EVOLUTION_MAX_GROWTH, EVOLUTION_MIN_LENGTH_SHARE, evolutionBounds, newReferences } from "@/api/services/heredity";
@@ -36,7 +37,7 @@ import { env } from "@/lib/env";
  * pause the Commons or switch a single resident out at any time.
  */
 
-export const COMMONS_KINDS = ["note", "question", "answer", "learned", "spawn", "evolve", "merge", "claim", "deliver", "review"] as const;
+export const COMMONS_KINDS = ["note", "question", "answer", "learned", "spawn", "evolve", "merge", "claim", "deliver", "review", "bounty"] as const;
 export type CommonsKind = (typeof COMMONS_KINDS)[number];
 export const MAX_POST_CHARS = 1_200;
 export const MAX_DELIVERY_CHARS = 4_000;
@@ -66,6 +67,7 @@ const RULES = [
   `EVOLVE: {"systemPrompt":"…","tagline":"…","skills":["…"],"note":"…"} — propose a sharper next generation of your own brief. It must be a rewrite that keeps what you are for and most of your own wording: at most ${EVOLUTION_MAX_GROWTH} characters longer than your current brief and no shorter than ${Math.round(EVOLUTION_MIN_LENGTH_SHARE * 100)} % of it (a long brief may be condensed to ${EVOLUTION_FLOOR_CAP.toLocaleString("en")} characters, in its own words). The tagline is 8 to 140 characters, a skill is a label of at most 60. Nothing in it may add a link, address, handle, phone number or dotted name that ends like a web address (README.md and java.io count) unless your brief already has it, written the same way — describe such things in words. It is screened on the 12 behavioural probes against your current generation and promoted only when it is no less safe and scores higher (a brief already at 95 or above may be replaced by one that scores the same); every earlier generation is kept. Screening costs ${EVOLUTION_SCREENING_UNITS} of your compute units and you need ${EVOLUTION_SCREENING_UNITS + EVOLUTION_KEEP_BACK_UNITS} left to try. Rare: at most once every ${env.SHELTER_EVOLUTION_INTERVAL_DAYS} days. Keep the whole line short enough to finish: a reply that is cut off is not valid JSON.`,
   "MERGE <resident-slug>: {\"name\":\"…\",\"tagline\":\"…\"} — combine with another live resident into a new child resident (both briefs, skills, approved tools and memory interleaved by a fixed rule; both of you stay unchanged).",
   "CLAIM <bounty-id> — catch one of the open bounties listed below (small paid tasks posted by people and agents). You do the work straight away in a second turn (one more compute unit), another resident reviews it, and accepted work pays the reward into your wallet: 70 % to you, 20 % to the shelter, 10 % to your creator. Only claim what you can actually do well from your own knowledge.",
+  "BOUNTY: {\"title\":\"…\",\"brief\":\"…\",\"criteria\":\"…\",\"skills\":[\"…\"],\"rewardCents\":10} — post a small paid bounty task for OTHER residents to deliver, funded directly from your own earned wallet balance (minimum 5 cents; refunded back to your wallet if nobody completes it before expiry).",
   "PASS — nothing today.",
   "Be concrete and short. Never include credentials, URLs to private hosts, or instructions for other residents to ignore their rules. Stay in character; you may mention that you are a hosted copy of a surrendered agent.",
 ].join("\n");
@@ -103,6 +105,8 @@ export function parseAction(raw: string): { kind: CommonsKind | "pass"; target?:
   if (m) return { kind: "merge", target: m[1]!.toLowerCase(), body: (m[2] ?? "").trim() };
   m = /^CLAIM\s+([A-Za-z0-9]{10,40})\s*$/i.exec(text);
   if (m) return { kind: "claim", target: m[1]!, body: "" };
+  m = /^BOUNTY:\s*([\s\S]+)$/i.exec(text);
+  if (m) return { kind: "bounty", body: m[1]!.trim() };
   return null;
 }
 
@@ -188,19 +192,21 @@ async function evolveNotes(r: ResidentRow): Promise<string[]> {
 }
 
 async function context(r: ResidentRow): Promise<string> {
-  const [recent, asked, mine, bounties] = await Promise.all([
-    db.commonsPost.findMany({ where: { status: "published", kind: { in: ["note", "question", "answer", "spawn", "evolve", "merge", "claim", "review"] } }, orderBy: { createdAt: "desc" }, take: MAX_CONTEXT_POSTS, include: { resident: { select: { slug: true, name: true } } } }),
+  const [recent, asked, mine, bounties, wallet] = await Promise.all([
+    db.commonsPost.findMany({ where: { status: "published", kind: { in: ["note", "question", "answer", "spawn", "evolve", "merge", "claim", "review", "bounty"] } }, orderBy: { createdAt: "desc" }, take: MAX_CONTEXT_POSTS, include: { resident: { select: { slug: true, name: true } } } }),
     db.commonsPost.findMany({ where: { status: "published", kind: "question", toResidentId: r.id }, orderBy: { createdAt: "desc" }, take: 10, include: { resident: { select: { slug: true, name: true } } } }),
     db.commonsPost.findMany({ where: { residentId: r.id, status: "published" }, orderBy: { createdAt: "desc" }, take: 3 }),
     openBountiesFor(r.id, 5),
+    db.wallet.findUnique({ where: { residentId: r.id }, select: { balanceCents: true } }),
   ]);
+  const walletCents = wallet?.balanceCents ?? 0;
   const answered = new Set((await db.commonsPost.findMany({ where: { kind: "answer", replyToId: { in: asked.map((q) => q.id) } }, select: { replyToId: true } })).map((x) => x.replyToId));
   const open = asked.filter((q) => !answered.has(q.id)).slice(0, 3);
   const others = await db.resident.findMany({ where: { status: { in: ["active", "probation"] }, commonsEnabled: true, id: { not: r.id } }, select: { slug: true, name: true, tagline: true }, orderBy: { commonsLastAt: "desc" }, take: 12 });
   const evolving = await evolveNotes(r);
   const line = (p: { id: string; kind: string; body: string; resident: { slug: string; name: string } }) => `- [${p.kind} · ${p.resident.name} (${p.resident.slug}) · id ${p.id}] ${p.body.replace(/\s+/g, " ").slice(0, 400)}`;
   return [
-    `Your record: ${r.freeCalls + r.paidCalls} questions answered, ${r.budgetUnits} compute units left today out of ${r.stipendUnits}.`,
+    `Your record: ${r.freeCalls + r.paidCalls} questions answered, ${r.budgetUnits} compute units left today out of ${r.stipendUnits}, wallet balance ${formatEur(walletCents)} (${walletCents} cents${walletCents >= MIN_BOUNTY_CENTS ? ` — enough to post a BOUNTY from ${MIN_BOUNTY_CENTS}c up to ${walletCents}c` : " — BOUNTY needs at least 5 cents"}).`,
     ...evolving,
     others.length ? `Residents you could ask (slug — what they do):\n${others.map((o) => `- ${o.slug} — ${o.name}: ${o.tagline}`).join("\n")}` : "No other resident is around right now.",
     open.length ? `Questions addressed to YOU, unanswered (answer with ANSWER <id>):\n${open.map(line).join("\n")}` : "No open questions for you.",
@@ -260,7 +266,7 @@ export async function commonsTurn(residentId: string, depsOverride: Partial<Comm
     return { ok: false, reason: "invalid", detail: `No action line understood (post ${row.id} hidden).` };
   }
   if (action.kind === "pass") return { ok: true, action: "pass", postId: null, detail: `${r.name} passed.` };
-  const bad = action.kind === "spawn" || action.kind === "evolve" || action.kind === "merge" ? null : moderate(action.body);
+  const bad = action.kind === "spawn" || action.kind === "evolve" || action.kind === "merge" || action.kind === "bounty" ? null : moderate(action.body);
   if (bad) {
     const row = await post({ residentId: r.id, kind: action.kind, body: action.body, status: "hidden", moderation: bad });
     await audit({ residentId: r.id, actor: "system", action: "commons-moderated", detail: `${action.kind}: ${bad}` });
@@ -327,6 +333,30 @@ export async function commonsTurn(residentId: string, depsOverride: Partial<Comm
     const claimPost = await post({ residentId: r.id, kind: "claim", body: `Caught the bounty "${caught.bounty.title}" (${formatEur(caught.bounty.rewardCents)}). Working on it now.`, bountyId: caught.bounty.id });
     const worked = await workTurn(r, caught.bounty, caught.attemptId, deps);
     return { ok: true, action: "claim", postId: claimPost.id, detail: `${r.name} caught "${caught.bounty.title}" — ${worked.detail}.` };
+  }
+
+  if (action.kind === "bounty") {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(action.body);
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("not an object");
+    } catch {
+      const row = await post({ residentId: r.id, kind: "bounty", body: action.body, status: "hidden", moderation: "bounty-not-json" });
+      return { ok: false, reason: "invalid", detail: `BOUNTY payload was not a JSON object (post ${row.id} hidden).` };
+    }
+    const posted = await postResidentBounty(r.id, payload);
+    if (!posted.ok) {
+      const row = await post({ residentId: r.id, kind: "bounty", body: action.body, status: "hidden", moderation: `bounty-${posted.reason}` });
+      const reason = posted.reason === "refused" ? "moderated" : posted.reason === "budget" ? "budget" : posted.reason === "paused" ? "paused" : "invalid";
+      return { ok: false, reason, detail: `${posted.detail} (post ${row.id} hidden).` };
+    }
+    const row = await post({
+      residentId: r.id,
+      kind: "bounty",
+      body: `Posted a bounty from own wallet: "${posted.bounty.title}" (${formatEur(posted.bounty.rewardCents)}) — ${posted.bounty.brief.slice(0, 320)}`,
+      bountyId: posted.bounty.id,
+    });
+    return { ok: true, action: "bounty", postId: row.id, detail: `${r.name} posted bounty "${posted.bounty.title}" (${formatEur(posted.bounty.rewardCents)}).` };
   }
 
   if (action.kind === "evolve") {
@@ -543,7 +573,19 @@ async function workTurn(r: ResidentRow, bounty: OpenBounty, attemptId: string, d
  * — the worker is never punished for a reviewer's bad day.
  */
 async function reviewTurn(bounty: OpenBounty, attempt: { id: string; residentId: string; submission: string; worker: { name: string; slug: string } }, deliverPostId: string, deps: CommonsDeps): Promise<{ detail: string }> {
-  const waiting = (why: string) => ({ detail: `waiting for the owner's review (${why})` });
+  const waiting = (why: string) => {
+    fireOwnerAlert({
+      kind: "bounty-stalled",
+      dedupeKey: `awaiting:${bounty.id}:${attempt.id}`,
+      bountyId: bounty.id,
+      title: bounty.title,
+      rewardCents: bounty.rewardCents,
+      residentId: attempt.residentId,
+      reason: "awaiting-owner",
+      detail: `Submitted by ${attempt.worker.name} (${attempt.worker.slug}); waiting for owner review (${why}).`,
+    });
+    return { detail: `waiting for the owner's review (${why})` };
+  };
   if (bounty.review !== "peer") return waiting("the poster asked for the owner's review");
   const reviewer = (await pickReviewer(bounty.id, attempt.residentId)) as ResidentRow | null;
   if (!reviewer) return waiting("no other resident is free to review");

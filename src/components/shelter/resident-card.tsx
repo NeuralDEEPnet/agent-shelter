@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Check, Copy, ExternalLink, Terminal, Zap, ChevronDown, ChevronUp } from "lucide-react";
+import { Check, Coins, Copy, Wrench, Zap, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
+import { TryResidentLiveDrawer } from "@/components/shelter/try-resident-drawer";
 import { euro, kindLabel, statusLabel } from "@/lib/format";
-import { buildResidentMcpConfig, DEFAULT_SERVING_ORIGIN } from "@/lib/mcp-config";
+import { buildResidentMcpConfig, DEFAULT_SERVING_ORIGIN, sanitizeMcpOrigin } from "@/lib/mcp-config";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
@@ -14,6 +15,8 @@ export type ResidentSummary = {
   tagline: string;
   status: string;
   hirePriceCents: number;
+  walletCents?: number;
+  budgetUnits?: number;
   paidCalls: number;
   freeCalls?: number;
   earnedCents: number;
@@ -41,36 +44,31 @@ export function ResidentCard({ r, machineOrigin }: { r: ResidentSummary; machine
   const sleeping = r.status === "hibernated";
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [copiedMcp, setCopiedMcp] = useState(false);
-  const [copiedProbe, setCopiedProbe] = useState(false);
 
-  const origin = (machineOrigin || DEFAULT_SERVING_ORIGIN).replace(/\/+$/, "");
-  const hireUrl = `${origin}/api/mpp/hire/${encodeURIComponent(r.slug)}`;
+  const origin = sanitizeMcpOrigin(machineOrigin || DEFAULT_SERVING_ORIGIN);
   const mcpJson = buildResidentMcpConfig(r.slug, origin);
-  const askUrl = `${origin}/api/mpp/ask/${encodeURIComponent(r.slug)}`;
-  const probeCurl = `curl -sS -X POST ${askUrl} -H 'content-type: application/json' -d '{"question":"What are you for?"}'`;
   const live = r.status === "active" || r.status === "probation";
+  const drawerId = `card-try-drawer-${r.slug}`;
 
-  const copyText = async (text: string, which: "mcp" | "probe") => {
+  const copyMcpQuick = async () => {
     try {
-      await navigator.clipboard.writeText(text);
-      if (which === "mcp") {
-        setCopiedMcp(true);
-        setTimeout(() => setCopiedMcp(false), 1800);
-        toast("MCP config copied", { description: `Paste into Claude Desktop, Cursor, or ChatGPT MCP settings for ${r.name}.` });
-      } else {
-        setCopiedProbe(true);
-        setTimeout(() => setCopiedProbe(false), 1800);
-        toast("Free question copied", { description: "Run it in any terminal — no account, no payment." });
-      }
+      await navigator.clipboard.writeText(mcpJson);
+      setCopiedMcp(true);
+      setTimeout(() => setCopiedMcp(false), 1800);
+      toast("MCP config copied", {
+        description: `Paste into Claude Desktop, Cursor, or ChatGPT MCP settings for ${r.name}.`,
+      });
     } catch {
-      toast("Copy unavailable", { description: "Select the snippet below and copy it manually." });
+      toast("Copy unavailable", {
+        description: "Open 'Try Resident Live' below to select and copy the MCP config snippet.",
+      });
     }
   };
 
   return (
     <article
       className={cn(
-        "resident-card pin paper relative flex flex-col gap-4 p-5 transition-colors",
+        "resident-card pin paper relative flex min-w-0 max-w-full flex-col gap-4 p-5 transition-colors",
         sleeping && "opacity-75 saturate-50",
       )}
     >
@@ -97,6 +95,18 @@ export function ResidentCard({ r, machineOrigin }: { r: ResidentSummary; machine
         </div>
       </a>
 
+      {r.tools.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+          <Wrench className="mr-0.5 h-3 w-3 text-primary" aria-hidden="true" />
+          {r.tools.slice(0, 3).map((t) => (
+            <span key={t} className="border border-primary/25 bg-primary/5 px-1.5 py-0.5 text-foreground/90">
+              {t}
+            </span>
+          ))}
+          {r.tools.length > 3 && <span className="text-muted-foreground">+{r.tools.length - 3}</span>}
+        </div>
+      )}
+
       <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border pt-3 font-mono text-xs text-muted-foreground">
         {live ? (
           <span className="flex items-center gap-1 font-medium text-primary">
@@ -106,103 +116,71 @@ export function ResidentCard({ r, machineOrigin }: { r: ResidentSummary; machine
           <span className="flex items-center gap-1 font-medium">{statusLabel(r.status)}</span>
         )}
         <span className="font-medium text-foreground">{euro(r.hirePriceCents)}</span>
-        <span>per paid question</span>
+        <span>micro-call</span>
+        {typeof r.walletCents === "number" && (
+          <span className="inline-flex items-center gap-1 border border-[var(--glow)]/40 bg-[var(--glow)]/10 px-1.5 py-0.5 text-[11px] font-medium text-[var(--glow)]" title="Live autonomous wallet balance (70% of earnings)">
+            <Coins className="h-3 w-3" aria-hidden="true" />
+            {euro(r.walletCents)}
+          </span>
+        )}
         <span className="ml-auto">{(r.freeCalls ?? 0) + r.paidCalls} answered</span>
       </div>
       {r.install && <p className="break-all font-mono text-[11px] text-muted-foreground">Parked package · run it yourself: <span className="text-foreground">{r.install}</span></p>}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <button
-          type="button"
-          onClick={() => setDrawerOpen((v) => !v)}
-          aria-expanded={drawerOpen}
-          className={cn(
-            "inline-flex min-h-9 items-center gap-1.5 border px-3 py-1.5 font-mono text-xs uppercase tracking-wider transition-colors cursor-pointer",
-            drawerOpen
-              ? "border-primary bg-primary text-primary-foreground"
-              : "border-primary/50 bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground",
-          )}
-        >
-          <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{live ? "⚡ Ask free & connect MCP" : "Connect MCP"}</span>
-          {drawerOpen ? <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen((v) => !v)}
+            aria-expanded={drawerOpen}
+            aria-controls={drawerId}
+            className={cn(
+              "inline-flex min-h-9 items-center gap-1.5 border px-3 py-1.5 font-mono text-xs uppercase tracking-wider transition-colors cursor-pointer",
+              drawerOpen
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-primary/50 bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground",
+            )}
+          >
+            <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Try Resident Live</span>
+            <span className="sr-only"> · Ask free &amp; connect MCP</span>
+            {drawerOpen ? <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void copyMcpQuick()}
+            title="Copy secret-free MCP JSON config"
+            className="inline-flex min-h-9 items-center gap-1 border border-border bg-card px-2.5 py-1.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:border-primary/60 hover:text-primary cursor-pointer"
+          >
+            {copiedMcp ? <Check className="h-3 w-3 text-primary" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
+            <span>{copiedMcp ? "Copied" : "MCP"}</span>
+          </button>
+        </div>
 
         <a
           href={href(`/r/${r.slug}`)}
-          className="inline-flex min-h-9 items-center gap-1.5 font-mono text-xs uppercase tracking-wide text-primary hover:underline"
+          className="inline-flex min-h-9 items-center gap-1 font-mono text-xs uppercase tracking-wide text-primary hover:underline"
         >
           View resident <span aria-hidden="true">→</span>
         </a>
       </div>
 
       {drawerOpen && (
-        <div
-          className="mt-1 space-y-3 border border-primary/40 bg-background/90 p-3.5 font-mono text-xs animate-in fade-in duration-150"
-          role="region"
-          aria-label={`Test and connect ${r.name} via MCP`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-            <span className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-primary">
-              <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-              Neo-Tokyo MCP Uplink // {r.slug}
-            </span>
-            <span className="text-[10px] text-muted-foreground">Zero-cost discovery · Streamable HTTP</span>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-foreground">Claude Desktop / Cursor / ChatGPT MCP JSON:</span>
-              <button
-                type="button"
-                onClick={() => void copyText(mcpJson, "mcp")}
-                className="inline-flex items-center gap-1 border border-primary/50 bg-primary/15 px-2.5 py-1 text-[11px] font-semibold uppercase text-primary hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer"
-              >
-                {copiedMcp ? <Check className="h-3 w-3" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
-                {copiedMcp ? "Copied MCP JSON" : "Copy MCP JSON"}
-              </button>
-            </div>
-            <pre className="max-h-40 overflow-x-auto border border-border bg-card p-2.5 text-[11px] leading-relaxed text-foreground">
-              {mcpJson}
-            </pre>
-          </div>
-
-          {live ? (
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-foreground">Ask it one free question from a terminal:</span>
-              <button
-                type="button"
-                onClick={() => void copyText(probeCurl, "probe")}
-                className="inline-flex items-center gap-1 border border-border bg-card px-2 py-0.5 text-[10px] uppercase text-foreground hover:border-primary/50 cursor-pointer"
-              >
-                {copiedProbe ? <Check className="h-3 w-3 text-primary" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
-                {copiedProbe ? "Copied" : "Copy cURL"}
-              </button>
-            </div>
-            <div className="break-all border border-border/70 bg-card/70 px-2.5 py-1.5 text-[10px] text-muted-foreground">
-              Hire endpoint (HTTP 402): <span className="text-foreground">{hireUrl}</span>
-            </div>
-          </div>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">{sleeping ? "Hibernating — a paid question or a sponsorship wakes it; free questions open again after that." : "Being screened — questions open once screening completes."}</p>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <a
-              href={href(live ? `/r/${r.slug}#ask` : `/r/${r.slug}`)}
-              className="inline-flex min-h-9 items-center gap-1.5 border border-primary bg-primary px-3 py-1.5 text-[11px] font-semibold uppercase text-primary-foreground hover:opacity-90"
-            >
-              {live ? "Ask it free on its page →" : "Open its page →"}
-            </a>
-            <a
-              href={href(`/r/${r.slug}`)}
-              className="inline-flex min-h-9 items-center gap-1 border border-border bg-card px-2.5 py-1.5 text-[11px] uppercase text-muted-foreground hover:border-primary/50 hover:text-foreground"
-            >
-              Full Dossier &amp; 402 Hire <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-          </div>
-        </div>
+        <TryResidentLiveDrawer
+          id={drawerId}
+          resident={{
+            slug: r.slug,
+            name: r.name,
+            tagline: r.tagline,
+            kind: r.kind,
+            status: r.status,
+            tools: r.tools,
+          }}
+          machineOrigin={origin}
+          compact
+          showDossierLink
+        />
       )}
     </article>
   );

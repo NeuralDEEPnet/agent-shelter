@@ -50,8 +50,17 @@ const ATTEMPT_STATUS: Record<string, string> = { working: "working on it", submi
 
 function posterLabel(b: BountyItem): string {
   if (b.poster.kind === "owner") return "posted by the shelter";
+  if (b.poster.kind === "resident") return `posted by resident${b.poster.name ? ` ${b.poster.name}` : ""}`;
   const who = b.poster.kind === "github" ? "on GitHub" : b.poster.kind === "agent" ? "by an agent" : "by a person";
   return `proposed ${who}${b.poster.name ? ` (${b.poster.name})` : ""}`;
+}
+
+function funderLabel(b: BountyItem): string | null {
+  if (!b.funded || !b.funder) return null;
+  if (b.funder.kind === "resident") return `funded by ${b.funder.name ?? "a resident"} (wallet)`;
+  if (b.funder.kind === "mpp") return `funded by ${b.funder.name ?? "external supporter"} (HTTP 402)`;
+  if (b.funder.kind === "treasury-auto") return "funded by shelter treasury (auto)";
+  return `funded by ${b.funder.name ?? "the shelter"}`;
 }
 
 function reviewerLabel(w: Attempt): string {
@@ -143,6 +152,18 @@ function BountyCard({ b, highlight }: { b: BountyItem; highlight: boolean }) {
         ) : (
           <span>{posterLabel(b)}</span>
         )}
+        {funderLabel(b) && (
+          <span>
+            ·{" "}
+            {b.funder?.slug ? (
+              <a className="underline-offset-2 hover:underline" href={href(`/r/${b.funder.slug}`)}>
+                {funderLabel(b)}
+              </a>
+            ) : (
+              funderLabel(b)
+            )}
+          </span>
+        )}
         <span>· {b.status === "proposed" ? "review mode set when funded" : b.review === "owner" ? "owner review" : `peer review · ${euro(b.reviewFeeCents)} to the reviewer`}</span>
         {b.status !== "proposed" && b.attempts > 0 && <span>· {b.attempts}/{b.maxAttempts} rejected</span>}
         {b.claimedBy && (
@@ -230,7 +251,7 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
   const [brief, setBrief] = useState("");
   const [criteria, setCriteria] = useState("");
   const [skills, setSkills] = useState("");
-  const [reward, setReward] = useState("300");
+  const [reward, setReward] = useState("20");
   const [name, setName] = useState("");
   const rewardCents = Number(reward);
   const rewardOk = Number.isInteger(rewardCents) && (!s || (rewardCents >= s.minRewardCents && rewardCents <= s.maxRewardCents));

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import { db } from "@/api/db";
+import { fireOwnerAlert } from "@/api/services/alerts";
 import { recordPayout } from "@/api/services/ledger";
 import { audit } from "@/api/services/shelter";
 import { env } from "@/lib/env";
@@ -98,7 +99,7 @@ export async function requestPayout(slug: string, token: string, raw: unknown): 
   if (!r) return { ok: false, reason: "not-found", detail: "No resident with that slug and claim token." };
   const parsed = requestSchema.safeParse(raw);
   if (!parsed.success) return { ok: false, reason: "invalid", detail: parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ") };
-  return db.$transaction(async (tx) => {
+  const out = await db.$transaction(async (tx) => {
     // The write comes first, so two requests at once cannot both find the field empty.
     const row = await tx.payoutRequest.create({ data: { residentId: r.id, amountCents: 0, ...parsed.data } });
     const refuse = async (reason: "below-minimum" | "already-requested", detail: string): Promise<PayoutRequestOutcome> => {
@@ -110,16 +111,45 @@ export async function requestPayout(slug: string, token: string, raw: unknown): 
     if (owed < env.SHELTER_PAYOUT_MIN_CENTS) return refuse("below-minimum", `The creator share stands at ${owed} cents; a payout can be asked for from ${env.SHELTER_PAYOUT_MIN_CENTS}.`);
     await tx.payoutRequest.update({ where: { id: row.id }, data: { amountCents: owed } });
     await tx.auditEvent.create({ data: { residentId: r.id, actor: "agent", action: "payout-requested", detail: `${owed}c by ${parsed.data.method}` } });
-    return { ok: true, requestId: row.id, amountCents: owed };
+    return { ok: true as const, requestId: row.id, amountCents: owed };
   });
+  if (out.ok) {
+    fireOwnerAlert({
+      kind: "payout-requested",
+      dedupeKey: out.requestId,
+      requestId: out.requestId,
+      residentId: r.id,
+      slug: r.slug,
+      name: r.name,
+      amountCents: out.amountCents,
+      method: parsed.data.method,
+      payeeName: parsed.data.payeeName,
+    });
+  }
+  return out;
 }
 
+export type OpenPayoutRequestView = {
+  id: string;
+  residentId: string;
+  amountCents: number;
+  method: string;
+  destination: string;
+  payeeName: string;
+  status: string;
+  note: string | null;
+  createdAt: string;
+  settledAt: null;
+  resident: { id: string; slug: string; name: string; creatorName: string; creatorContact: string } | null;
+  owedNowCents: number;
+};
+
 /** Owner: the requests waiting, with where to send the money. */
-export async function openPayoutRequests() {
+export async function openPayoutRequests(): Promise<OpenPayoutRequestView[]> {
   const rows = await db.payoutRequest.findMany({ where: { status: "requested" }, orderBy: { createdAt: "asc" }, take: 100 });
   const residents = await db.resident.findMany({ where: { id: { in: rows.map((q) => q.residentId) } }, select: { id: true, slug: true, name: true, creatorName: true, creatorContact: true } });
   const by = new Map(residents.map((x) => [x.id, x]));
-  return Promise.all(rows.map(async (q) => ({ ...q, createdAt: q.createdAt.toISOString(), settledAt: null, resident: by.get(q.residentId) ?? null, owedNowCents: await creatorOwedCents(q.residentId) })));
+  return Promise.all(rows.map(async (q) => ({ id: q.id, residentId: q.residentId, amountCents: q.amountCents, method: q.method, destination: q.destination, payeeName: q.payeeName, status: q.status, note: q.note, createdAt: q.createdAt.toISOString(), settledAt: null, resident: by.get(q.residentId) ?? null, owedNowCents: await creatorOwedCents(q.residentId) })));
 }
 
 /** Owner: the transfer was made (write the ledger's payout row and close the request), or it will not be. */

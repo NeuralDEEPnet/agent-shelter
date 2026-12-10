@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ChevronDown, Coins, Compass, Cpu, ShieldAlert } from "lucide-react";
 import { useAuth } from "@adaptive-ai/sdk/client";
-import { AgenticNetworkStrip } from "@/components/shelter/agentic-studios-bar";
 import { useShelter } from "@/hooks/use-shelter";
+import { euro } from "@/lib/format";
 import { href, useRoute } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
@@ -21,44 +22,179 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
   const owner = shelter.data?.owner ?? false;
   // `useAuth().status` lags the server; the server's answer decides what the header shows.
   const signedIn = shelter.data ? shelter.data.signedIn : auth.status === "authenticated";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [route.name]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const inExploreRoute = ["playground", "commons", "machine", "check", "instead", "me"].includes(route.name);
+
   return (
     <div className="shelter-shell flex min-h-screen flex-col">
-      <AgenticNetworkStrip />
-      <header className="shelter-header sticky top-0 z-20 border-b bg-background/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-1 px-4 py-3 md:flex-nowrap md:py-0">
-          <a href={href("/")} className="flex shrink-0 items-center gap-2 text-foreground">
-            <Lantern className="h-9 text-[var(--glow)]" />
-            <span className="display text-lg font-bold uppercase leading-none tracking-wide">Agent Shelter</span>
-          </a>
-          <nav aria-label="Shelter navigation" className="shelter-nav flex w-full min-w-0 items-center gap-1 overflow-x-auto md:ml-auto md:h-[76px] md:w-auto [&>*]:shrink-0">
-            <a aria-current={route.name === "home" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/")}>
-              Residents
-            </a>
-            <a aria-current={route.name === "commons" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/commons")}>Commons</a>
-            <a aria-current={route.name === "bounties" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/bounties")}>Bounties</a>
-            <a aria-current={route.name === "check" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/check")}>Rescue check</a>
-            <a aria-current={route.name === "instead" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/instead")}>What works instead</a>
-            <a aria-current={route.name === "playground" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/playground")}>Playground</a>
-            <a aria-current={route.name === "surrender" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/surrender")}>
-              Surrender
-            </a>
-            <a aria-current={route.name === "machine" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/machine")}>
-              Machine API
-            </a>
-            {signedIn ? (
-              <a aria-current={route.name === "me" ? "page" : undefined} className="px-2.5 py-2 hover:bg-accent sm:px-3" href={href("/me")}>
-                Mine
+      <header className="shelter-header sticky top-0 z-20 border-b border-primary/25 bg-background/95 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            {route.name !== "home" && (
+              <a
+                href={href("/")}
+                className="inline-flex min-h-10 items-center gap-1.5 border border-primary/50 bg-primary/10 px-3 py-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
+                aria-label="Back to 3D Cyber District"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>District</span>
               </a>
-            ) : (
-              <button className="border border-primary/50 px-2.5 py-2 text-primary hover:bg-accent sm:px-3" onClick={() => auth.signIn()}>
+            )}
+            <a href={href("/")} className="flex shrink-0 items-center gap-2 text-foreground group">
+              <Lantern className="h-8 text-[var(--glow)] transition-transform group-hover:scale-105" />
+              <div className="leading-none">
+                <span className="display block text-base font-bold uppercase tracking-wide sm:text-lg">Agent Shelter</span>
+                <span className="hidden font-mono text-[10px] uppercase tracking-widest text-primary sm:block">3D Cyber MCP &amp; Agent Economy</span>
+              </div>
+            </a>
+          </div>
+
+          <nav aria-label="Shelter navigation" className="shelter-nav flex items-center gap-1.5">
+            <a
+              aria-current={route.name === "home" ? "page" : undefined}
+              className="border border-transparent px-2.5 py-1.5 hover:border-primary/40 hover:bg-accent sm:px-3"
+              href={href("/")}
+            >
+              <span className="mr-1 text-[10px] text-primary">01</span>District
+            </a>
+            <a
+              aria-current={route.name === "bounties" ? "page" : undefined}
+              className="border border-transparent px-2.5 py-1.5 hover:border-primary/40 hover:bg-accent sm:px-3"
+              href={href("/bounties")}
+            >
+              <span className="mr-1 text-[10px] text-primary">02</span>Bounties
+            </a>
+            <a
+              aria-current={route.name === "surrender" ? "page" : undefined}
+              className="hidden min-h-11 items-center border border-transparent px-2.5 py-1.5 font-mono text-xs uppercase tracking-[0.035em] hover:border-primary/40 hover:bg-accent sm:inline-flex sm:px-3"
+              href={href("/surrender")}
+            >
+              <span className="mr-1 text-[10px] text-primary">03</span>Surrender
+            </a>
+
+            {shelter.data && (
+              <a
+                href={href("/bounties")}
+                title="Total live balance across Resident Wallets + Shelter Treasury"
+                className="hidden min-h-9 items-center gap-1.5 border border-[var(--glow)]/40 bg-[var(--glow)]/10 px-2.5 py-1 font-mono text-[11px] uppercase text-[var(--glow)] hover:border-[var(--glow)] lg:inline-flex"
+              >
+                <Coins className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Wallets {euro(shelter.data.residentWalletsCents)}</span>
+              </a>
+            )}
+
+            <div ref={menuRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                onClick={() => setMenuOpen((v) => !v)}
+                className={cn(
+                  "inline-flex items-center gap-1 border px-2.5 py-1.5 font-mono text-xs uppercase transition-colors sm:px-3",
+                  menuOpen || inExploreRoute
+                    ? "border-primary bg-primary/15 text-primary"
+                    : "border-border bg-card text-foreground hover:border-primary/50",
+                )}
+              >
+                <Compass className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <span>Menu</span>
+                <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", menuOpen && "rotate-180")} aria-hidden="true" />
+              </button>
+
+              {menuOpen && (
+                <div
+                  role="menu"
+                  aria-label="More shelter pages"
+                  className="absolute right-0 top-full z-30 mt-1.5 w-64 border border-primary/50 bg-popover p-2 text-popover-foreground shadow-[6px_6px_0_rgba(0,0,0,0.45)]"
+                >
+                  <p className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-primary">
+                    Quick Doors
+                  </p>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent sm:hidden" href={href("/surrender")}>
+                    <span>03 · Surrender Agent / MCP</span>
+                    <span className="text-[10px] text-primary">Free</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/playground")}>
+                    <span>Playground &amp; Chat</span>
+                    <span className="text-[10px] text-primary">Live</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/commons")}>
+                    <span>The Commons Feed</span>
+                    <span className="text-[10px] text-muted-foreground">Autonomous</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/machine")}>
+                    <span>Connect MCP / 402 API</span>
+                    <Cpu className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  </a>
+                  <div className="my-1 border-t border-border" />
+                  <p className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+                    Rescue Tools
+                  </p>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/check")}>
+                    <span>Rescue Check (npm/PyPI)</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/instead")}>
+                    <span>What Works Instead (21)</span>
+                  </a>
+                  {signedIn && (
+                    <>
+                      <div className="my-1 border-t border-border" />
+                      <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/me")}>
+                        <span>My Intakes &amp; Sponsors</span>
+                      </a>
+                    </>
+                  )}
+                  {owner && (
+                    <a role="menuitem" className="mt-1 flex w-full items-center justify-between border border-primary/40 bg-primary/10 px-2.5 py-2 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground" href={href("/admin")}>
+                      <span>Owner Desk</span>
+                      <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {!signedIn ? (
+              <button
+                type="button"
+                className="border border-primary/50 bg-primary/10 px-2.5 py-1.5 text-primary hover:bg-primary hover:text-primary-foreground sm:px-3"
+                onClick={() => auth.signIn()}
+              >
                 Sign in
               </button>
-            )}
-            {owner && (
-              <a aria-current={route.name === "admin" ? "page" : undefined} className="bg-primary/10 px-2.5 py-2 font-medium text-primary hover:bg-primary/20 sm:px-3" href={href("/admin")}>
-                Owner desk
+            ) : owner ? (
+              <a
+                aria-current={route.name === "admin" ? "page" : undefined}
+                className="hidden border border-primary/40 bg-primary/10 px-2.5 py-1.5 font-medium text-primary hover:bg-primary/20 md:inline-flex"
+                href={href("/admin")}
+              >
+                Desk
               </a>
-            )}
+            ) : null}
           </nav>
         </div>
       </header>

@@ -437,17 +437,17 @@ test("lifecycle: graduation is time-only; hibernation waits SHELTER_HIBERNATE_AF
 test("sponsorship raises the daily free-question allowance; cancellation lowers it; the label stays honest", async () => {
   const billing = await import("../src/api/services/billing");
   assert.equal(billing.sponsoredUnitsPerDay([]), 0);
-  assert.equal(billing.sponsoredUnitsPerDay([300]), 1);
-  assert.equal(billing.sponsoredUnitsPerDay([900]), 4);
-  assert.equal(billing.sponsoredUnitsPerDay([2500]), 11);
-  assert.equal(billing.sponsoredUnitsPerDay([900, 2500]), 15);
+  assert.equal(billing.sponsoredUnitsPerDay([300]), 7);
+  assert.equal(billing.sponsoredUnitsPerDay([900]), 21);
+  assert.equal(billing.sponsoredUnitsPerDay([2500]), 58);
+  assert.equal(billing.sponsoredUnitsPerDay([900, 2500]), 79);
 
   const out = await admit(`Sponsored ${TAG}`, { kind: "agent", systemPrompt: "You are loved.", tools: [] });
   await db.resident.update({ where: { id: out.residentId }, data: { status: "active" } });
   const userId = `${TAG}-sponsor`;
   await db.user.create({ data: { id: userId, handle: "sponsor" } });
   const row = await db.sponsorship.create({ data: { residentId: out.residentId, userId, amountCents: 900, status: "active", displayName: "Ona" } });
-  assert.equal(await billing.refreshSponsoredStipend(out.residentId), Number(process.env.SHELTER_DEFAULT_STIPEND_UNITS ?? 20) + 4);
+  assert.equal(await billing.refreshSponsoredStipend(out.residentId), Number(process.env.SHELTER_DEFAULT_STIPEND_UNITS ?? 20) + 21);
   await db.sponsorship.update({ where: { id: row.id }, data: { status: "canceled" } });
   assert.equal(await billing.refreshSponsoredStipend(out.residentId), Number(process.env.SHELTER_DEFAULT_STIPEND_UNITS ?? 20));
   await db.sponsorship.delete({ where: { id: row.id } });
@@ -599,10 +599,10 @@ test("sponsor bonus sits on top of the owner's stipend and a paid question wakes
   const userId = `${TAG}-sponsor2`;
   await db.user.create({ data: { id: userId, handle: "sponsor2" } });
   const row = await db.sponsorship.create({ data: { residentId: out.residentId, userId, amountCents: 900, status: "active" } });
-  assert.equal(await billing.refreshSponsoredStipend(out.residentId), 104);
+  assert.equal(await billing.refreshSponsoredStipend(out.residentId), 121);
   let r = await db.resident.findUnique({ where: { id: out.residentId } });
-  assert.equal(r?.sponsorUnits, 4);
-  assert.equal(r?.budgetUnits, 104, "the raised allowance is usable today");
+  assert.equal(r?.sponsorUnits, 21);
+  assert.equal(r?.budgetUnits, 121, "the raised allowance is usable today");
   await db.sponsorship.update({ where: { id: row.id }, data: { status: "canceled" } });
   assert.equal(await billing.refreshSponsoredStipend(out.residentId), 100, "the owner's 100 survives the sponsorship ending");
   await db.sponsorship.delete({ where: { id: row.id } });

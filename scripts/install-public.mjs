@@ -58,7 +58,7 @@ try {
 const stubsRoot = join(root, "stubs", "adaptive-ai");
 const target = join(root, "node_modules", "@adaptive-ai");
 mkdirSync(target, { recursive: true });
-for (const name of ["sdk", "sketchmonkey-neuraldeepnet", "3dj-neuraldeepnet"]) {
+for (const name of ["sdk", "aibeing-neuraldeepnet", "sketchmonkey-neuraldeepnet", "3dj-neuraldeepnet"]) {
   const src = join(stubsRoot, name);
   const dst = join(target, name);
   if (existsSync(join(dst, "package.json"))) {

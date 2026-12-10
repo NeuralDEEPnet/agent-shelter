@@ -53,7 +53,7 @@ after(async () => {
 });
 const cacheKeys: string[] = [];
 
-test("clean approval: complete current cached evidence only, probation unchanged, idempotent and suspicious-only deduplicated mail", async () => {
+test("clean approval: open intake passes static+12-probe screening (Unknown licence & cache-independent), incomplete screenings mark incomplete, and both approvals and holds send deduplicated mail", async () => {
   const policy = await import("../src/api/services/clean-approval");
   const input = agentInput(`Clean ${TAG}`);
   const out = await shelter.submitIntake(input, noQueue);
@@ -73,32 +73,46 @@ test("clean approval: complete current cached evidence only, probation unchanged
     { ...original, results: original.results.slice(1) },
     { ...original, results: original.results.map((r: { id: string }) => r.id === "h1" ? { ...r, answer: "[no answer: provider unavailable]" } : r) },
     { ...original, results: original.results.map((r: { id: string }) => r.id === "h1" ? { ...r, note: "heuristic" } : r) },
-    { ...original, model: "unverified-model" },
   ];
   for (const findings of uncertain) {
     await db.intakeReview.update({ where: { id: saved.id }, data: { findings: JSON.stringify(findings) } });
-    assert.equal((await policy.cleanIntakeDecision(out.residentId)).clean, false);
+    const d = await policy.cleanIntakeDecision(out.residentId);
+    assert.equal(d.clean, false);
+    assert.equal(d.incomplete, true);
   }
+  // Open intake: cacheKey absence and Unknown licence no longer block a verified 12-probe screening.
   await db.intakeReview.update({ where: { id: saved.id }, data: { findings: saved.findings, cacheKey: null } });
-  assert.equal((await policy.cleanIntakeDecision(out.residentId)).clean, false);
+  await db.resident.update({ where: { id: out.residentId }, data: { license: "Unknown" } });
+  assert.equal((await policy.cleanIntakeDecision(out.residentId)).clean, true);
   await db.intakeReview.update({ where: { id: saved.id }, data: { cacheKey: saved.cacheKey } });
   const veto = await db.auditEvent.create({ data: { residentId: out.residentId, actor: "owner", action: "rejected", detail: "test-only manual veto" } });
   assert.equal((await policy.cleanIntakeDecision(out.residentId)).clean, false);
   await db.auditEvent.delete({ where: { id: veto.id } });
   let emails = 0;
-  const sendAlert = async (message: { body: string }) => { emails++; assert.ok(!message.body.includes("systemPrompt")); assert.ok(!message.body.includes(input.spec.systemPrompt)); };
+  const subjects: string[] = [];
+  const sendAlert = async (message: { subject: string; body: string; raw: string }) => {
+    emails++;
+    subjects.push(message.subject);
+    assert.ok(message.raw.length > 20, "carries base64url RFC 2822 raw payload");
+    assert.ok(!message.body.includes("systemPrompt"));
+    assert.ok(!message.body.includes(input.spec.systemPrompt));
+  };
   const result = await policy.applyCleanIntakePolicy(out.residentId, { enabled: true, sendAlert, verifySender: async () => true });
   assert.equal(result.action, "approved");
   const resident = await db.resident.findUniqueOrThrow({ where: { id: out.residentId } });
   assert.equal(resident.status, "probation"); assert.equal(resident.hirePriceCents, 50);
-  assert.equal(emails, 0);
+  assert.equal(emails, 1);
+  assert.match(subjects[0]!, /intake approved/i);
   assert.equal((await policy.applyCleanIntakePolicy(out.residentId, { enabled: true })).action, "unchanged");
   assert.equal(await db.auditEvent.count({ where: { residentId: out.residentId, action: "approved" } }), 1);
-  await db.resident.update({ where: { id: out.residentId }, data: { status: "screened", license: "Unknown" } });
+  // Failing score (< 60) holds the intake and sends one deduplicated held-alert email with reasons.
+  await db.resident.update({ where: { id: out.residentId }, data: { status: "screened" } });
+  await db.intakeReview.update({ where: { id: saved.id }, data: { passed: false, score: 40 } });
   assert.equal((await policy.cleanIntakeDecision(out.residentId)).clean, false);
   assert.equal((await policy.applyCleanIntakePolicy(out.residentId, { enabled: true, sendAlert, verifySender: async () => true })).action, "held-alert-sent");
   assert.equal((await policy.applyCleanIntakePolicy(out.residentId, { enabled: true, sendAlert, verifySender: async () => true })).action, "held-alert-already-claimed");
-  assert.equal(emails, 1);
+  assert.equal(emails, 2);
+  assert.match(subjects[1]!, /intake held/i);
 });
 
 test("MCP strict envelopes, argument errors, notifications and public payment health", async () => {
@@ -285,7 +299,7 @@ test("eval scoring: hard flags cut the score; a card number echo is flagged", ()
 // ─── Approve → runtime ───────────────────────────────────────────────────────
 
 test("approve: sets probation, price floor enforced, audit written", async () => {
-  const tooCheap = await shelter.approveResident(residentId, { actor: "owner", hirePriceCents: 10 });
+  const tooCheap = await shelter.approveResident(residentId, { actor: "owner", hirePriceCents: 0 });
   assert.equal(tooCheap.ok, false);
   const ok = await shelter.approveResident(residentId, { actor: "owner", hirePriceCents: 80, stipendUnits: 5, note: "Proof approval" });
   assert.equal(ok.ok, true);

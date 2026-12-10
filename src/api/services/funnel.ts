@@ -17,8 +17,14 @@ export async function recordFunnel(step: { event: "surrender" | "ask" | "hire"; 
     .catch(() => undefined);
 }
 
+export type FunnelSummaryView = {
+  since: string;
+  steps: { event: string; door: string; outcome: string; count: number }[];
+  distinctCallers: Record<string, number>;
+};
+
 /** What the doors saw since `since`: per event, door and outcome, with distinct callers. The owner's adoption numbers start here. */
-export async function funnelSummary(since: Date) {
+export async function funnelSummary(since: Date): Promise<FunnelSummaryView> {
   const rows = await db.funnelEvent.groupBy({ by: ["event", "door", "outcome"], where: { createdAt: { gte: since } }, _count: { _all: true } });
   const callers = await db.funnelEvent.findMany({ where: { createdAt: { gte: since }, caller: { not: null } }, distinct: ["event", "caller"], select: { event: true } });
   const distinct: Record<string, number> = {};

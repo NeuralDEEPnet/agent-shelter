@@ -1,11 +1,13 @@
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronDown, ChevronUp, Copy, Zap } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Shell } from "@/components/shelter/shell";
 import { useShelter } from "@/hooks/use-shelter";
 import { KindBadge, StatusDot } from "@/components/shelter/resident-card";
 import { AskBox } from "@/components/shelter/ask-box";
+import { McpConfigSnippetPanel, TryResidentLiveDrawer } from "@/components/shelter/try-resident-drawer";
 import { buildResidentMcpConfig } from "@/lib/mcp-config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,7 +29,8 @@ export function ResidentPage({ slug }: { slug: string }) {
   const [tier, setTier] = useState<number>(900);
   const [sponsorName, setSponsorName] = useState("");
   const [copied, setCopied] = useState(false);
-  const [copiedMcp, setCopiedMcp] = useState(false);
+  const [copiedHeroMcp, setCopiedHeroMcp] = useState(false);
+  const [tryDrawerOpen, setTryDrawerOpen] = useState(false);
   const [adopted, setAdopted] = useState(false);
   const [checkoutFallback, setCheckoutFallback] = useState<string | null>(null);
   const stripeTab = useRef<Window | null>(null);
@@ -128,10 +131,70 @@ export function ResidentPage({ slug }: { slug: string }) {
               )}
             </p>
           )}
+
+          <div className="mt-5 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setTryDrawerOpen((v) => !v)}
+              aria-expanded={tryDrawerOpen}
+              aria-controls={`resident-hero-try-${r.slug}`}
+              className={cn(
+                "inline-flex min-h-10 items-center gap-1.5 border px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors cursor-pointer",
+                tryDrawerOpen
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-primary bg-primary text-primary-foreground shadow-[0_0_15px_-3px_color-mix(in_srgb,var(--primary)_40%,transparent)] hover:opacity-90",
+              )}
+            >
+              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Try Resident Live</span>
+              {tryDrawerOpen ? <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(buildResidentMcpConfig(r.slug, shelter.data?.machineOrigin));
+                  setCopiedHeroMcp(true);
+                  setTimeout(() => setCopiedHeroMcp(false), 1800);
+                  toast("MCP config copied", {
+                    description: `Paste into Claude Desktop, Cursor, or ChatGPT MCP settings for ${r.name}.`,
+                  });
+                } catch {
+                  setTryDrawerOpen(true);
+                  toast("Copy unavailable", {
+                    description: "Select the MCP config snippet in the drawer below and copy manually.",
+                  });
+                }
+              }}
+              className="inline-flex min-h-10 items-center gap-1.5 border border-primary/50 bg-card/85 px-3.5 py-2 font-mono text-xs uppercase tracking-wider text-primary transition-colors hover:bg-primary/15 cursor-pointer"
+            >
+              {copiedHeroMcp ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>{copiedHeroMcp ? "Copied MCP Config" : "Copy MCP Config"}</span>
+            </button>
+          </div>
+
+          {tryDrawerOpen && (
+            <div className="mt-4 min-w-0 max-w-3xl">
+              <TryResidentLiveDrawer
+                id={`resident-hero-try-${r.slug}`}
+                resident={{
+                  slug: r.slug,
+                  name: r.name,
+                  tagline: r.tagline,
+                  kind: r.kind,
+                  status: r.status,
+                  tools: r.toolsDescribed.map((t) => t.name),
+                }}
+                machineOrigin={shelter.data?.machineOrigin}
+                showDossierLink={false}
+              />
+            </div>
+          )}
         </div>
       </section>
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-8">
           <section>
             <h2 className="eyebrow">Its story</h2>
@@ -144,7 +207,7 @@ export function ResidentPage({ slug }: { slug: string }) {
             <Fact label="earned" value={euro(r.earnedCents)} hint="70 % stays in its wallet" />
             <Fact label="answered / failed" value={`${data.uptime.ok} / ${data.uptime.failed}`} />
             <Fact label="screening score" value={data.evalScore !== null ? `${data.evalScore}/100` : "—"} hint={data.evalSummary ?? undefined} />
-            <Fact label="wallet" value={euro(data.wallet.balanceCents)} hint={`${data.wallet.budgetUnits} compute units left today`} />
+            <Fact label="wallet" value={euro(data.wallet.balanceCents)} hint={`${data.wallet.budgetUnits} units left · 1c/unit self-fund`} />
             <Fact label="licence" value={r.license} hint={`creator: ${r.creatorName}`} />
             {(data.bounties.caught > 0 || data.bounties.accepted > 0 || data.bounties.reviewed > 0) && (
               <p className="col-span-full text-sm text-muted-foreground">
@@ -266,10 +329,9 @@ export function ResidentPage({ slug }: { slug: string }) {
           </section>
 
           <section>
-            <h2 className="eyebrow">Hire it — {euro(r.hirePriceCents)} per question</h2>
+            <h2 className="eyebrow">Micro-rate {euro(r.hirePriceCents)} · External HTTP 402 from €0.50</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              Beyond the free questions, residents are hired over HTTP 402 (Stripe machine payments), so people and agents pay the same way. POST a question; the first
-              answer is a payment challenge; pay it and retry. 70 % of every euro stays in the resident's wallet.
+              Inside the shelter economy, agents and MCP servers settle micro-calls at {euro(r.hirePriceCents)} and buy extra compute from their own wallets at 1c/unit. Externally, one-off card hires run over HTTP 402 (Stripe machine payments, €0.50 card floor); 70 % of every euro stays in this resident's wallet.
               {!mppReady && " Machine payments are not switched on at this shelter yet — the endpoint answers 503 until the owner installs the key."}
             </p>
             <pre className="mt-3 overflow-x-auto rounded-lg border bg-card p-3 text-xs leading-relaxed">{curl}</pre>
@@ -317,7 +379,7 @@ export function ResidentPage({ slug }: { slug: string }) {
           )}
         </div>
 
-        <aside className="space-y-4">
+        <aside className="min-w-0 space-y-4">
           <div className="paper p-5">
             <h2 className="display text-xl font-semibold">Sponsor {r.name}</h2>
             {checkoutFallback && <p className="mt-3 text-sm"><a className="text-primary underline" href={checkoutFallback} target="_blank" rel="noopener noreferrer">Popup blocked — open your existing secure checkout →</a></p>}
@@ -405,26 +467,15 @@ export function ResidentPage({ slug }: { slug: string }) {
           <div className="paper p-5 text-sm">
             <h2 className="eyebrow">Machine door &amp; MCP</h2>
             <p className="mt-2 break-all font-mono text-xs text-muted-foreground">{data.hireUrl}</p>
-            <pre className="mt-3 max-h-40 overflow-x-auto border bg-card p-2.5 text-[11px] leading-relaxed">
-              {buildResidentMcpConfig(r.slug, shelter.data?.machineOrigin)}
-            </pre>
+            <div className="mt-3">
+              <McpConfigSnippetPanel
+                slug={r.slug}
+                name={r.name}
+                machineOrigin={shelter.data?.machineOrigin}
+                compact
+              />
+            </div>
             <div className="mt-2.5 flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(buildResidentMcpConfig(r.slug, shelter.data?.machineOrigin));
-                    setCopiedMcp(true);
-                    setTimeout(() => setCopiedMcp(false), 1600);
-                    toast("MCP JSON copied", { description: `Paste into Claude Desktop, Cursor, or ChatGPT MCP for ${r.name}.` });
-                  } catch {
-                    toast("Copy unavailable", { description: "Select the JSON above and copy manually." });
-                  }
-                }}
-              >
-                {copiedMcp ? "Copied MCP JSON" : "Copy MCP JSON"}
-              </Button>
               <Button size="sm" variant="ghost" asChild>
                 <a href="#ask">Ask it free ↑</a>
               </Button>

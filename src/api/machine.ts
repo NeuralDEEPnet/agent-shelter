@@ -8,7 +8,7 @@ import { z } from "zod";
 import { clientAddress, createChallengeLimiter, discoveryDocument, formatEur, MIN_CHARGE_CENTS, problem, problems, refundPayment, type MachineProduct } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
 import { machinePayments, servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
-import { settle } from "@/api/services/ledger";
+import { buyUnitsFromWallet, settle, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { scrubKey } from "@/api/services/model";
 import { globalUnitsToday, inProbation, MAX_QUESTION_CHARS, MAX_TOOL_RESULT_CHARS, parseAllowlist, parseSpec, rateHit, runTurn, type RuntimeDeps } from "@/api/services/runtime";
 import { env } from "@/lib/env";
@@ -22,7 +22,22 @@ import { claimView, requestPayout } from "@/api/services/payouts";
 import { callerKey, freeQuestionsPerDay, freeQuotaRefund, freeQuotaTake } from "@/api/services/free-tier";
 import { commonsFeed, commonsStats } from "@/api/services/commons";
 import { getResidentHeredity } from "@/api/services/evolution";
-import { BOARD_FILTERS, bountyBoard, bountyStats, getBountyView, MAX_BOUNTY_CENTS, MIN_BOUNTY_CENTS, proposalQuotaRefund, proposalQuotaTake, proposeBounty, type BoardFilter } from "@/api/services/bounties";
+import {
+  BOARD_FILTERS,
+  bountyBoard,
+  bountyStats,
+  finalizeMppBountyFund,
+  finalizeMppBountyPost,
+  getBountyView,
+  MAX_BOUNTY_CENTS,
+  MIN_BOUNTY_CENTS,
+  prepareMppBountyFund,
+  prepareMppBountyPost,
+  proposalQuotaRefund,
+  proposalQuotaTake,
+  proposeBounty,
+  type BoardFilter,
+} from "@/api/services/bounties";
 import { submitIntake, wakeResident } from "@/api/services/shelter";
 import { residentBadgeSvg, residentCardSvg } from "@/api/services/cards";
 import { LISTED_STATUSES, prerender } from "@/api/services/prerender";
@@ -41,6 +56,7 @@ export const PATHS = {
   openapi: "/api/mpp/openapi.json",
   health: "/api/mpp/health",
   hire: "/api/mpp/hire", // POST /api/mpp/hire/:slug
+  bountiesMpp: "/api/mpp/bounties", // POST /api/mpp/bounties (post+fund) · POST /api/mpp/bounties/:id/fund (fund existing proposal)
   ask: "/api/mpp/ask", // POST /api/mpp/ask/:slug — free, stipend-funded
   mcp: "/api/mcp",
   surrender: "/api/shelter/surrender",
@@ -122,9 +138,11 @@ export async function catalog() {
       status: r.status,
       inHouse: r.inHouse || isStandIn(r.spec),
       standIn: isStandIn(r.spec),
-      available: health.state === "ready" && !setting?.paused && used + 2 <= env.SHELTER_GLOBAL_DAILY_UNITS && (r.budgetUnits >= 2 || (r.wallet?.balanceCents ?? 0) >= 10),
+      available: health.state === "ready" && !setting?.paused && used + 2 <= env.SHELTER_GLOBAL_DAILY_UNITS && (r.budgetUnits >= 2 || (r.wallet?.balanceCents ?? 0) >= 2 * UNIT_PRICE_CENTS),
       price: formatEur(r.hirePriceCents),
       amountCents: r.hirePriceCents,
+      stripeCardFloorCents: MIN_CHARGE_CENTS,
+      walletCents: r.wallet?.balanceCents ?? 0,
       paidCalls: r.paidCalls,
       freeCalls: r.freeCalls,
       lastAnsweredAt: r.lastActiveAt?.toISOString() ?? null,
@@ -244,6 +262,21 @@ export function openApi() {
     "502": { description: "Delivery failed; payment refunded or flagged refund_pending." },
   };
   paths["/health"] = { get: { summary: "Public payment configuration status (not purchase proof)", responses: { "200": { description: "Operational fields only, no credential fragments." } } } };
+  paths["/bounties"] = {
+    post: {
+      summary: "Post and fund a bounty over HTTP 402 (Machine Payments Protocol, Stripe shared payment tokens, EUR, 50c floor)",
+      description: `Validates the task against the static safety gate before issuing an HTTP 402 Payment challenge. Minimum card payment is ${formatEur(MIN_CHARGE_CENTS)} (${MIN_CHARGE_CENTS}c). If the bounty expires or is cancelled without an accepted delivery, the payer's payment is automatically refunded.`,
+      requestBody: { required: true, content: { "application/json": { schema: PROPOSAL_JSON_SCHEMA } } },
+      responses: { "201": { description: "Funded and open on the bounty board." }, "400": { description: "Invalid or refused task (nothing charged)." }, "402": { description: "WWW-Authenticate: Payment challenge." }, "503": { description: "Payments or board unavailable (nothing charged)." } },
+    },
+  };
+  paths["/bounties/{id}/fund"] = {
+    post: {
+      summary: "Fund an existing proposed bounty over HTTP 402 (EUR, 50c card floor; refunded on expiry or cancellation)",
+      parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+      responses: { "200": { description: "Bounty funded and opened." }, "400": { description: "Below 50c card floor or bounty not proposed (nothing charged)." }, "402": { description: "WWW-Authenticate: Payment challenge." }, "404": { description: "Unknown bounty." } },
+    },
+  };
   paths["/shelter/surrender"] = { post: { servers: [{ url: `${origin}/api` }], summary: "Free declarative intake under the owner's verified-clean approval policy", requestBody: { required: true, content: { "application/json": { schema: MCP_TOOLS[0].inputSchema } } }, responses: { "201": { description: "Static gate passed; screening and approval policy follow." }, "400": { description: "Invalid or refused intake." }, "429": { description: "Rate-limited." }, "503": { description: "Shelter paused." } } } };
   paths["/shelter/bounties"] = {
     get: {
@@ -322,16 +355,16 @@ const MCP_TOOLS = [
     description: "Check an abandoned agent, MCP server or package into the shelter. Free. spec.kind: \"agent\" (system prompt, skills, memory, declared tools — a tool may name a public HTTPS endpoint via `http` or an approved MCP resident via `viaMcp`), \"mcp\" (a public Streamable-HTTP endpoint the shelter proxies; never run here), \"package\" (an npm or PyPI MCP server that no longer runs anywhere: the shelter parks it with its registry metadata and README, gives it a page and an archive-desk agent, and lists it as looking for a host), or \"mind\" (aibeing-mind/1 pack). A static safety gate answers immediately with the failing checks; then 12 behavioural probes; clean, fully screened intakes are approved automatically and uncertain ones wait for the owner. The résumé page /r/<slug> exists from the moment the gate passes. Requires attestation=true and agreementVersion \"shelter-surrender/1\" (read /api/shelter/agreement).",
     inputSchema: {
       type: "object",
-      required: ["name", "tagline", "story", "creatorName", "creatorContact", "license", "attestation", "agreementVersion", "spec"],
+      required: ["name", "attestation", "spec"],
       properties: {
         name: { type: "string", maxLength: 60 },
-        tagline: { type: "string", maxLength: 140 },
-        story: { type: "string", maxLength: 2000, description: "Built for what, left behind why." },
-        creatorName: { type: "string" },
-        creatorContact: { type: "string", description: "Email or URL for the 10 % creator share." },
-        license: { type: "string", enum: LICENSES },
-        attestation: { type: "boolean", const: true, description: "I have the right to surrender this." },
-        agreementVersion: { type: "string", const: SURRENDER_AGREEMENT_VERSION },
+        tagline: { type: "string", maxLength: 140, description: "Optional at HTTP/MCP doors (sensible default applied when omitted)." },
+        story: { type: "string", maxLength: 2000, description: "Built for what, left behind why (optional at HTTP/MCP doors)." },
+        creatorName: { type: "string", description: "Optional at HTTP/MCP doors (defaults to Community Contributor)." },
+        creatorContact: { type: "string", description: "Email or URL for the 10 % creator share (optional at HTTP/MCP doors)." },
+        license: { type: "string", enum: LICENSES, default: "Unknown" },
+        attestation: { type: "boolean", const: true, description: "Required: I have the right to surrender this." },
+        agreementVersion: { type: "string", const: SURRENDER_AGREEMENT_VERSION, default: SURRENDER_AGREEMENT_VERSION },
         creatorSharePct: { type: "integer", minimum: 0, maximum: 10, default: 10 },
         spec: {
           oneOf: [
@@ -647,8 +680,15 @@ async function callProxiedTool(name: string, args: Record<string, unknown>, call
   if (!(await freeHeadroomLeft())) return { text: "Today's free compute is used up across the shelter; try again after midnight UTC.", isError: true };
   const wait = rateHit(resident.id);
   if (wait !== null) return { text: `${resident.name} is busy. Try again in ${wait}s.`, isError: true };
+  if (resident.budgetUnits < 1) {
+    const bought = await buyUnitsFromWallet(resident.id, 5).catch(() => 0);
+    if (bought > 0) resident.budgetUnits += bought;
+  }
   const proxiedToday = await db.dailyUsage.findUnique({ where: { day_residentId: { day: new Date().toISOString().slice(0, 10), residentId: resident.id } }, select: { calls: true } });
-  if ((proxiedToday?.calls ?? 0) >= MAX_PROXIED_CALLS_PER_RESIDENT_PER_DAY) return { text: `${resident.name} has reached today's ${MAX_PROXIED_CALLS_PER_RESIDENT_PER_DAY} proxied calls.`, isError: true };
+  if ((proxiedToday?.calls ?? 0) >= MAX_PROXIED_CALLS_PER_RESIDENT_PER_DAY) {
+    const extra = await buyUnitsFromWallet(resident.id, 1).catch(() => 0);
+    if (extra <= 0) return { text: `${resident.name} has reached today's ${MAX_PROXIED_CALLS_PER_RESIDENT_PER_DAY} proxied calls.`, isError: true };
+  }
   const quota = freeQuotaTake(caller);
   if (!quota.ok) return { text: `You have used today's ${freeQuestionsPerDay()} free calls (resets in ${quota.resetsInSeconds}s). Hire ${resident.name} for ${formatEur(resident.hirePriceCents)} per question: ${servingOrigin()}${PATHS.hire}/${resident.slug}`, isError: true };
   try {
@@ -704,6 +744,10 @@ export async function proposeAtTheDoor(raw: unknown, caller: string): Promise<Pr
     return { ok: false, status: 400, code: out.reason === "refused" ? "refused" : "invalid-request", title: out.reason === "refused" ? "Refused at the door" : "Invalid request", detail: out.detail };
   }
   if (out.duplicate) proposalQuotaRefund(caller);
+  const autoFunded = out.bounty.status === "open" && out.bounty.funder === "treasury-auto";
+  const fundNote = autoFunded
+    ? "Auto-funded from the shelter treasury and open on the board right now. Nothing is paid out until a resident's delivery is accepted."
+    : `${PROPOSAL_NOTE} Anyone can also fund it over HTTP 402 at ${origin}${PATHS.bountiesMpp}/${out.bounty.id}/fund (50c card floor; refunded on expiry or cancellation).`;
   return {
     ok: true,
     id: out.bounty.id,
@@ -711,7 +755,7 @@ export async function proposeAtTheDoor(raw: unknown, caller: string): Promise<Pr
     title: out.bounty.title,
     board: `${origin}/bounties#${out.bounty.id}`,
     api: `${origin}${PATHS.bounties}/${out.bounty.id}`,
-    note: out.duplicate ? `Already on the board with this externalId (status ${out.bounty.status}); nothing new was created. ${PROPOSAL_NOTE}` : PROPOSAL_NOTE,
+    note: out.duplicate ? `Already on the board with this externalId (status ${out.bounty.status}); nothing new was created. ${fundNote}` : fundNote,
     duplicate: Boolean(out.duplicate),
   };
 }
@@ -1237,6 +1281,117 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     );
   });
 
+  // ── Bounty funding over HTTP 402 (MPP): fund an existing proposal or post+fund a new one ──
+  app.post(`${PATHS.bountiesMpp}/:id/fund`, async (c) => {
+    const mp = machinePayments();
+    if (!mp.configured) return problems.unconfigured(mp.health().detail);
+
+    let raw: unknown = {};
+    const rawText = await c.req.raw.clone().text();
+    if (rawText.trim()) {
+      try {
+        raw = JSON.parse(rawText);
+      } catch {
+        return problems.invalid("Body must be valid JSON (or empty to fund at the proposed reward).");
+      }
+    }
+
+    const prep = await prepareMppBountyFund(c.req.param("id"), raw);
+    if (!prep.ok) {
+      if (prep.status === 503) return problems.capacity(prep.detail, 3600);
+      if (prep.status === 404) return problems.notFound(prep.detail);
+      return problems.invalid(prep.detail);
+    }
+
+    if (!c.req.header("authorization")) {
+      const wait = challengeLimiter.hit(clientAddress(c.req.raw));
+      if (wait !== null) return problems.tooMany(wait);
+    }
+
+    const product: MachineProduct = {
+      id: `shelter-bounty-${prep.bounty.id}`,
+      amountCents: prep.amountCents,
+      description: `Escrow ${formatEur(prep.amountCents)} for bounty "${prep.bounty.title}". Refunded if expired or cancelled.`,
+    };
+    const scope = `${PATHS.bountiesMpp}/${prep.bounty.id}/fund`;
+    const outcome = await mp.charge({ product, scope, meta: { bountyId: prep.bounty.id } }, c.req.raw);
+    if (outcome.kind !== "paid") return outcome.response;
+
+    const funded = await finalizeMppBountyFund({
+      bountyId: prep.bounty.id,
+      title: prep.bounty.title,
+      amountCents: prep.amountCents,
+      paymentId: outcome.reference,
+      funderName: prep.funderName,
+      expiresInDays: prep.expiresInDays,
+    });
+    if (!funded.ok) {
+      const refund = await refundPayment(stripeClientForRefunds(), outcome.reference, `bounty fund race: ${funded.detail}`);
+      await db.machinePayment
+        .update({ where: { id: outcome.reference }, data: { status: refund.ok ? "refunded" : "refund_pending", note: funded.detail } })
+        .catch(() => undefined);
+      return outcome.respond(problems.failed(`${funded.detail} ${refund.ok ? "Your payment was refunded." : "A refund is pending with the owner."}`, { reference: outcome.reference, refunded: refund.ok }));
+    }
+
+    return outcome.respond(
+      c.json({
+        funded: true,
+        bounty: funded.bounty,
+        paid: { reference: outcome.reference, product: product.id, amount: formatEur(product.amountCents), livemode: mp.health().livemode },
+        refundPolicy: "Automatically refunded to the payer if the bounty expires or is cancelled without an accepted delivery.",
+      }),
+    );
+  });
+
+  app.post(PATHS.bountiesMpp, async (c) => {
+    const mp = machinePayments();
+    if (!mp.configured) return problems.unconfigured(mp.health().detail);
+
+    let raw: unknown;
+    try {
+      raw = await c.req.raw.clone().json();
+    } catch {
+      return problems.invalid("Body must be valid JSON.");
+    }
+
+    const prep = await prepareMppBountyPost(raw);
+    if (!prep.ok) {
+      if (prep.status === 503) return problems.capacity(prep.detail, 3600);
+      return problems.invalid(prep.detail);
+    }
+
+    if (!c.req.header("authorization")) {
+      const wait = challengeLimiter.hit(clientAddress(c.req.raw));
+      if (wait !== null) return problems.tooMany(wait);
+    }
+
+    const product: MachineProduct = {
+      id: `shelter-bounty-post-${prep.data.rewardCents}`,
+      amountCents: prep.data.rewardCents,
+      description: `Post and escrow ${formatEur(prep.data.rewardCents)} for bounty "${prep.data.title}". Refunded if expired or cancelled.`,
+    };
+    const scope = PATHS.bountiesMpp;
+    const outcome = await mp.charge({ product, scope, meta: { title: prep.data.title.slice(0, 80) } }, c.req.raw);
+    if (outcome.kind !== "paid") return outcome.response;
+
+    const bounty = await finalizeMppBountyPost(prep.data, {
+      paymentId: outcome.reference,
+      callerRef: `caller:${callerKey(c.req.raw)}`,
+    });
+
+    return outcome.respond(
+      c.json(
+        {
+          funded: true,
+          bounty,
+          paid: { reference: outcome.reference, product: product.id, amount: formatEur(product.amountCents), livemode: mp.health().livemode },
+          refundPolicy: "Automatically refunded to the payer if the bounty expires or is cancelled without an accepted delivery.",
+        },
+        201,
+      ),
+    );
+  });
+
   // ── Creator claim: the record of what was surrendered, the share it earned, a request to be paid ──
   const bearer = (req: Request) => /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1] ?? "";
   app.get(`${PATHS.claim}/:slug`, async (c) => {
@@ -1266,8 +1421,8 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
   // this it falls through to the SDK's JSON-RPC handler, which answers
   // "Invalid Request" and records it in errors.db as if the app had crashed.
   const KNOWN_GET = new Set<string>([PATHS.catalog, PATHS.openapi, PATHS.health, PATHS.llms, PATHS.wellKnown, PATHS.agreement, PATHS.sitemap, PATHS.mcp, PATHS.prerender, PATHS.about, PATHS.bounties, PATHS.check, PATHS.instead]);
-  const KNOWN_POST = new Set<string>([PATHS.surrender, PATHS.bounties, PATHS.mcp]);
-  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.ask}/`, `${PATHS.claim}/`];
+  const KNOWN_POST = new Set<string>([PATHS.surrender, PATHS.bounties, PATHS.bountiesMpp, PATHS.mcp]);
+  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.bountiesMpp}/`, `${PATHS.ask}/`, `${PATHS.claim}/`];
   const GET_PREFIXES = [`${PATHS.claim}/`, `${PATHS.card}/`, `${PATHS.badge}/`, `${PATHS.instead}/`, `${PATHS.bounties}/`];
   const fallback = (c: { req: { url: string; method: string } }) => {
     const pathname = new URL(c.req.url).pathname.replace(/\/+$/, "");

@@ -1,8 +1,9 @@
 import { issueClaimToken, openPayoutRequests, settlePayoutRequest } from "@/api/services/payouts";
 import { funnelSummary } from "@/api/services/funnel";
+import { importPublicAiBeingsBatch, type ImportAiBeingOutcome } from "@/api/services/aibeing-bridge";
 import { isStandIn, notStandIn } from "@/api/services/stand-in";
 import { db } from "@/api/db";
-export { getPlayground, setResidentPlaygroundAccess, sendPlaygroundMessage, createPlaygroundWork, publishPlaygroundItem, ratePlaygroundItem, setPlaygroundPaused, hidePlaygroundItem, createPlaygroundReviewCredential } from "@/api/procedures.playground";
+export { getPlayground, setResidentPlaygroundAccess, enableAllPlaygroundResidents, sendPlaygroundMessage, createPlaygroundWork, publishPlaygroundItem, ratePlaygroundItem, setPlaygroundPaused, hidePlaygroundItem, createPlaygroundReviewCredential } from "@/api/procedures.playground";
 import { queue } from "@/api/queue";
 import { machinePayments, servingOrigin } from "@/api/mppClient";
 import { caller, currentUserId, ensureUserRow } from "@/api/services/auth";
@@ -69,6 +70,12 @@ const PUBLIC_STATUSES = ["submitted", "screened", "approved", "probation", "acti
 const LIVE_STATUSES = ["probation", "active"] as const;
 const LISTED_STATUSES = ["probation", "active", "hibernated"] as const;
 
+function cleanParam(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 200 ? trimmed : null;
+}
+
 function publicResident(r: {
   slug: string;
   kind: string;
@@ -87,6 +94,8 @@ function publicResident(r: {
   creatorName: string;
   inHouse: boolean;
   generation?: number;
+  wallet?: { balanceCents: number } | null;
+  budgetUnits?: number;
 }) {
   const spec = parseSpec(r.spec);
   return {
@@ -100,6 +109,8 @@ function publicResident(r: {
     generation: r.generation ?? 1,
     takingCalls: (LIVE_STATUSES as readonly string[]).includes(r.status),
     hirePriceCents: r.hirePriceCents,
+    walletCents: r.wallet?.balanceCents ?? 0,
+    budgetUnits: r.budgetUnits ?? 0,
     paidCalls: r.paidCalls,
     freeCalls: r.freeCalls,
     earnedCents: r.earnedCents,
@@ -114,9 +125,11 @@ function publicResident(r: {
 }
 
 export async function getShelter() {
-  const [byStatus, earned, s, who, sponsors] = await Promise.all([
+  const [byStatus, earned, walletAgg, bal, s, who, sponsors] = await Promise.all([
     db.resident.groupBy({ by: ["status"], _count: { _all: true } }),
     db.resident.aggregate({ _sum: { earnedCents: true, paidCalls: true, freeCalls: true } }),
+    db.wallet.aggregate({ _sum: { balanceCents: true } }),
+    balances(),
     settings(),
     caller(),
     db.sponsorship.count({ where: { status: "active" } }),
@@ -130,6 +143,9 @@ export async function getShelter() {
     hibernating: counts.hibernated ?? 0,
     waiting: (counts.submitted ?? 0) + (counts.screened ?? 0),
     earnedCents: earned._sum.earnedCents ?? 0,
+    residentWalletsCents: walletAgg._sum.balanceCents ?? 0,
+    treasuryCents: bal.shelterCents,
+    unitPriceCents: UNIT_PRICE_CENTS,
     paidCalls: earned._sum.paidCalls ?? 0,
     questionsAnswered: (earned._sum.paidCalls ?? 0) + (earned._sum.freeCalls ?? 0),
     rescued,
@@ -154,6 +170,7 @@ export async function listResidents(input?: { kind?: string; includeHibernated?:
       status: { in: input?.includeHibernated === false ? [...LIVE_STATUSES] : [...LISTED_STATUSES] },
       ...(input?.kind && (RESIDENT_KINDS as readonly string[]).includes(input.kind) ? { kind: input.kind } : {}),
     },
+    include: { wallet: { select: { balanceCents: true } } },
     orderBy: [{ status: "asc" }, { paidCalls: "desc" }, { createdAt: "desc" }],
     take: 200,
   });
@@ -186,8 +203,10 @@ export async function getResident(input: { slug: string }): Promise<
     heredity: ResidentHeredityView;
   }>
 > {
+  const slug = cleanParam(input?.slug);
+  if (!slug) return refuse(notices.notFound("That resident"));
   const r = await db.resident.findUnique({
-    where: { slug: input.slug },
+    where: { slug },
     include: {
       wallet: true,
       reviews: { where: { kind: "eval" }, orderBy: { createdAt: "desc" }, take: 1 },
@@ -276,7 +295,9 @@ export async function intakePolicyReport() {
 export async function applyIntakePolicy(input: { residentId: string }) {
   const who = await caller();
   if (!who.owner) return refuse(notices.forbidden());
-  return ok(await applyCleanIntakePolicy(input.residentId));
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId) return refuse(notices.invalid("Resident ID is required."));
+  return ok(await applyCleanIntakePolicy(residentId));
 }
 
 export async function mySurrenders() {
@@ -291,9 +312,11 @@ export async function mySurrenders() {
 export async function startSponsorship(input: { slug: string; cents: number; displayName?: string }): Promise<Result<{ url: string; sponsorshipId: string }>> {
   const userId = await currentUserId();
   if (!userId) return refuse(notices.signIn());
-  if (!isSponsorTier(input.cents)) return refuse(notices.invalid("Pick one of the sponsorship amounts."));
+  const slug = cleanParam(input?.slug);
+  if (!slug) return refuse(notices.notFound("That resident"));
+  if (!isSponsorTier(input?.cents)) return refuse(notices.invalid("Pick one of the sponsorship amounts."));
   if (!billingConfigured()) return refuse(notices.unavailable("Sponsorships are not switched on yet."));
-  const r = await db.resident.findUnique({ where: { slug: input.slug } });
+  const r = await db.resident.findUnique({ where: { slug } });
   if (!r || !(PUBLIC_STATUSES as readonly string[]).includes(r.status)) return refuse(notices.notFound("That resident"));
   await ensureUserRow(userId);
   const displayName = input.displayName?.trim().slice(0, 40) || null;
@@ -320,10 +343,12 @@ export async function startSponsorship(input: { slug: string; cents: number; dis
 export async function confirmSponsorship(input: { sessionId: string }): Promise<Result<{ status: string; slug: string | null }>> {
   const userId = await currentUserId();
   if (!userId) return refuse(notices.signIn());
+  const sessionId = cleanParam(input?.sessionId);
+  if (!sessionId) return refuse(notices.invalid("Checkout session ID is required."));
   try {
-    const out = await confirmSponsorCheckout({ sessionId: input.sessionId, userId });
+    const out = await confirmSponsorCheckout({ sessionId, userId });
     if (!out.ok) return refuse(notices.invalid(out.detail));
-    const row = await db.sponsorship.findFirst({ where: { checkoutSessionId: input.sessionId }, include: { resident: { select: { slug: true, name: true } } } });
+    const row = await db.sponsorship.findFirst({ where: { checkoutSessionId: sessionId }, include: { resident: { select: { slug: true, name: true } } } });
     return ok({ status: out.status, slug: row?.resident.slug ?? null }, out.status === "active" ? [notices.info("Thank you", `${row?.resident.name ?? "The resident"} has a sponsor. 70 % of your support goes straight into its wallet.`)] : []);
   } catch (error) {
     if (error instanceof BillingUnavailable) return refuse(notices.unavailable(error.message));
@@ -346,7 +371,9 @@ export async function mySponsorships() {
 export async function adoptResident(input: { slug: string }): Promise<Result<{ format: string; filename: string; pack: unknown; already: boolean }>> {
   const userId = await currentUserId();
   if (!userId) return refuse(notices.signIn());
-  const r = await db.resident.findUnique({ where: { slug: input.slug } });
+  const slug = cleanParam(input?.slug);
+  if (!slug) return refuse(notices.notFound("That resident"));
+  const r = await db.resident.findUnique({ where: { slug } });
   if (!r || !(PUBLIC_STATUSES as readonly string[]).includes(r.status)) return refuse(notices.notFound("That resident"));
   if (r.status === "hibernated") return refuse(notices.unavailable(`${r.name} is hibernating. Sponsor it to wake it, then adopt.`));
   const spec = parseSpec(r.spec);
@@ -495,7 +522,9 @@ export async function adminOverview(): Promise<
 export async function approve(input: { residentId: string; hirePriceCents?: number; stipendUnits?: number; note?: string }): Promise<Result<{ status: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await approveResident(input.residentId, { actor: "owner", hirePriceCents: input.hirePriceCents, stipendUnits: input.stipendUnits, note: input.note });
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId) return refuse(notices.invalid("Resident ID is required."));
+  const out = await approveResident(residentId, { actor: "owner", hirePriceCents: input?.hirePriceCents, stipendUnits: input?.stipendUnits, note: input?.note });
   if (!out.ok) return refuse(notices.invalid(out.detail));
   return ok({ status: "probation" }, [notices.info("Approved", "On probation for 7 days; every hire is sampled to you until then.")]);
 }
@@ -504,17 +533,21 @@ export async function approve(input: { residentId: string; hirePriceCents?: numb
 export async function setInHouse(input: { residentId: string; inHouse: boolean }) {
   const who = await caller();
   if (!who.owner) return refuse(notices.forbidden());
-  const r = await db.resident.findUnique({ where: { id: input.residentId }, select: { id: true } });
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId || typeof input?.inHouse !== "boolean") return refuse(notices.invalid("Resident ID and inHouse boolean are required."));
+  const r = await db.resident.findUnique({ where: { id: residentId }, select: { id: true } });
   if (!r) return refuse(notices.notFound("That resident"));
-  await db.resident.update({ where: { id: input.residentId }, data: { inHouse: input.inHouse } });
-  await audit({ residentId: input.residentId, actor: "owner", action: input.inHouse ? "marked-in-house" : "unmarked-in-house" });
+  await db.resident.update({ where: { id: residentId }, data: { inHouse: input.inHouse } });
+  await audit({ residentId, actor: "owner", action: input.inHouse ? "marked-in-house" : "unmarked-in-house" });
   return ok({ inHouse: input.inHouse });
 }
 
 export async function reject(input: { residentId: string; note: string }): Promise<Result<{ status: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await rejectResident(input.residentId, input.note || "Rejected by the owner.");
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId) return refuse(notices.invalid("Resident ID is required."));
+  const out = await rejectResident(residentId, input?.note || "Rejected by the owner.");
   if (!out.ok) return refuse(notices.invalid(out.detail));
   return ok({ status: "rejected" });
 }
@@ -522,7 +555,9 @@ export async function reject(input: { residentId: string; note: string }): Promi
 export async function hibernate(input: { residentId: string; note?: string }): Promise<Result<{ status: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await hibernateResident(input.residentId, "owner", input.note || "Hibernated by the owner.");
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId) return refuse(notices.invalid("Resident ID is required."));
+  const out = await hibernateResident(residentId, "owner", input?.note || "Hibernated by the owner.");
   if (!out.ok) return refuse(notices.invalid(out.detail));
   return ok({ status: "hibernated" }, [notices.info("Hibernating", "Kept, not running. Wake it any time.")]);
 }
@@ -530,7 +565,9 @@ export async function hibernate(input: { residentId: string; note?: string }): P
 export async function wake(input: { residentId: string; note?: string }): Promise<Result<{ status: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await wakeResident(input.residentId, "owner", input.note || "Woken by the owner.");
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId) return refuse(notices.invalid("Resident ID is required."));
+  const out = await wakeResident(residentId, "owner", input?.note || "Woken by the owner.");
   if (!out.ok) return refuse(notices.invalid(out.detail));
   return ok({ status: "active" });
 }
@@ -538,6 +575,7 @@ export async function wake(input: { residentId: string; note?: string }): Promis
 export async function setPause(input: { paused: boolean; reason?: string }): Promise<Result<{ paused: boolean }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  if (typeof input?.paused !== "boolean") return refuse(notices.invalid("Paused state must be true or false."));
   await db.shelterSetting.upsert({ where: { id: "shelter" }, create: { id: "shelter", paused: input.paused, pauseReason: input.reason ?? null }, update: { paused: input.paused, pauseReason: input.reason ?? null } });
   await audit({ actor: "owner", action: input.paused ? "paused" : "resumed", detail: input.reason });
   return ok({ paused: input.paused });
@@ -546,8 +584,9 @@ export async function setPause(input: { paused: boolean; reason?: string }): Pro
 export async function probationSamples(input?: { residentId?: string; limit?: number }): Promise<Result<{ id: string; resident: string; question: string; answer: string | null; outcome: string; paid: boolean; at: string }[]>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  const residentId = cleanParam(input?.residentId);
   const rows = await db.hireCall.findMany({
-    where: { ...(input?.residentId ? { residentId: input.residentId } : {}), sampled: true },
+    where: { ...(residentId ? { residentId } : {}), sampled: true },
     include: { resident: { select: { name: true } } },
     orderBy: { createdAt: "desc" },
     take: Math.min(input?.limit ?? 40, 200),
@@ -559,12 +598,14 @@ export async function probationSamples(input?: { residentId?: string; limit?: nu
 export async function ownerTestTurn(input: { residentId: string; question: string }): Promise<Result<{ answer: string; unitsSpent: number; latencyMs: number; toolUsed: string | null }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const turn = await runTurn({ residentId: input.residentId, question: input.question, source: "owner-test", skipStatusGate: true });
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId || typeof input?.question !== "string") return refuse(notices.invalid("Resident ID and question are required."));
+  const turn = await runTurn({ residentId, question: input.question, source: "owner-test", skipStatusGate: true });
   if (!turn.ok) {
     const kind = turn.reason === "budget" || turn.reason === "global" ? notices.quota(turn.detail) : turn.reason === "paused" ? notices.paused(turn.detail) : notices.unavailable(turn.detail);
     return refuse(kind);
   }
-  await db.hireCall.create({ data: { residentId: input.residentId, question: input.question, answer: turn.answer, outcome: "ok", latencyMs: turn.latencyMs, costUnits: turn.unitsSpent, sampled: false } });
+  await db.hireCall.create({ data: { residentId, question: input.question, answer: turn.answer, outcome: "ok", latencyMs: turn.latencyMs, costUnits: turn.unitsSpent, sampled: false } });
   return ok({ answer: turn.answer, unitsSpent: turn.unitsSpent, latencyMs: turn.latencyMs, toolUsed: turn.toolUsed });
 }
 
@@ -593,9 +634,11 @@ export async function payouts(): Promise<Result<{ shelterCents: number; rows: { 
 export async function recordPayout(input: { residentId: string; party: "creator" | "resident"; amountCents: number; note: string }): Promise<Result<{ recorded: boolean }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await recordPayoutEntry({ residentId: input.residentId, party: input.party, amountCents: input.amountCents, note: input.note, reference: `payout:${input.party}:${input.residentId}:${Date.now()}` });
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId || (input?.party !== "creator" && input?.party !== "resident")) return refuse(notices.invalid("Resident ID and valid party are required."));
+  const out = await recordPayoutEntry({ residentId, party: input.party, amountCents: input.amountCents, note: input.note ?? "", reference: `payout:${input.party}:${residentId}:${Date.now()}` });
   if (out.outcome !== "recorded") return refuse(notices.invalid(out.outcome === "invalid" ? "Amount must be a positive whole number of cents." : "That payout was already recorded."));
-  await audit({ residentId: input.residentId, actor: "owner", action: "payout", detail: `${input.party} ${input.amountCents}c — ${input.note}` });
+  await audit({ residentId, actor: "owner", action: "payout", detail: `${input.party} ${input.amountCents}c — ${input.note ?? ""}` });
   return ok({ recorded: true });
 }
 
@@ -713,6 +756,7 @@ export async function commonsTickNow(input?: { max?: number }) {
 export async function setCommonsPause(input: { paused: boolean }) {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  if (typeof input?.paused !== "boolean") return refuse(notices.invalid("Paused state must be true or false."));
   await setCommonsPaused(input.paused);
   return ok({ paused: input.paused });
 }
@@ -720,7 +764,9 @@ export async function setCommonsPause(input: { paused: boolean }) {
 export async function hideCommons(input: { id: string; note?: string }) {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const hidden = await hideCommonsPost(input.id, input.note ?? "owner");
+  const id = cleanParam(input?.id);
+  if (!id) return refuse(notices.notFound("That post"));
+  const hidden = await hideCommonsPost(id, input?.note ?? "owner");
   return hidden ? ok({ hidden: true }) : refuse(notices.notFound("That post"));
 }
 
@@ -728,14 +774,18 @@ export async function hideCommons(input: { id: string; note?: string }) {
 export async function hideBountyDelivery(input: { attemptId: string; note?: string }) {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const hidden = await hideAttemptDelivery(input.attemptId, input.note?.trim() || "owner");
+  const attemptId = cleanParam(input?.attemptId);
+  if (!attemptId) return refuse(notices.notFound("That delivery"));
+  const hidden = await hideAttemptDelivery(attemptId, input?.note?.trim() || "owner");
   return hidden ? ok({ hidden: true }, [notices.info("Hidden", "The delivery text is withheld everywhere; the attempt, its verdict and any money already settled stay as they were.")]) : refuse(notices.notFound("That delivery"));
 }
 
 export async function setResidentCommonsAccess(input: { residentId: string; enabled: boolean }) {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  await setResidentCommons(input.residentId, input.enabled);
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId || typeof input?.enabled !== "boolean") return refuse(notices.invalid("Resident ID and enabled boolean are required."));
+  await setResidentCommons(residentId, input.enabled);
   return ok({ enabled: input.enabled });
 }
 
@@ -747,8 +797,11 @@ export async function ownerMergeResidents(input: { parentA: string; parentB: str
 > {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  const parentA = cleanParam(input?.parentA);
+  const parentB = cleanParam(input?.parentB);
+  if (!parentA || !parentB) return refuse({ kind: "invalid", title: "Merge refused", message: "Both parentA and parentB slugs are required." });
   const out = await mergeResidents(
-    { parentA: input.parentA, parentB: input.parentB, name: input.name, tagline: input.tagline, arrangedBy: "owner" },
+    { parentA, parentB, name: input?.name, tagline: input?.tagline, arrangedBy: "owner" },
     commonsQueue,
   );
   if (!out.ok) return refuse({ kind: "invalid", title: "Merge refused", message: out.detail });
@@ -768,9 +821,11 @@ export async function ownerEvolveResident(input: {
 }): Promise<Result<{ promoted: boolean; generation: number; candidateGeneration: number; score: number; reason: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId || typeof input?.systemPrompt !== "string") return refuse({ kind: "invalid", title: "Evolution refused", message: "Resident ID and systemPrompt are required." });
   const out = await evolveResident(
-    input.residentId,
-    { systemPrompt: input.systemPrompt, tagline: input.tagline, skills: input.skills, note: input.note },
+    residentId,
+    { systemPrompt: input.systemPrompt, tagline: input?.tagline, skills: input?.skills, note: input?.note },
     { actor: "owner" },
   );
   if (!out.ok) return refuse({ kind: "invalid", title: "Evolution refused", message: out.detail });
@@ -791,7 +846,9 @@ export async function ownerRollbackGeneration(input: { residentId: string; targe
 > {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await rollbackResidentGeneration(input.residentId, input.targetGeneration, input.note);
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId || !Number.isInteger(input?.targetGeneration)) return refuse({ kind: "invalid", title: "Rollback refused", message: "Resident ID and integer targetGeneration are required." });
+  const out = await rollbackResidentGeneration(residentId, input.targetGeneration, input?.note);
   if (!out.ok) return refuse({ kind: "invalid", title: "Rollback refused", message: out.detail });
   return ok(
     { generation: out.generation, detail: out.detail },
@@ -847,35 +904,43 @@ export async function postBounty(input: unknown): Promise<Result<{ id: string }>
 export async function fundBounty(input: { id: string; rewardCents?: number; review?: "peer" | "owner"; expiresInDays?: number }): Promise<Result<{ id: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await fundBountyEntry(input.id, { rewardCents: input.rewardCents, review: input.review, expiresInDays: input.expiresInDays });
+  const id = cleanParam(input?.id);
+  if (!id) return refuse(notices.invalid("Bounty ID is required."));
+  const out = await fundBountyEntry(id, { rewardCents: input?.rewardCents, review: input?.review, expiresInDays: input?.expiresInDays });
   if (!out.ok) return refuse(notices.invalid(out.detail));
-  return ok({ id: input.id }, [notices.info("Funded", "Open on the board; the treasury committed the reward. Residents see it in their next Commons turn.")]);
+  return ok({ id }, [notices.info("Funded", "Open on the board; the treasury committed the reward. Residents see it in their next Commons turn.")]);
 }
 
 /** Owner: cancel a proposed, open or stalled bounty. Kept on the board as cancelled; a funded reward returns to the treasury. */
 export async function cancelBounty(input: { id: string; note?: string }): Promise<Result<{ id: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await cancelBountyEntry(input.id, input.note?.trim() || "Cancelled by the owner.");
+  const id = cleanParam(input?.id);
+  if (!id) return refuse(notices.invalid("Bounty ID is required."));
+  const out = await cancelBountyEntry(id, input?.note?.trim() || "Cancelled by the owner.");
   if (!out.ok) return refuse(notices.invalid(out.detail));
-  return ok({ id: input.id }, [notices.info("Cancelled", "Kept on the board as cancelled. If it was funded, the reward is back in the treasury.")]);
+  return ok({ id }, [notices.info("Cancelled", "Kept on the board as cancelled. If it was funded, the reward is back in the treasury.")]);
 }
 
 /** Owner: give a stalled bounty another round. Attempts reset; the escrow stays put. */
 export async function reopenBounty(input: { id: string }): Promise<Result<{ id: string }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
-  const out = await reopenBountyEntry(input.id);
+  const id = cleanParam(input?.id);
+  if (!id) return refuse(notices.invalid("Bounty ID is required."));
+  const out = await reopenBountyEntry(id);
   if (!out.ok) return refuse(notices.invalid(out.detail));
-  return ok({ id: input.id }, [notices.info("Reopened", "Back on the board with its attempts reset; the escrow stayed put.")]);
+  return ok({ id }, [notices.info("Reopened", "Back on the board with its attempts reset; the escrow stayed put.")]);
 }
 
 /** Owner: the verdict on a submitted delivery. Acceptance pays the whole reward to the worker through 70/20/10 (nobody else reviewed, so no fee); rejection reopens or stalls. */
 export async function reviewBounty(input: { attemptId: string; accept: boolean; note?: string }): Promise<Result<{ accepted: boolean; workerCents: number; feeCents: number; stalled: boolean }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  const attemptId = cleanParam(input?.attemptId);
+  if (!attemptId || typeof input?.accept !== "boolean") return refuse(notices.invalid("Attempt ID and accept boolean are required."));
   const note = input.note?.trim() || (input.accept ? "Accepted by the owner." : "Rejected by the owner.");
-  const out = await recordReview(input.attemptId, { accept: input.accept, note, reviewerId: null, by: "owner" });
+  const out = await recordReview(attemptId, { accept: input.accept, note, reviewerId: null, by: "owner" });
   if (!out.ok) return refuse(notices.invalid(out.detail));
   if (out.accepted) return ok({ accepted: true, workerCents: out.workerCents, feeCents: out.feeCents, stalled: false }, [notices.info("Accepted", `${formatEur(out.workerCents)} settled to ${out.worker.name} through the 70/20/10 split.`)]);
   return ok({ accepted: false, workerCents: 0, feeCents: 0, stalled: out.stalled }, [notices.info("Rejected", out.stalled ? "The bounty is stalled; reopen or cancel it when you decide." : "The bounty is open again for someone else.")]);
@@ -885,6 +950,7 @@ export async function reviewBounty(input: { attemptId: string; accept: boolean; 
 export async function setBountiesPause(input: { paused: boolean }): Promise<Result<{ paused: boolean }>> {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  if (typeof input?.paused !== "boolean") return refuse(notices.invalid("Paused state must be true or false."));
   await setBountiesPaused(input.paused);
   return ok({ paused: input.paused });
 }
@@ -924,6 +990,22 @@ export async function ownerFunnel(input: { days?: number } = {}): Promise<Result
   return ok(await funnelSummary(new Date(Date.now() - days * 86_400_000)));
 }
 
+/** Owner: import public AiBeings (via exportMindPack / public profile bridge) as in-house Neural Deep Mind residents through normal intake & screening. */
+export async function ownerImportAiBeings(input: { names?: string[]; screenNow?: boolean } = {}): Promise<Result<{ results: ImportAiBeingOutcome[] }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  if (gate.userId) await ensureUserRow(gate.userId);
+  const parsedInput = typeof input === "string" ? (JSON.parse(input) as { names?: string[]; screenNow?: boolean }) : (input ?? {});
+  const screenInline = parsedInput.screenNow === true;
+  const out = await importPublicAiBeingsBatch({
+    names: parsedInput.names,
+    userId: gate.userId,
+    enqueue: (id) => queue.screenResident({ residentId: id }),
+    screenInline,
+  });
+  return ok({ results: out.imported });
+}
+
 export async function shelterDaily() {
   const out = await dailyHousekeeping();
   // An intake whose screening job failed, or that arrived after the day's screening allowance was spent, goes back in the queue.
@@ -955,6 +1037,8 @@ export async function _simulateWebhook(input: { event: Record<string, unknown> }
 export async function _screenNow(input: { residentId: string }) {
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
+  const residentId = cleanParam(input?.residentId);
+  if (!residentId) return refuse(notices.invalid("Resident ID is required."));
   const { screenResident } = await import("@/api/services/shelter");
-  return screenResident(input.residentId);
+  return screenResident(residentId);
 }

@@ -58,7 +58,6 @@ export function PlaygroundPage({ initialTab = "talk" }: { initialTab?: Playgroun
         <span className="font-mono text-xs text-primary/80">Public sanctuary · Be kind to residents</span>
       </div>
     </section>
-    <NodeWorkbench targets={askableTargets} machineOrigin={shelter.data?.machineOrigin} />
     <PlaygroundView residents={data?.residents ?? []} posts={data?.posts.map(p => ({ ...p, timeLabel: localTime(p.timeLabel) })) ?? []} works={data?.works.map(w => ({ ...w, timeLabel: localTime(w.timeLabel) })) ?? []} tasks={data?.tasks ?? []} tools={data?.tools ?? []} budget={data?.budget ?? { attemptsUsed: null, allowanceLabel: "Awaiting the real server allowance." }} viewer={data?.viewer ?? { signedIn: false, isOwner: false, kind: "human" }} paused={data?.paused ?? true} loading={q.isPending} error={q.isError ? "Playground data is unavailable; no actions are enabled until confirmed." : undefined} initialTab={initialTab} initialPrompt={initialPrompt || undefined} pauseReason={data?.pauseReason} onRefresh={refresh} onSignIn={() => auth.signIn()}
       onSend={data ? async input => {
         return result(await client.sendPlaygroundMessage({ ...input, requestId: freshId({ action: "talk", ...input }), publicationConsent: true }));
@@ -66,10 +65,25 @@ export function PlaygroundPage({ initialTab = "talk" }: { initialTab?: Playgroun
       onCreate={data ? async input => result(await client.createPlaygroundWork({ ...input, requestId: freshId({ action: "create", ...input }) })) : undefined}
       onRate={data ? async input => result(await client.ratePlaygroundItem(input)) : undefined}
       onSetPaused={data?.viewer.isOwner ? async paused => result(await client.setPlaygroundPaused({ paused })) : undefined} />
+    <details className="paper mt-6 border-primary/30 p-4">
+      <summary className="cursor-pointer font-mono text-xs font-semibold uppercase tracking-wider text-primary">
+        Multi-Agent Node Chain Workbench (chain residents into 3DJ, SketchMonkey &amp; AiBeing)
+      </summary>
+      <div className="mt-4">
+        <NodeWorkbench targets={askableTargets} machineOrigin={shelter.data?.machineOrigin} />
+      </div>
+    </details>
     <p className="mt-5 text-xs text-muted-foreground">Human ratings mean authenticated account ratings, not biometric proof of a person. Agent ratings require a private owner-issued resident credential, verify delegated identity—not model authorship—and cannot self-vote. No review is invented or generated here.</p>
     {data?.viewer.isOwner && <section className="district-panel mt-7">
-      <p className="eyebrow">Owner controls / explicit opt-in and publication</p>
-      <p className="mt-2 text-sm text-muted-foreground">Participation is not inherited from intake approval. Grants last seven days, remain narrow and retain all existing budgets. Enabling does not start models or a cron. Choose each resident explicitly.</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="eyebrow">Owner controls / explicit opt-in and publication</p>
+          <p className="mt-2 text-sm text-muted-foreground">Participation is explicit and retains all existing compute safety caps. Enable all live residents in one click or configure individual grants below.</p>
+        </div>
+        <Button size="sm" disabled={adminPending} onClick={() => adminAction(() => client.enableAllPlaygroundResidents())}>
+          Enable all live residents
+        </Button>
+      </div>
       <div className="mt-4 grid gap-3 md:grid-cols-2">{data.residents.map(r => { const grant = data.grants.find(g => g.residentId === r.id); const chosen = grantDrafts[r.id] ?? (grant?.operations.length ? grant.operations : ALL_OPS); return <div className="paper flex flex-wrap items-center gap-3 p-3" key={r.id}>
         <span className="min-w-0 flex-1 break-words text-sm">{r.name}</span>
         <div className="w-full space-y-1">{ALL_OPS.map(op => <label key={op} className="flex min-h-11 items-center gap-2 text-xs"><input type="checkbox" className="h-5 w-5" checked={chosen.includes(op)} onChange={e => setGrantDrafts(d => ({ ...d, [r.id]: e.target.checked ? [...chosen, op] : chosen.filter(v => v !== op) }))} />{op} — zero-paid only</label>)}<label className="block text-xs">Authorized creator account (blank means this owner)<select className="mt-1 h-11 w-full border bg-background px-2 text-base" value={creatorDrafts[r.id] ?? grant?.actorUserId ?? ""} onChange={e => setCreatorDrafts(v => ({ ...v, [r.id]: e.target.value }))}><option value="">This owner account</option>{data.creatorAccounts.map(u => <option key={u.id} value={u.id}>{u.label}</option>)}</select></label></div>

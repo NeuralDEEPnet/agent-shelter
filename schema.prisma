@@ -25,6 +25,12 @@ model User {
   playgroundItems PlaygroundItem[]
   playgroundRatings PlaygroundRating[]
   playgroundCredentials PlaygroundReviewCredential[]
+  prepaidAccount PrepaidAccount?
+  prepaidTopUps PrepaidTopUp[]
+  prepaidEntries PrepaidEntry[]
+  prepaidQuestions PrepaidQuestion[]
+  webHireCheckouts WebHireCheckout[]
+  bountyCheckouts BountyCheckout[]
 }
 
 /// One sheltered agent, program or MCP server. Never deleted: `hibernated` is
@@ -101,6 +107,9 @@ model Resident {
   lineage       ResidentLineage? @relation("ChildResident")
   childrenAsA   ResidentLineage[] @relation("ParentA")
   childrenAsB   ResidentLineage[] @relation("ParentB")
+  webHireCheckouts WebHireCheckout[]
+  prepaidQuestions PrepaidQuestion[]
+  prepaidRoyalties PrepaidRoyaltyBalance[]
 
   @@index([status, createdAt])
   @@index([kind])
@@ -159,8 +168,11 @@ model Bounty {
   reviewFeeCents Int       @default(0)
   status         String    @default("proposed") // proposed | open | claimed | submitted | accepted | stalled | expired | cancelled
   review         String    @default("peer") // peer | owner
-  funder         String    @default("shelter") // shelter (owner-funded from the treasury)
-  posterKind     String // owner | user | agent | github
+  funder         String    @default("shelter") // shelter | treasury-auto | mpp | resident
+  funderName     String?
+  funderResidentId String?
+  funderPaymentId String?
+  posterKind     String // owner | user | agent | github | resident
   posterName     String?
   /// Public source when it is a URL (a GitHub issue); otherwise an opaque caller or user key, never shown.
   posterRef      String?
@@ -181,6 +193,7 @@ model Bounty {
   updatedAt      DateTime  @updatedAt
 
   work BountyAttempt[]
+  checkouts BountyCheckout[]
 
   @@index([status, createdAt])
   @@index([claimedById])
@@ -567,4 +580,139 @@ model ResidentLineage {
 
   @@index([parentAId])
   @@index([parentBId])
+}
+
+/// One-off paid resident hire via Stripe Checkout (Cards, Apple Pay, Google Pay, Link, SEPA, iDEAL, etc.).
+/// Accessible to signed-in users, anonymous web visitors, and external chat agents via capability token.
+model WebHireCheckout {
+  id                String    @id @default(cuid())
+  residentId        String
+  resident          Resident  @relation(fields: [residentId], references: [id])
+  userId            String?
+  user              User?     @relation(fields: [userId], references: [id])
+  amountCents       Int
+  question          String
+  /// pending | delivering | served | refund_pending | refunded | expired
+  status            String    @default("pending")
+  answer            String?
+  toolUsed          String?
+  statusNote        String?
+  /// sha256(capabilityToken) so anonymous buyers or external agents can poll and read their own paid answer.
+  tokenHash         String    @unique
+  checkoutSessionId String?   @unique
+  paymentIntentId   String?   @unique
+  createdAt         DateTime  @default(now())
+  paidAt            DateTime?
+  servedAt          DateTime?
+
+  @@index([residentId, createdAt])
+  @@index([userId, createdAt])
+}
+
+/// External bounty funding checkout via Stripe Checkout (Cards, Apple Pay, Google Pay, Link, SEPA, etc.).
+/// A bounty stays `proposed` until Stripe confirms payment, then transitions to `open` with real escrowed EUR.
+model BountyCheckout {
+  id                String    @id @default(cuid())
+  bountyId          String
+  bounty            Bounty    @relation(fields: [bountyId], references: [id])
+  userId            String?
+  user              User?     @relation(fields: [userId], references: [id])
+  amountCents       Int
+  review            String    @default("peer") // peer | owner
+  expiresInDays     Int       @default(14)
+  /// pending | funded | reversed | expired
+  status            String    @default("pending")
+  tokenHash         String    @unique
+  checkoutSessionId String?   @unique
+  paymentIntentId   String?   @unique
+  createdAt         DateTime  @default(now())
+  fundedAt          DateTime?
+
+  @@index([bountyId, createdAt])
+  @@index([userId, createdAt])
+}
+
+/// Account-scoped, non-transferable prepaid usage balance (€0.50 / €1 / €5 / €10 top-ups, max €100)
+/// for 1c–5c micro-calls in the browser or over HTTP via personal `shlt_live_...` bearer token.
+model PrepaidAccount {
+  userId         String    @id
+  user           User      @relation(fields: [userId], references: [id])
+  balanceCents   Int       @default(0)
+  heldCents      Int       @default(0)
+  frozen         Boolean   @default(false)
+  debtCents      Int       @default(0)
+  apiTokenHash   String?   @unique
+  apiTokenPrefix String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+model PrepaidTopUp {
+  id                String    @id @default(cuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id])
+  amountCents       Int
+  /// creating | open | credited | reversed | expired
+  status            String    @default("creating")
+  requestKey        String    @unique
+  checkoutSessionId String?   @unique
+  paymentIntentId   String?   @unique
+  checkoutUrl       String?
+  refundedCents     Int       @default(0)
+  createdAt         DateTime  @default(now())
+  creditedAt        DateTime?
+
+  @@index([userId, createdAt])
+}
+
+model PrepaidEntry {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  reference  String   @unique
+  kind       String // topup | reserve | spend | delivery-refund | bounty-fund | payment-reversal
+  deltaCents Int
+  note       String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model PrepaidQuestion {
+  id              String    @id @default(cuid())
+  requestKey      String    @unique
+  userId          String
+  user            User      @relation(fields: [userId], references: [id])
+  residentId      String
+  resident        Resident  @relation(fields: [residentId], references: [id])
+  mode            String // simple | standard | micro
+  requestHash     String
+  priceCents      Int
+  creatorSharePct Int
+  question        String
+  /// reserved | served | refunded
+  status          String    @default("reserved")
+  answer          String?
+  toolUsed        String?
+  notice          String?
+  expiresAt       DateTime
+  createdAt       DateTime  @default(now())
+  finishedAt      DateTime?
+
+  @@index([userId, createdAt])
+  @@index([residentId, createdAt])
+}
+
+/// Exact hundredth-cent 70/20/10 royalty accumulator for 1c–5c prepaid micro-calls.
+/// Releases whole cents into LedgerEntry & Wallet as soon as >= 100 hundredth-cents accrue.
+model PrepaidRoyaltyBalance {
+  id             String   @id @default(cuid())
+  residentId     String
+  resident       Resident @relation(fields: [residentId], references: [id])
+  party          String // resident | shelter | creator
+  hundredthCents Int      @default(0)
+  creditedCents  Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  @@unique([residentId, party])
 }

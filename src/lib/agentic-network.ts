@@ -455,6 +455,10 @@ export type DistrictNode =
       label: string;
       shortLabel: string;
       subtitle: string;
+      walletCents?: number;
+      hirePriceCents?: number;
+      toolsCount?: number;
+      linkedMcpSlug?: string;
       x: number;
       z: number;
       w: number;
@@ -506,19 +510,35 @@ const STUDIO_CHAIN_MAP: Record<EcosystemAppId, ChainId> = {
 };
 
 const RESIDENT_SLOTS: ReadonlyArray<{ x: number; z: number; h: number }> = [
-  { x: -1.55, z: -1.05, h: 2.35 },
-  { x: 1.55, z: -1.05, h: 2.55 },
-  { x: -1.75, z: 1.05, h: 2.2 },
-  { x: 1.75, z: 1.05, h: 2.4 },
-  { x: 0, z: -2.15, h: 2.7 },
-  { x: 0, z: 2.15, h: 2.15 },
-  { x: -2.75, z: 0, h: 2.5 },
-  { x: 2.75, z: 0, h: 2.45 },
-  { x: -2.4, z: -2.2, h: 1.95 },
-  { x: 2.4, z: -2.2, h: 2.05 },
-  { x: -2.4, z: 2.2, h: 2.0 },
-  { x: 2.4, z: 2.2, h: 2.1 },
+  { x: -1.65, z: -1.15, h: 2.55 },
+  { x: 1.65, z: -1.15, h: 2.7 },
+  { x: -1.75, z: 1.15, h: 2.35 },
+  { x: 1.75, z: 1.15, h: 2.5 },
+  { x: 0, z: -2.25, h: 2.85 },
+  { x: 0, z: 2.25, h: 2.3 },
+  { x: -2.75, z: 0, h: 2.6 },
+  { x: 2.75, z: 0, h: 2.55 },
+  { x: -2.55, z: -2.35, h: 2.15 },
+  { x: 2.55, z: -2.35, h: 2.2 },
+  { x: -2.55, z: 2.35, h: 2.1 },
+  { x: 2.55, z: 2.35, h: 2.2 },
+  { x: -1.15, z: -3.35, h: 2.2 },
+  { x: 1.15, z: -3.35, h: 2.25 },
+  { x: -1.15, z: 3.35, h: 2.05 },
+  { x: 1.15, z: 3.35, h: 2.1 },
+  { x: -3.6, z: -1.45, h: 2.0 },
+  { x: 3.6, z: -1.45, h: 2.05 },
+  { x: -3.6, z: 1.45, h: 1.95 },
+  { x: 3.6, z: 1.45, h: 2.0 },
 ];
+
+const AGENT_TO_MCP_LINKS: Record<string, string> = {
+  "json-doctor": "dev-toolkit-mcp",
+  "margin-hawk": "finops-calc-mcp",
+  "crawl-craft": "web-seo-audit-mcp",
+  tolerance: "cad-print-check-mcp",
+  "ship-list": "shrimp-task-manager",
+};
 
 function shortResidentName(name: string): string {
   const head = name.split(/[—–-]/)[0]?.trim() ?? name;
@@ -574,7 +594,7 @@ export function buildDistrictNodes(residents: readonly AskTarget[]): DistrictNod
   residents.slice(0, RESIDENT_SLOTS.length).forEach((r, idx) => {
     const slot = RESIDENT_SLOTS[idx]!;
     const kindColor =
-      r.kind === "mcp" ? "#5eead4" : r.kind === "package" ? "#93c5fd" : r.slug === "minute" ? "#ffd166" : "#30d8ec";
+      r.kind === "mcp" ? "#00f5a0" : r.kind === "package" ? "#93c5fd" : r.slug === "minute" ? "#ffd166" : "#30d8ec";
     nodes.push({
       id: `res-${r.slug}`,
       nodeType: "resident",
@@ -583,10 +603,14 @@ export function buildDistrictNodes(residents: readonly AskTarget[]): DistrictNod
       label: r.name,
       shortLabel: shortResidentName(r.name),
       subtitle: r.tagline || `${(r.kind ?? "agent").toUpperCase()} resident taking free calls`,
+      walletCents: r.walletCents,
+      hirePriceCents: r.hirePriceCents,
+      toolsCount: r.toolsCount,
+      linkedMcpSlug: AGENT_TO_MCP_LINKS[r.slug],
       x: slot.x,
       z: slot.z,
-      w: 0.68,
-      d: 0.68,
+      w: r.kind === "mcp" ? 0.76 : 0.66,
+      d: r.kind === "mcp" ? 0.76 : 0.66,
       h: slot.h,
       color: kindColor,
     });

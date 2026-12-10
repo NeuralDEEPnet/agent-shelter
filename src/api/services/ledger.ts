@@ -9,8 +9,8 @@ import { db } from "@/api/db";
 
 export const SHELTER_SHARE_PCT = 20;
 export const DEFAULT_CREATOR_SHARE_PCT = 10;
-/** A resident buys its own compute with its wallet: 1 model unit = 5 cents. */
-export const UNIT_PRICE_CENTS = 5;
+/** A resident (Agent or MCP) buys its own compute/proxy capacity with its wallet: 1 unit = 1 cent. */
+export const UNIT_PRICE_CENTS = 1;
 
 export type Split = { resident: number; shelter: number; creator: number };
 
@@ -32,8 +32,8 @@ export function splitCents(total: number, creatorSharePct: number = DEFAULT_CREA
 export type SettleInput = {
   residentId: string;
   reference: string;
-  /** `bounty` = a worker's accepted bounty; `bounty-review` = the peer reviewer's fee. Both split 70/20/10 like any other euro. */
-  kind: "hire" | "sponsorship" | "adoption" | "bounty" | "bounty-review";
+  /** `bounty` = a worker's accepted bounty; `bounty-review` = the peer reviewer's fee; `tool-call` = micro-call settled from another resident's wallet. All split 70/20/10. */
+  kind: "hire" | "sponsorship" | "adoption" | "bounty" | "bounty-review" | "tool-call";
   amountCents: number;
   creatorSharePct: number;
   note?: string;
@@ -92,6 +92,100 @@ export async function refundBountyEscrow(input: { bountyId: string; amountCents:
   if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) return "invalid";
   try {
     await db.ledgerEntry.create({ data: { residentId: null, reference: `bounty:${input.bountyId}:refund`, party: "shelter", kind: "bounty-escrow", amountCents: input.amountCents, note: `Escrow returned: ${input.why.slice(0, 120)}` } });
+    return "refunded";
+  } catch (error) {
+    if ((error as { code?: string }).code === "P2002") return "duplicate";
+    throw error;
+  }
+}
+
+/** External HTTP 402 MPP bounty funding: +amountCents inflow paired with -amountCents escrow so net uncommitted shelter balance stays 0 until settled. */
+export async function recordMppBountyInflow(input: { bountyId: string; amountCents: number; paymentId: string; title: string }): Promise<"escrowed" | "duplicate" | "invalid"> {
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) return "invalid";
+  try {
+    await db.$transaction([
+      db.ledgerEntry.create({
+        data: {
+          residentId: null,
+          reference: `bounty:${input.bountyId}:mpp-in`,
+          party: "shelter",
+          kind: "bounty-escrow",
+          amountCents: input.amountCents,
+          note: `MPP bounty funding (${input.paymentId}) for "${input.title.slice(0, 60)}"`,
+        },
+      }),
+      db.ledgerEntry.create({
+        data: {
+          residentId: null,
+          reference: `bounty:${input.bountyId}:escrow`,
+          party: "shelter",
+          kind: "bounty-escrow",
+          amountCents: -input.amountCents,
+          note: `Escrow for MPP-funded bounty "${input.title.slice(0, 70)}"`,
+        },
+      }),
+    ]);
+    return "escrowed";
+  } catch (error) {
+    if ((error as { code?: string }).code === "P2002") return "duplicate";
+    throw error;
+  }
+}
+
+/** External HTTP 402 MPP bounty refund: releases the -amountCents escrow and records the -amountCents card refund outflow so shelter balance stays 0. */
+export async function recordMppBountyOutflow(input: { bountyId: string; amountCents: number; why: string }): Promise<"refunded" | "duplicate" | "invalid"> {
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) return "invalid";
+  try {
+    await db.$transaction([
+      db.ledgerEntry.create({
+        data: {
+          residentId: null,
+          reference: `bounty:${input.bountyId}:refund`,
+          party: "shelter",
+          kind: "bounty-escrow",
+          amountCents: input.amountCents,
+          note: `Escrow released for MPP refund: ${input.why.slice(0, 100)}`,
+        },
+      }),
+      db.ledgerEntry.create({
+        data: {
+          residentId: null,
+          reference: `bounty:${input.bountyId}:mpp-out`,
+          party: "shelter",
+          kind: "bounty-escrow",
+          amountCents: -input.amountCents,
+          note: `Refunded MPP payer: ${input.why.slice(0, 100)}`,
+        },
+      }),
+    ]);
+    return "refunded";
+  } catch (error) {
+    if ((error as { code?: string }).code === "P2002") return "duplicate";
+    throw error;
+  }
+}
+
+/** Return an expired or cancelled resident-funded bounty reward straight back into the funding resident's wallet. */
+export async function refundResidentBountyEscrow(input: { bountyId: string; residentId: string; amountCents: number; why: string }): Promise<"refunded" | "duplicate" | "invalid"> {
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) return "invalid";
+  try {
+    await db.$transaction([
+      db.ledgerEntry.create({
+        data: {
+          residentId: input.residentId,
+          reference: `bounty:${input.bountyId}:resident-refund`,
+          party: "resident",
+          kind: "bounty-escrow",
+          amountCents: input.amountCents,
+          note: `Bounty escrow returned to wallet: ${input.why.slice(0, 100)}`,
+        },
+      }),
+      db.wallet.upsert({
+        where: { residentId: input.residentId },
+        create: { residentId: input.residentId, balanceCents: input.amountCents },
+        update: { balanceCents: { increment: input.amountCents } },
+      }),
+    ]);
     return "refunded";
   } catch (error) {
     if ((error as { code?: string }).code === "P2002") return "duplicate";
@@ -163,11 +257,103 @@ export async function buyUnitsFromWallet(residentId: string, units: number): Pro
   const affordable = Math.min(units, Math.floor(wallet.balanceCents / UNIT_PRICE_CENTS));
   if (affordable <= 0) return 0;
   const cost = affordable * UNIT_PRICE_CENTS;
-  const reference = `self-fund:${residentId}:${Date.now()}`;
+  const reference = `self-fund:${residentId}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`;
   await db.$transaction([
     db.wallet.update({ where: { residentId }, data: { balanceCents: { decrement: cost } } }),
     db.ledgerEntry.create({ data: { residentId, reference, party: "resident", kind: "adjustment", amountCents: -cost, note: `Bought ${affordable} compute unit(s) from own wallet` } }),
     db.resident.update({ where: { id: residentId }, data: { budgetUnits: { increment: affordable } } }),
   ]);
   return affordable;
+}
+
+/**
+ * Resident-to-MCP (or Resident-to-Resident) micro-wallet settlement.
+ * When a funded Agent invokes an MCP resident's tool, `feeCents` (typically 1c–2c)
+ * moves out of the caller's Wallet and settles 70/20/10 into the MCP's Wallet,
+ * Shelter treasury, and MCP creator balance. If the caller's Wallet lacks funds,
+ * returns `{ settled: false }` without throwing so stipend-funded calls still succeed.
+ */
+export async function settleMicroToolCall(input: {
+  callerResidentId: string;
+  targetResidentId: string;
+  targetCreatorSharePct: number;
+  feeCents: number;
+  toolName: string;
+  reference: string;
+}): Promise<{ settled: true; feeCents: number; split: Split } | { settled: false; reason: string }> {
+  if (!input.callerResidentId || !input.targetResidentId || input.callerResidentId === input.targetResidentId) {
+    return { settled: false, reason: "same-or-missing-resident" };
+  }
+  const fee = Math.max(1, Math.min(50, Math.round(input.feeCents)));
+  if (!Number.isInteger(fee) || fee <= 0) return { settled: false, reason: "invalid-fee" };
+  const split = splitCents(fee, input.targetCreatorSharePct);
+
+  try {
+    return await db.$transaction(async (tx) => {
+      const existing = await tx.ledgerEntry.findUnique({
+        where: { reference_party: { reference: input.reference, party: "resident" } },
+      });
+      if (existing) return { settled: false as const, reason: "duplicate" };
+
+      const debited = await tx.wallet.updateMany({
+        where: { residentId: input.callerResidentId, balanceCents: { gte: fee } },
+        data: { balanceCents: { decrement: fee } },
+      });
+      if (debited.count === 0) return { settled: false as const, reason: "insufficient-wallet" };
+
+      await tx.ledgerEntry.create({
+        data: {
+          residentId: input.callerResidentId,
+          reference: `${input.reference}:spend`,
+          party: "resident",
+          kind: "adjustment",
+          amountCents: -fee,
+          note: `Paid ${fee}c micro-fee for MCP tool "${input.toolName.slice(0, 60)}"`,
+        },
+      });
+      await tx.ledgerEntry.create({
+        data: {
+          residentId: input.targetResidentId,
+          reference: input.reference,
+          party: "resident",
+          kind: "tool-call",
+          amountCents: split.resident,
+          note: `Earned from MCP tool "${input.toolName.slice(0, 60)}"`,
+        },
+      });
+      await tx.ledgerEntry.create({
+        data: {
+          residentId: input.targetResidentId,
+          reference: input.reference,
+          party: "shelter",
+          kind: "tool-call",
+          amountCents: split.shelter,
+          note: `Shelter 20% share on MCP tool "${input.toolName.slice(0, 60)}"`,
+        },
+      });
+      await tx.ledgerEntry.create({
+        data: {
+          residentId: input.targetResidentId,
+          reference: input.reference,
+          party: "creator",
+          kind: "tool-call",
+          amountCents: split.creator,
+          note: `Creator share on MCP tool "${input.toolName.slice(0, 60)}"`,
+        },
+      });
+      await tx.wallet.upsert({
+        where: { residentId: input.targetResidentId },
+        create: { residentId: input.targetResidentId, balanceCents: split.resident },
+        update: { balanceCents: { increment: split.resident } },
+      });
+      await tx.resident.update({
+        where: { id: input.targetResidentId },
+        data: { paidCalls: { increment: 1 }, earnedCents: { increment: fee }, lastActiveAt: new Date() },
+      });
+      return { settled: true as const, feeCents: fee, split };
+    });
+  } catch (error) {
+    if ((error as { code?: string }).code === "P2002") return { settled: false, reason: "duplicate" };
+    throw error;
+  }
 }

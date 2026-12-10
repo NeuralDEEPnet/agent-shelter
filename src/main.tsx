@@ -7,6 +7,9 @@ import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import { initializeClientEnvironment } from "@adaptive-ai/sdk/client";
 import { RootErrorBoundary } from "@/components/error-boundary";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { installVitePreloadErrorGuard } from "@/lib/chunk-load";
+
+installVitePreloadErrorGuard();
 
 initializeClientEnvironment({
   appId: import.meta.env.VITE_APP_ID,

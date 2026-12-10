@@ -26,6 +26,7 @@ import {
   type DistrictNode,
 } from "@/lib/agentic-network";
 import { startersFor, type AskTarget } from "@/lib/ask-starters";
+import { euro } from "@/lib/format";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
@@ -49,10 +50,10 @@ type QuickAskResponse = {
 };
 
 const FILTER_OPTIONS: ReadonlyArray<{ id: DistrictFilter; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "residents", label: "Residents" },
-  { id: "apps", label: "Connected Apps" },
-  { id: "mcp", label: "MCP / Rescue" },
+  { id: "all", label: "All Cyber Nodes" },
+  { id: "residents", label: "Agents + MCPs" },
+  { id: "mcp", label: "MCP Tool Servers" },
+  { id: "apps", label: "Studios" },
 ];
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -303,31 +304,32 @@ export function District3D({
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Deep Neo-Tokyo night sky backdrop
+      // Deep Cyber Matrix night sky backdrop
       const sky = ctx.createLinearGradient(0, 0, 0, height);
-      sky.addColorStop(0, "#040e18");
-      sky.addColorStop(0.62, "#091c2b");
-      sky.addColorStop(1, "#040d16");
+      sky.addColorStop(0, "#020812");
+      sky.addColorStop(0.58, "#071828");
+      sky.addColorStop(1, "#030a14");
       ctx.fillStyle = sky;
       ctx.fillRect(0, 0, width, height);
 
-      // Horizon atmospheric glow
-      const glow = ctx.createRadialGradient(width * 0.5, height * 0.56, 16, width * 0.5, height * 0.56, width * 0.58);
-      glow.addColorStop(0, "rgba(48, 216, 236, 0.18)");
-      glow.addColorStop(0.55, "rgba(255, 195, 103, 0.07)");
-      glow.addColorStop(1, "rgba(4, 13, 22, 0)");
+      // Horizon atmospheric cyber glow (cyan + matrix emerald + warm sanctuary core)
+      const glow = ctx.createRadialGradient(width * 0.5, height * 0.56, 12, width * 0.5, height * 0.56, width * 0.62);
+      glow.addColorStop(0, "rgba(48, 216, 236, 0.24)");
+      glow.addColorStop(0.42, "rgba(0, 245, 160, 0.09)");
+      glow.addColorStop(0.72, "rgba(255, 195, 103, 0.06)");
+      glow.addColorStop(1, "rgba(3, 10, 20, 0)");
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, width, height);
 
       const { yaw, pitch } = rotationRef.current;
       const zf = zoomRef.current;
 
-      // Ground perspective grid (-5..5)
+      // Ground perspective grid (-5..5) + cyber pulse ring around Sanctuary Core
       ctx.lineWidth = 1;
       for (let g = -5; g <= 5; g += 1) {
         const a = project(g, 0, -5, width, height, yaw, pitch, zf);
         const b = project(g, 0, 5, width, height, yaw, pitch, zf);
-        ctx.strokeStyle = g === 0 ? "rgba(48, 216, 236, 0.34)" : "rgba(28, 110, 138, 0.22)";
+        ctx.strokeStyle = g === 0 ? "rgba(48, 216, 236, 0.42)" : "rgba(24, 118, 148, 0.24)";
         ctx.beginPath();
         ctx.moveTo(a.sx, a.sy);
         ctx.lineTo(b.sx, b.sy);
@@ -338,6 +340,20 @@ export function District3D({
         ctx.beginPath();
         ctx.moveTo(c.sx, c.sy);
         ctx.lineTo(d.sx, d.sy);
+        ctx.stroke();
+      }
+
+      if (!reduceMotion) {
+        const pulseR = 0.8 + ((now * 0.00055) % 1) * 3.4;
+        ctx.strokeStyle = `rgba(0, 245, 160, ${(1 - (pulseR - 0.8) / 3.4) * 0.35})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let seg = 0; seg <= 28; seg++) {
+          const ang = (seg / 28) * Math.PI * 2;
+          const pt = project(Math.cos(ang) * pulseR, 0.03, Math.sin(ang) * pulseR, width, height, yaw, pitch, zf);
+          if (seg === 0) ctx.moveTo(pt.sx, pt.sy);
+          else ctx.lineTo(pt.sx, pt.sy);
+        }
         ctx.stroke();
       }
 
@@ -452,9 +468,25 @@ export function District3D({
             ? hexToRgba(node.color, (f.shade + 0.18) * dimFactor)
             : hexToRgba(node.color, f.shade * 0.78 * dimFactor);
           ctx.fill();
-          ctx.strokeStyle = hexToRgba(node.color, (active ? 0.98 : 0.52) * dimFactor);
+          ctx.strokeStyle = hexToRgba(node.color, (active ? 0.98 : 0.55) * dimFactor);
           ctx.lineWidth = active ? 1.8 : 1.05;
           ctx.stroke();
+
+          // Cyber window light bands up the front-facing walls
+          if (matchesFilter) {
+            ctx.strokeStyle = hexToRgba(node.color, active ? 0.55 : 0.25);
+            ctx.lineWidth = 1;
+            for (const frac of [0.28, 0.54, 0.78]) {
+              const lx0 = b0.sx + (t0.sx - b0.sx) * frac;
+              const ly0 = b0.sy + (t0.sy - b0.sy) * frac;
+              const lx1 = b1.sx + (t1.sx - b1.sx) * frac;
+              const ly1 = b1.sy + (t1.sy - b1.sy) * frac;
+              ctx.beginPath();
+              ctx.moveTo(lx0, ly0);
+              ctx.lineTo(lx1, ly1);
+              ctx.stroke();
+            }
+          }
         }
 
         // Roof cap
@@ -494,9 +526,14 @@ export function District3D({
         const dotSize = active ? 7 : node.nodeType === "studio" ? 5.5 : 4;
         ctx.fillRect(spireTip.sx - dotSize * 0.5, spireTip.sy - dotSize * 0.5, dotSize, dotSize);
 
-        // Always-legible floating tag for every matching tower so users can see & choose anything immediately!
+        // Show floating tags on active/hovered/wired nodes, sanctuary/studios, or primary ring towers (keeps dense 27-tower cyber skylines crisp and readable!)
+        const primaryLabel =
+          active ||
+          node.nodeType !== "resident" ||
+          filter !== "all" ||
+          Math.hypot(node.x, node.z) <= 2.8;
         let labelBounds: { lx: number; ly: number; lw: number; lh: number } | null = null;
-        if (matchesFilter || active) {
+        if ((matchesFilter && primaryLabel) || active) {
           const chainBadgeIdx =
             node.nodeType === "resident" ? chainResidentSlugs.indexOf(node.slug) : -1;
           const prefix =
@@ -504,10 +541,16 @@ export function District3D({
               ? `[${chainBadgeIdx + 1}] `
               : node.nodeType === "studio"
                 ? "◆ "
-                : "";
+                : node.nodeType === "resident" && node.residentKind === "mcp"
+                  ? "⚙ "
+                  : "";
+          const priceSuffix =
+            active && node.nodeType === "resident" && typeof node.hirePriceCents === "number"
+              ? ` · ${node.hirePriceCents}c`
+              : "";
           const fontPx = active ? 11 : 10;
           ctx.font = `${active ? "bold " : ""}${fontPx}px Consolas, SFMono-Regular, monospace`;
-          const label = `${prefix}${node.shortLabel}`;
+          const label = `${prefix}${node.shortLabel}${priceSuffix}`;
           const textW = ctx.measureText(label).width;
           const lw = textW + 12;
           const lh = active ? 18 : 16;
@@ -577,6 +620,35 @@ export function District3D({
             depth: roofCenter.cz,
           });
         }
+      }
+
+      // Live Agent -> MCP Micro-Wallet Tool Conduits (shows the autonomous economy in 3D!)
+      for (const n of nodes) {
+        if (n.nodeType !== "resident" || !n.linkedMcpSlug) continue;
+        const pAgent = spireCoords.get(n.id);
+        const pMcp = spireCoords.get(`res-${n.linkedMcpSlug}`);
+        if (!pAgent || !pMcp) continue;
+        const highlighted = selectedId === n.id || selectedId === `res-${n.linkedMcpSlug}` || hoveredId === n.id || hoveredId === `res-${n.linkedMcpSlug}`;
+        const midX = (pAgent.sx + pMcp.sx) * 0.5;
+        const midY = Math.min(pAgent.sy, pMcp.sy) - 26;
+        ctx.save();
+        ctx.strokeStyle = highlighted ? "rgba(0, 245, 160, 0.9)" : "rgba(0, 245, 160, 0.32)";
+        ctx.lineWidth = highlighted ? 2 : 1.1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(pAgent.sx, pAgent.sy);
+        ctx.quadraticCurveTo(midX, midY, pMcp.sx, pMcp.sy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (!reduceMotion) {
+          const t = ((now * 0.00065) + n.x * 0.15 + 1) % 1;
+          const omt = 1 - t;
+          const bx = omt * omt * pAgent.sx + 2 * omt * t * midX + t * t * pMcp.sx;
+          const by = omt * omt * pAgent.sy + 2 * omt * t * midY + t * t * pMcp.sy;
+          ctx.fillStyle = "#00f5a0";
+          ctx.fillRect(bx - 2, by - 2, 4, 4);
+        }
+        ctx.restore();
       }
 
       // Overhead 3D Energy Arcs connecting the user's wired chain towers!
@@ -940,9 +1012,21 @@ export function District3D({
                 {selectedNode.nodeType === "studio"
                   ? "Connected Neural Deep App"
                   : selectedNode.nodeType === "resident"
-                    ? `Selected ${selectedNode.residentKind} Resident`
+                    ? selectedNode.residentKind === "mcp"
+                      ? "Hosted MCP Tool Server"
+                      : `Selected ${selectedNode.residentKind} Resident`
                     : "Sanctuary Core"}
               </span>
+              {selectedNode.nodeType === "resident" && typeof selectedNode.hirePriceCents === "number" && (
+                <span className="border border-[#00f5a0]/50 bg-[#00f5a0]/12 px-1.5 py-0.5 text-[10px] text-[#00f5a0]">
+                  {selectedNode.hirePriceCents}c micro-call
+                </span>
+              )}
+              {selectedNode.nodeType === "resident" && typeof selectedNode.walletCents === "number" && (
+                <span className="border border-[#ffc367]/50 bg-[#ffc367]/15 px-1.5 py-0.5 text-[10px] text-[#ffc367]">
+                  Wallet {euro(selectedNode.walletCents)}
+                </span>
+              )}
               {hoveredId && hoveredId !== selectedId && (
                 <span className="border border-white/25 bg-white/10 px-1.5 py-0.5 text-[10px] text-white">
                   Pointing at: {activeNode.shortLabel}

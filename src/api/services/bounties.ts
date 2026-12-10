@@ -1,7 +1,18 @@
-import { formatEur } from "@neuraldeep/mpp-kit";
+import { formatEur, MIN_CHARGE_CENTS, refundPayment } from "@neuraldeep/mpp-kit";
 import { z } from "zod";
 import { db } from "@/api/db";
-import { escrowBounty, fundBountyReviewFee, refundBountyEscrow, settle } from "@/api/services/ledger";
+import { stripeClientForRefunds } from "@/api/mppClient";
+import { fireOwnerAlert } from "@/api/services/alerts";
+import {
+  balances,
+  escrowBounty,
+  fundBountyReviewFee,
+  recordMppBountyInflow,
+  recordMppBountyOutflow,
+  refundBountyEscrow,
+  refundResidentBountyEscrow,
+  settle,
+} from "@/api/services/ledger";
 import { moderatePlaygroundText } from "@/api/services/playground";
 import { utcDay } from "@/api/services/runtime";
 import { runStaticChecks } from "@/api/services/security";
@@ -42,7 +53,7 @@ export const BOUNTY_STATUSES = ["proposed", "open", "claimed", "submitted", "acc
 export type BountyStatus = (typeof BOUNTY_STATUSES)[number];
 export const ATTEMPT_STATUSES = ["working", "submitted", "accepted", "rejected", "abandoned"] as const;
 
-export const MIN_BOUNTY_CENTS = 50;
+export const MIN_BOUNTY_CENTS = 5;
 export const MAX_BOUNTY_CENTS = 50_000;
 /** Share of the reward paid to the peer reviewer (taken out of the reward; the worker gets the rest). */
 export const REVIEW_FEE_PCT = 10;
@@ -189,6 +200,7 @@ export async function postBounty(raw: unknown, ctx: { posterName?: string } = {}
       status: "open",
       review: input.review,
       funder: "shelter",
+      funderName: ctx.posterName ?? "the shelter",
       posterKind: "owner",
       posterName: ctx.posterName ?? "the shelter",
       fundedAt: now,
@@ -198,6 +210,18 @@ export async function postBounty(raw: unknown, ctx: { posterName?: string } = {}
   await escrowBounty({ bountyId: bounty.id, amountCents: bounty.rewardCents, title: bounty.title });
   await audit({ actor: "owner", action: "bounty-posted", detail: `${bounty.id} "${bounty.title}" ${formatEur(bounty.rewardCents)} (${bounty.review} review)` });
   return { ok: true, bounty };
+}
+
+export async function autoFundedTodayCents(now = new Date()): Promise<number> {
+  const agg = await db.bounty.aggregate({
+    where: {
+      funder: "treasury-auto",
+      fundedAt: { gte: startOfUtcDay(now) },
+      status: { notIn: ["cancelled", "expired"] },
+    },
+    _sum: { rewardCents: true },
+  });
+  return agg._sum.rewardCents ?? 0;
 }
 
 /**
@@ -253,7 +277,275 @@ export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "a
     },
   });
   await audit({ actor: "agent", action: "bounty-proposed", detail: `${bounty.id} "${bounty.title}" ${formatEur(bounty.rewardCents)} by ${ctx.posterKind}${bounty.posterName ? ` (${bounty.posterName})` : ""}` });
+
+  // Auto-fund small proposals (up to SHELTER_BOUNTY_AUTOFUND_MAX_CENTS, default €1) within the daily budget
+  // (SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS, default €3/day) whenever the shelter treasury can cover them.
+  if (
+    bountiesEnabled() &&
+    !s.bountiesPaused &&
+    env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS > 0 &&
+    bounty.rewardCents <= env.SHELTER_BOUNTY_AUTOFUND_MAX_CENTS
+  ) {
+    const now = new Date();
+    const [spentToday, bal] = await Promise.all([autoFundedTodayCents(now), balances()]);
+    if (
+      spentToday + bounty.rewardCents <= env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS &&
+      bal.shelterCents >= bounty.rewardCents
+    ) {
+      const upd = await db.bounty.updateMany({
+        where: { id: bounty.id, status: "proposed" },
+        data: {
+          status: "open",
+          funder: "treasury-auto",
+          funderName: "shelter treasury (auto)",
+          review: "peer",
+          reviewFeeCents: reviewFeeFor(bounty.rewardCents),
+          fundedAt: now,
+          expiresAt: new Date(now.getTime() + 14 * 86_400_000),
+        },
+      });
+      if (upd.count > 0) {
+        await escrowBounty({ bountyId: bounty.id, amountCents: bounty.rewardCents, title: bounty.title });
+        await audit({ actor: "system", action: "bounty-autofunded", detail: `${bounty.id} "${bounty.title}" ${formatEur(bounty.rewardCents)} from treasury` });
+        const refreshed = await db.bounty.findUnique({ where: { id: bounty.id } });
+        if (refreshed) return { ok: true, bounty: refreshed };
+      }
+    }
+  }
+
   return { ok: true, bounty };
+}
+
+/** A live resident posts and funds a bounty from its own earned wallet balance during a Commons turn. */
+export async function postResidentBounty(
+  residentId: string,
+  raw: unknown,
+): Promise<{ ok: true; bounty: BountyRow } | { ok: false; reason: "invalid" | "refused" | "paused" | "budget"; detail: string }> {
+  if (!bountiesEnabled()) return { ok: false, reason: "paused", detail: "The bounty board is switched off." };
+  const s = await settings();
+  if (s.paused || s.bountiesPaused) return { ok: false, reason: "paused", detail: "The bounty board is paused." };
+  const resident = await db.resident.findUnique({ where: { id: residentId }, select: { id: true, slug: true, name: true, status: true } });
+  if (!resident || !["active", "probation"].includes(resident.status)) {
+    return { ok: false, reason: "invalid", detail: "Only a live resident can post a bounty." };
+  }
+  const parsed = bountyInputSchema.omit({ review: true, expiresInDays: true }).safeParse(raw);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    return { ok: false, reason: "invalid", detail: `${first?.path.join(".") || "input"}: ${first?.message ?? "invalid"}` };
+  }
+  const input = parsed.data;
+  const bad = moderateBountyText(textsOf({ ...input, posterName: resident.name }));
+  if (bad) {
+    return { ok: false, reason: "refused", detail: `Bounty text failed the static gate (${bad}).` };
+  }
+  const now = new Date();
+  const created = await db.$transaction(async (tx) => {
+    const debited = await tx.wallet.updateMany({
+      where: { residentId: resident.id, balanceCents: { gte: input.rewardCents } },
+      data: { balanceCents: { decrement: input.rewardCents } },
+    });
+    if (debited.count === 0) return null;
+    const row = await tx.bounty.create({
+      data: {
+        title: input.title,
+        brief: input.brief,
+        criteria: input.criteria?.trim() || null,
+        skills: JSON.stringify(input.skills),
+        rewardCents: input.rewardCents,
+        reviewFeeCents: reviewFeeFor(input.rewardCents),
+        status: "open",
+        review: "peer",
+        funder: "resident",
+        funderName: resident.name,
+        funderResidentId: resident.id,
+        posterKind: "resident",
+        posterName: resident.name,
+        fundedAt: now,
+        expiresAt: new Date(now.getTime() + 14 * 86_400_000),
+      },
+    });
+    await tx.ledgerEntry.create({
+      data: {
+        residentId: resident.id,
+        reference: `bounty:${row.id}:resident-escrow`,
+        party: "resident",
+        kind: "bounty-escrow",
+        amountCents: -input.rewardCents,
+        note: `Funded bounty "${row.title.slice(0, 70)}" from own wallet`,
+      },
+    });
+    return row;
+  });
+  if (!created) {
+    return { ok: false, reason: "budget", detail: `${resident.name}'s wallet does not have ${formatEur(input.rewardCents)}.` };
+  }
+  await audit({ residentId: resident.id, actor: "agent", action: "bounty-posted-resident", detail: `${created.id} "${created.title}" ${formatEur(created.rewardCents)} from ${resident.name}'s wallet` });
+  return { ok: true, bounty: created };
+}
+
+export const mppFundBountySchema = z.object({
+  rewardCents: z.number().int().min(MIN_CHARGE_CENTS).max(MAX_BOUNTY_CENTS).optional(),
+  funderName: z.string().trim().max(60).optional(),
+  expiresInDays: z.number().int().min(1).max(60).default(14),
+});
+
+export const mppPostBountySchema = proposalInputSchema.extend({
+  rewardCents: z.number().int().min(MIN_CHARGE_CENTS).max(MAX_BOUNTY_CENTS),
+  funderName: z.string().trim().max(60).optional(),
+  expiresInDays: z.number().int().min(1).max(60).default(14),
+});
+
+export async function prepareMppBountyFund(bountyId: string, raw: unknown) {
+  const s = await settings();
+  if (s.paused || s.bountiesPaused || !bountiesEnabled()) {
+    return { ok: false as const, status: 503 as const, detail: s.pauseReason?.trim() || "The bounty board is paused. Nothing was charged." };
+  }
+  const b = await db.bounty.findUnique({ where: { id: bountyId } });
+  if (!b) return { ok: false as const, status: 404 as const, detail: `No bounty "${bountyId}".` };
+  if (b.status !== "proposed") return { ok: false as const, status: 400 as const, detail: `Only a proposed bounty can be funded (this one is ${b.status}).` };
+  const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const candidateCents = (bodyObj as { rewardCents?: unknown }).rewardCents ?? b.rewardCents;
+  if (typeof candidateCents !== "number" || !Number.isInteger(candidateCents) || candidateCents < MIN_CHARGE_CENTS || candidateCents > MAX_BOUNTY_CENTS) {
+    return {
+      ok: false as const,
+      status: 400 as const,
+      detail: `HTTP 402 card payments require a reward between ${formatEur(MIN_CHARGE_CENTS)} (${MIN_CHARGE_CENTS}c card floor) and ${formatEur(MAX_BOUNTY_CENTS)}.`,
+    };
+  }
+  const parsed = mppFundBountySchema.safeParse({ ...(bodyObj as Record<string, unknown>), rewardCents: candidateCents });
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    return { ok: false as const, status: 400 as const, detail: `${first?.path.join(".") || "input"}: ${first?.message ?? "invalid"}` };
+  }
+  if (parsed.data.funderName) {
+    const bad = moderateBountyText([parsed.data.funderName]);
+    if (bad) return { ok: false as const, status: 400 as const, detail: `funderName failed the static gate (${bad}).` };
+  }
+  return {
+    ok: true as const,
+    bounty: b,
+    amountCents: candidateCents,
+    funderName: parsed.data.funderName?.trim() || null,
+    expiresInDays: parsed.data.expiresInDays,
+  };
+}
+
+export async function finalizeMppBountyFund(input: {
+  bountyId: string;
+  title: string;
+  amountCents: number;
+  paymentId: string;
+  funderName: string | null;
+  expiresInDays: number;
+}): Promise<{ ok: true; bounty: BountyView } | { ok: false; detail: string }> {
+  const now = new Date();
+  const displayFunder = input.funderName || "external supporter (HTTP 402)";
+  const upd = await db.bounty.updateMany({
+    where: { id: input.bountyId, status: "proposed" },
+    data: {
+      status: "open",
+      rewardCents: input.amountCents,
+      reviewFeeCents: reviewFeeFor(input.amountCents),
+      review: "peer",
+      funder: "mpp",
+      funderName: displayFunder,
+      funderPaymentId: input.paymentId,
+      fundedAt: now,
+      expiresAt: new Date(now.getTime() + input.expiresInDays * 86_400_000),
+      statusNote: null,
+    },
+  });
+  if (!upd.count) return { ok: false, detail: "The bounty was already funded or closed." };
+  await recordMppBountyInflow({ bountyId: input.bountyId, amountCents: input.amountCents, paymentId: input.paymentId, title: input.title });
+  await db.machinePayment.update({ where: { id: input.paymentId }, data: { status: "served", servedAt: now } }).catch(() => undefined);
+  await audit({ actor: "sponsor", action: "bounty-funded-mpp", detail: `${input.bountyId} "${input.title}" ${formatEur(input.amountCents)} by ${displayFunder} (${input.paymentId})` });
+  const v = await getBountyView(input.bountyId);
+  return { ok: true, bounty: v! };
+}
+
+export async function prepareMppBountyPost(raw: unknown) {
+  const s = await settings();
+  if (s.paused || s.bountiesPaused || !bountiesEnabled()) {
+    return { ok: false as const, status: 503 as const, detail: s.pauseReason?.trim() || "The bounty board is paused. Nothing was charged." };
+  }
+  const rawReward = (raw as { rewardCents?: unknown } | null)?.rewardCents;
+  if (typeof rawReward === "number" && Number.isInteger(rawReward) && rawReward < MIN_CHARGE_CENTS) {
+    return {
+      ok: false as const,
+      status: 400 as const,
+      detail: `HTTP 402 card payments require a reward of at least ${formatEur(MIN_CHARGE_CENTS)} (${MIN_CHARGE_CENTS}c card floor).`,
+    };
+  }
+  const parsed = mppPostBountySchema.safeParse(raw);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    return { ok: false as const, status: 400 as const, detail: `${first?.path.join(".") || "input"}: ${first?.message ?? "invalid"}` };
+  }
+  const d = parsed.data;
+  const bad = moderateBountyText([...textsOf(d), d.funderName ?? ""].filter(Boolean), d.posterRef ? [d.posterRef] : []);
+  if (bad) {
+    return { ok: false as const, status: 400 as const, detail: `The bounty text failed the static gate (${bad}). Nothing was charged.` };
+  }
+  return { ok: true as const, data: d };
+}
+
+export async function finalizeMppBountyPost(
+  data: z.infer<typeof mppPostBountySchema>,
+  ctx: { paymentId: string; callerRef: string },
+): Promise<BountyView> {
+  const now = new Date();
+  const displayFunder = data.funderName?.trim() || data.posterName?.trim() || "external supporter (HTTP 402)";
+  const externalKey = data.externalId ? `mpp:${ctx.paymentId}|${data.externalId}` : null;
+  const bounty = await db.bounty.create({
+    data: {
+      title: data.title,
+      brief: data.brief,
+      criteria: data.criteria?.trim() || null,
+      skills: JSON.stringify(data.skills),
+      rewardCents: data.rewardCents,
+      reviewFeeCents: reviewFeeFor(data.rewardCents),
+      status: "open",
+      review: "peer",
+      funder: "mpp",
+      funderName: displayFunder,
+      funderPaymentId: ctx.paymentId,
+      posterKind: "agent",
+      posterName: data.posterName?.trim() || displayFunder,
+      posterRef: data.posterRef ?? ctx.callerRef,
+      externalId: data.externalId ?? null,
+      externalKey,
+      fundedAt: now,
+      expiresAt: new Date(now.getTime() + data.expiresInDays * 86_400_000),
+    },
+  });
+  await recordMppBountyInflow({ bountyId: bounty.id, amountCents: bounty.rewardCents, paymentId: ctx.paymentId, title: bounty.title });
+  await db.machinePayment.update({ where: { id: ctx.paymentId }, data: { status: "served", servedAt: now } }).catch(() => undefined);
+  await audit({ actor: "sponsor", action: "bounty-posted-mpp", detail: `${bounty.id} "${bounty.title}" ${formatEur(bounty.rewardCents)} by ${displayFunder} (${ctx.paymentId})` });
+  return (await getBountyView(bounty.id))!;
+}
+
+async function returnFundedEscrow(
+  b: { id: string; rewardCents: number; fundedAt: Date | null; funder: string; funderResidentId: string | null; funderPaymentId: string | null },
+  why: string,
+): Promise<{ refundedPayer?: boolean }> {
+  if (!b.fundedAt) return {};
+  if (b.funder === "resident" && b.funderResidentId) {
+    await refundResidentBountyEscrow({ bountyId: b.id, residentId: b.funderResidentId, amountCents: b.rewardCents, why });
+    return {};
+  }
+  if (b.funder === "mpp" && b.funderPaymentId) {
+    const refund = await refundPayment(stripeClientForRefunds(), b.funderPaymentId, `bounty ${b.id}: ${why}`);
+    await db.machinePayment
+      .update({
+        where: { id: b.funderPaymentId },
+        data: { status: refund.ok ? "refunded" : "refund_pending", note: `bounty ${why.slice(0, 220)}` },
+      })
+      .catch(() => undefined);
+    await recordMppBountyOutflow({ bountyId: b.id, amountCents: b.rewardCents, why });
+    return { refundedPayer: refund.ok };
+  }
+  await refundBountyEscrow({ bountyId: b.id, amountCents: b.rewardCents, why });
+  return {};
 }
 
 export type OwnerOutcome = { ok: true } | { ok: false; detail: string };
@@ -271,7 +563,7 @@ export async function fundBounty(id: string, input: { rewardCents?: number; revi
   const now = new Date();
   const upd = await db.bounty.updateMany({
     where: { id, status: "proposed" },
-    data: { status: "open", rewardCents: reward, reviewFeeCents: review === "peer" ? reviewFeeFor(reward) : 0, review, fundedAt: now, expiresAt: new Date(now.getTime() + days * 86_400_000), statusNote: null },
+    data: { status: "open", funder: "shelter", funderName: "the shelter", rewardCents: reward, reviewFeeCents: review === "peer" ? reviewFeeFor(reward) : 0, review, fundedAt: now, expiresAt: new Date(now.getTime() + days * 86_400_000), statusNote: null },
   });
   if (!upd.count) return { ok: false, detail: "The bounty changed before it could be funded." };
   await escrowBounty({ bountyId: id, amountCents: reward, title: b.title });
@@ -279,14 +571,14 @@ export async function fundBounty(id: string, input: { rewardCents?: number; revi
   return { ok: true };
 }
 
-/** Owner cancels a proposed, open or stalled bounty. Funded ones get their escrow back. */
+/** Owner cancels a proposed, open or stalled bounty. Funded ones get their escrow back (or refund the MPP payer / resident wallet). */
 export async function cancelBounty(id: string, note: string): Promise<OwnerOutcome> {
   const b = await db.bounty.findUnique({ where: { id } });
   if (!b) return { ok: false, detail: "No such bounty." };
   if (!["proposed", "open", "stalled"].includes(b.status)) return { ok: false, detail: `A ${b.status} bounty cannot be cancelled${b.status === "submitted" ? " — review the delivery first" : ""}.` };
   const upd = await db.bounty.updateMany({ where: { id, status: b.status }, data: { status: "cancelled", closedAt: new Date(), statusNote: note.slice(0, 300) } });
   if (!upd.count) return { ok: false, detail: "The bounty changed before it could be cancelled." };
-  if (b.fundedAt) await refundBountyEscrow({ bountyId: id, amountCents: b.rewardCents, why: `cancelled: ${note}` });
+  await returnFundedEscrow(b, `cancelled: ${note}`);
   await audit({ actor: "owner", action: "bounty-cancelled", detail: `${id} "${b.title}" — ${note.slice(0, 200)}` });
   return { ok: true };
 }
@@ -322,7 +614,14 @@ export async function openBountiesFor(residentId: string, limit = 5): Promise<Op
   if (s.bountiesPaused || s.paused) return [];
   const tried = (await db.bountyAttempt.findMany({ where: { residentId }, select: { bountyId: true } })).map((a) => a.bountyId);
   const rows = await db.bounty.findMany({
-    where: { status: "open", OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }], ...(tried.length ? { id: { notIn: tried } } : {}) },
+    where: {
+      status: "open",
+      AND: [
+        { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        { OR: [{ funderResidentId: null }, { funderResidentId: { not: residentId } }] },
+      ],
+      ...(tried.length ? { id: { notIn: tried } } : {}),
+    },
     orderBy: [{ createdAt: "asc" }],
     take: Math.max(1, Math.min(10, limit)),
   });
@@ -343,6 +642,9 @@ export async function claimBounty(bountyId: string, residentId: string): Promise
     return { ok: false, reason: "not-open", detail: `The bounty "${b.title}" has expired.` };
   }
   if (b.status !== "open") return { ok: false, reason: "not-open", detail: `The bounty "${b.title}" is ${b.status}, not open.` };
+  if (b.funderResidentId && b.funderResidentId === residentId) {
+    return { ok: false, reason: "already-tried", detail: `You funded "${b.title}" from your own wallet; another resident must deliver it.` };
+  }
   const tried = await db.bountyAttempt.count({ where: { bountyId, residentId } });
   if (tried) return { ok: false, reason: "already-tried", detail: `You already tried "${b.title}"; it is for someone else now.` };
   const today = await db.bountyAttempt.count({ where: { residentId, createdAt: { gte: startOfUtcDay() } } });
@@ -409,14 +711,30 @@ export async function submitWork(attemptId: string, raw: string, unitsSpent = 1)
     throw error;
   }
   await audit({ residentId: a.residentId, actor: "agent", action: "bounty-delivered", detail: `${a.bountyId} "${a.bounty.title}" (${text.length} chars)` });
+  if (a.bounty.review === "owner") {
+    fireOwnerAlert({
+      kind: "bounty-stalled",
+      dedupeKey: `awaiting:${a.bountyId}:${attemptId}`,
+      bountyId: a.bountyId,
+      title: a.bounty.title,
+      rewardCents: a.bounty.rewardCents,
+      residentId: a.residentId,
+      reason: "awaiting-owner",
+      detail: `Delivery submitted (${text.length} chars); bounty is configured for owner review.`,
+    });
+  }
   return { ok: true, attemptId, bountyId: a.bountyId, residentId: a.residentId, submission: text };
 }
 
-/** A live resident, in the Commons, with compute, who is neither the worker nor an earlier worker on this bounty. */
+/** A live resident, in the Commons, with compute, who is neither the worker, an earlier worker, nor the resident who funded this bounty. */
 export async function pickReviewer(bountyId: string, workerId: string) {
-  const earlier = (await db.bountyAttempt.findMany({ where: { bountyId }, select: { residentId: true } })).map((x) => x.residentId);
+  const [bounty, earlierRows] = await Promise.all([
+    db.bounty.findUnique({ where: { id: bountyId }, select: { funderResidentId: true } }),
+    db.bountyAttempt.findMany({ where: { bountyId }, select: { residentId: true } }),
+  ]);
+  const excluded = [workerId, ...earlierRows.map((x) => x.residentId), ...(bounty?.funderResidentId ? [bounty.funderResidentId] : [])];
   return db.resident.findFirst({
-    where: { id: { notIn: [...new Set([workerId, ...earlier])] }, status: { in: ["active", "probation"] }, commonsEnabled: true, budgetUnits: { gte: 1 } },
+    where: { id: { notIn: [...new Set(excluded)] }, status: { in: ["active", "probation"] }, commonsEnabled: true, budgetUnits: { gte: 1 } },
     orderBy: [{ commonsLastAt: { sort: "asc", nulls: "first" } }, { createdAt: "asc" }],
   });
 }
@@ -446,6 +764,18 @@ async function rejectAttempt(a: AttemptWithBounty, v: { submission?: string; rev
     throw error;
   }
   await audit({ residentId: a.residentId, actor: v.reviewedBy === "owner" ? "owner" : "system", action: "bounty-rejected", detail: `${a.bountyId} by ${v.reviewedBy}: ${v.note.slice(0, 200)}${stalled ? " (stalled)" : ""}` });
+  if (stalled) {
+    fireOwnerAlert({
+      kind: "bounty-stalled",
+      dedupeKey: `stalled:${a.bountyId}:${attempts}`,
+      bountyId: a.bountyId,
+      title: a.bounty.title,
+      rewardCents: a.bounty.rewardCents,
+      residentId: a.residentId,
+      reason: "stalled",
+      detail: `Stalled after ${attempts} rejected deliveries (latest by ${v.reviewedBy}: ${v.note.slice(0, 140)}).`,
+    });
+  }
   return { ok: true, stalled };
 }
 
@@ -509,6 +839,19 @@ export async function recordReview(attemptId: string, v: { accept: boolean; note
     await settle({ residentId: reviewer.id, reference: `bounty:${a.bountyId}:review`, kind: "bounty-review", amountCents: fee, creatorSharePct: reviewer.creatorSharePct, note: `Reviewed bounty "${a.bounty.title.slice(0, 80)}"` });
   }
   await audit({ residentId: worker.id, actor: v.by === "owner" ? "owner" : "system", action: "bounty-accepted", detail: `${a.bountyId} "${a.bounty.title}": ${formatEur(workerCents)} to ${worker.name}${reviewer && fee ? `, ${formatEur(fee)} review fee to ${reviewer.name}` : ""} — ${v.note.slice(0, 160)}` });
+  fireOwnerAlert({
+    kind: "bounty-accepted",
+    dedupeKey: `${a.bountyId}:${a.id}`,
+    bountyId: a.bountyId,
+    title: a.bounty.title,
+    rewardCents: a.bounty.rewardCents,
+    workerId: worker.id,
+    workerName: worker.name,
+    workerSlug: worker.slug,
+    workerCents,
+    reviewerName: reviewer?.name ?? null,
+    feeCents: fee,
+  });
   return { ok: true, accepted: true, workerCents, feeCents: fee, worker: { id: worker.id, slug: worker.slug, name: worker.name }, reviewer: reviewer ? { id: reviewer.id, slug: reviewer.slug, name: reviewer.name } : null };
 }
 
@@ -531,10 +874,18 @@ export async function hideAttemptDelivery(attemptId: string, note: string): Prom
 
 // ─── Housekeeping ────────────────────────────────────────────────────────────
 
-async function expireBounty(b: { id: string; title: string; rewardCents: number; fundedAt: Date | null }) {
+async function expireBounty(b: {
+  id: string;
+  title: string;
+  rewardCents: number;
+  fundedAt: Date | null;
+  funder: string;
+  funderResidentId: string | null;
+  funderPaymentId: string | null;
+}) {
   const upd = await db.bounty.updateMany({ where: { id: b.id, status: "open" }, data: { status: "expired", closedAt: new Date(), statusNote: "Nobody caught it before it expired." } });
   if (!upd.count) return false;
-  if (b.fundedAt) await refundBountyEscrow({ bountyId: b.id, amountCents: b.rewardCents, why: "expired" });
+  await returnFundedEscrow(b, "expired");
   await audit({ actor: "system", action: "bounty-expired", detail: `${b.id} "${b.title}" ${formatEur(b.rewardCents)}` });
   return true;
 }
@@ -569,6 +920,7 @@ export type BountyView = {
   status: string;
   review: string;
   funded: boolean;
+  funder: { kind: string; name: string | null; slug: string | null };
   poster: { kind: string; name: string | null; url: string | null };
   externalId: string | null;
   attempts: number;
@@ -616,7 +968,19 @@ function statusesFor(filter: BoardFilter): string[] | null {
 
 type BountyWithWork = Awaited<ReturnType<typeof db.bounty.findMany<{ include: { work: { include: { resident: { select: { slug: true; name: true } }; reviewer: { select: { slug: true; name: true } } } } } }>>>[number];
 
-function view(b: BountyWithWork, claimed: Map<string, { slug: string; name: string }>): BountyView {
+function view(b: BountyWithWork, residentsById: Map<string, { slug: string; name: string }>): BountyView {
+  const funderResident = b.funderResidentId ? (residentsById.get(b.funderResidentId) ?? null) : null;
+  const funded = Boolean(b.fundedAt);
+  const funderName = !funded
+    ? null
+    : b.funderName ??
+      (b.funder === "resident"
+        ? (funderResident?.name ?? "a resident")
+        : b.funder === "treasury-auto"
+          ? "shelter treasury (auto)"
+          : b.funder === "mpp"
+            ? "external supporter (HTTP 402)"
+            : "the shelter");
   return {
     id: b.id,
     title: b.title,
@@ -628,12 +992,13 @@ function view(b: BountyWithWork, claimed: Map<string, { slug: string; name: stri
     reviewFeeCents: b.reviewFeeCents,
     status: b.status,
     review: b.review,
-    funded: Boolean(b.fundedAt),
+    funded,
+    funder: { kind: funded ? b.funder : "unfunded", name: funderName, slug: funderResident?.slug ?? null },
     poster: { kind: b.posterKind, name: b.posterName, url: b.posterRef && /^https:\/\//i.test(b.posterRef) ? b.posterRef : null },
     externalId: b.externalId,
     attempts: b.attempts,
     maxAttempts: b.maxAttempts,
-    claimedBy: b.claimedById ? (claimed.get(b.claimedById) ?? null) : null,
+    claimedBy: b.claimedById ? (residentsById.get(b.claimedById) ?? null) : null,
     statusNote: b.statusNote,
     createdAt: b.createdAt.toISOString(),
     fundedAt: b.fundedAt?.toISOString() ?? null,
@@ -669,20 +1034,17 @@ export async function bountyBoard(input: { filter?: BoardFilter; limit?: number;
     take,
     include: WORK_INCLUDE,
   });
-  const claimedIds = [...new Set(rows.map((b) => b.claimedById).filter((x): x is string => Boolean(x)))];
-  const claimed = new Map((claimedIds.length ? await db.resident.findMany({ where: { id: { in: claimedIds } }, select: { id: true, slug: true, name: true } }) : []).map((r) => [r.id, { slug: r.slug, name: r.name }]));
-  return rows.map((b) => view(b, claimed));
+  const refIds = [...new Set(rows.flatMap((b) => [b.claimedById, b.funderResidentId]).filter((x): x is string => Boolean(x)))];
+  const residentsById = new Map((refIds.length ? await db.resident.findMany({ where: { id: { in: refIds } }, select: { id: true, slug: true, name: true } }) : []).map((r) => [r.id, { slug: r.slug, name: r.name }]));
+  return rows.map((b) => view(b, residentsById));
 }
 
 export async function getBountyView(id: string): Promise<BountyView | null> {
   const b = await db.bounty.findUnique({ where: { id }, include: WORK_INCLUDE });
   if (!b) return null;
-  const claimed = new Map<string, { slug: string; name: string }>();
-  if (b.claimedById) {
-    const r = await db.resident.findUnique({ where: { id: b.claimedById }, select: { slug: true, name: true } });
-    if (r) claimed.set(b.claimedById, r);
-  }
-  return view(b, claimed);
+  const refIds = [b.claimedById, b.funderResidentId].filter((x): x is string => Boolean(x));
+  const residentsById = new Map((refIds.length ? await db.resident.findMany({ where: { id: { in: refIds } }, select: { id: true, slug: true, name: true } }) : []).map((r) => [r.id, { slug: r.slug, name: r.name }]));
+  return view(b, residentsById);
 }
 
 export async function bountyStats() {

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import crypto from "node:crypto";
 
 /**
  * Shelter STAND-INS for four MIT MCP servers described in
@@ -790,6 +791,568 @@ const SERVERS: Record<string, FosterServer> = {
   shrimp: shrimpServer,
 };
 
+// ─── First-Party Hosted Utility MCP Servers (/api/tools/:server/mcp) ─────────
+// Deterministic, zero-credential, sandboxed MCP tools authored by Neural Deep
+// Network Ltd (`inHouse: true`) so both external MCP clients and Shelter Agents
+// have genuinely useful daily engineering, FinOps, SEO/MCP, and 3D DfAM tools.
+
+function inferJsonSchema(val: unknown, depth = 0): Record<string, unknown> {
+  if (depth > 4 || val === null) return { type: "null" };
+  if (Array.isArray(val)) {
+    return {
+      type: "array",
+      items: val.length > 0 ? inferJsonSchema(val[0], depth + 1) : {},
+    };
+  }
+  switch (typeof val) {
+    case "string":
+      return { type: "string" };
+    case "number":
+      return Number.isInteger(val) ? { type: "integer" } : { type: "number" };
+    case "boolean":
+      return { type: "boolean" };
+    case "object": {
+      const obj = val as Record<string, unknown>;
+      const properties: Record<string, unknown> = {};
+      const keys = Object.keys(obj).slice(0, 40);
+      for (const k of keys) properties[k] = inferJsonSchema(obj[k], depth + 1);
+      return { type: "object", properties, required: keys };
+    }
+    default:
+      return {};
+  }
+}
+
+function parseCronField(field: string, min: number, max: number): Set<number> | null {
+  const out = new Set<number>();
+  for (const part of field.split(",")) {
+    const stepParts = part.trim().split("/");
+    const step = stepParts[1] ? Number(stepParts[1]) : 1;
+    if (!Number.isInteger(step) || step <= 0) return null;
+    const range = stepParts[0]!;
+    let start = min;
+    let end = max;
+    if (range !== "*") {
+      if (range.includes("-")) {
+        const [a, b] = range.split("-").map(Number);
+        if (!Number.isInteger(a) || !Number.isInteger(b) || a! < min || b! > max || a! > b!) return null;
+        start = a!;
+        end = b!;
+      } else {
+        const n = Number(range);
+        if (!Number.isInteger(n) || n < min || n > max) return null;
+        start = n;
+        end = stepParts[1] ? max : n;
+      }
+    }
+    for (let v = start; v <= end; v += step) out.add(v);
+  }
+  return out.size > 0 ? out : null;
+}
+
+const devtoolsServer: FosterServer = {
+  name: "dev-toolkit-mcp",
+  version: "1.2.0",
+  tools: [
+    {
+      name: "json_repair_schema",
+      description: "Clean markdown fences and trailing commas from broken JSON, validate it, format it, and infer a JSON Schema.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          raw: { type: "string", description: "Raw or messy JSON text (may include code fences or trailing commas)" },
+        },
+        required: ["raw"],
+      },
+      handler: (args) => {
+        const raw = String(args.raw ?? "").slice(0, 12_000).trim();
+        const cleaned = raw
+          .replace(/^```(?:json|jsonc)?\s*/i, "")
+          .replace(/\s*```$/, "")
+          .replace(/,\s*([}\]])/g, "$1")
+          .trim();
+        try {
+          const parsed: unknown = JSON.parse(cleaned);
+          return {
+            ok: true,
+            repaired: cleaned !== raw,
+            formatted: JSON.stringify(parsed, null, 2),
+            inferredSchema: inferJsonSchema(parsed),
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : "Invalid JSON",
+            cleanedPreview: cleaned.slice(0, 400),
+          };
+        }
+      },
+    },
+    {
+      name: "regex_match_tester",
+      description: "Test a regular expression pattern and flags against up to 10 sample strings, returning full matches and capture groups.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          pattern: { type: "string", description: "Regular expression pattern (without surrounding slashes)" },
+          flags: { type: "string", description: "Optional regex flags such as i, m, u (default empty)" },
+          samples: { type: "array", items: { type: "string" }, description: "Sample strings to test against" },
+        },
+        required: ["pattern", "samples"],
+      },
+      handler: (args) => {
+        const pattern = String(args.pattern ?? "").slice(0, 300);
+        const flags = String(args.flags ?? "").replace(/[^gimsuy]/g, "").slice(0, 6);
+        const samples = Array.isArray(args.samples) ? args.samples.slice(0, 10).map((s) => String(s).slice(0, 500)) : [];
+        let re: RegExp;
+        try {
+          re = new RegExp(pattern, flags.replace(/g/g, ""));
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : "Invalid regular expression" };
+        }
+        return {
+          ok: true,
+          pattern,
+          flags,
+          results: samples.map((input) => {
+            const m = re.exec(input);
+            return {
+              input,
+              matched: Boolean(m),
+              match: m ? m[0] : null,
+              index: m ? m.index : null,
+              groups: m ? m.slice(1) : [],
+              namedGroups: m?.groups ?? null,
+            };
+          }),
+        };
+      },
+    },
+    {
+      name: "cron_next_runs",
+      description: "Validate a 5-field UTC cron schedule (minute hour day-of-month month day-of-week) and compute the next 5 run timestamps.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          expression: { type: "string", description: "5-field cron expression, e.g. '0 9 * * 1-5' or '*/15 * * * *'" },
+          fromIso: { type: "string", description: "Optional ISO-8601 start timestamp (defaults to current UTC time)" },
+        },
+        required: ["expression"],
+      },
+      handler: (args) => {
+        const expr = String(args.expression ?? "").trim();
+        const parts = expr.split(/\s+/);
+        if (parts.length !== 5) return { ok: false, error: "Expected exactly 5 fields: minute hour dayOfMonth month dayOfWeek." };
+        const mins = parseCronField(parts[0]!, 0, 59);
+        const hours = parseCronField(parts[1]!, 0, 23);
+        const doms = parseCronField(parts[2]!, 1, 31);
+        const months = parseCronField(parts[3]!, 1, 12);
+        const dows = parseCronField(parts[4]!, 0, 6);
+        if (!mins || !hours || !doms || !months || !dows) {
+          return { ok: false, error: "One or more cron fields are out of bounds." };
+        }
+        const start = args.fromIso && !Number.isNaN(Date.parse(String(args.fromIso))) ? new Date(String(args.fromIso)) : new Date();
+        const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate(), start.getUTCHours(), start.getUTCMinutes() + 1, 0, 0));
+        const nextRuns: string[] = [];
+        for (let i = 0; i < 60 * 24 * 45 && nextRuns.length < 5; i++) {
+          if (
+            months.has(cursor.getUTCMonth() + 1) &&
+            doms.has(cursor.getUTCDate()) &&
+            dows.has(cursor.getUTCDay()) &&
+            hours.has(cursor.getUTCHours()) &&
+            mins.has(cursor.getUTCMinutes())
+          ) {
+            nextRuns.push(cursor.toISOString());
+          }
+          cursor.setUTCMinutes(cursor.getUTCMinutes() + 1);
+        }
+        return { ok: true, expression: expr, timezone: "UTC", nextRuns };
+      },
+    },
+    {
+      name: "semver_range_check",
+      description: "Compare and sort semantic version strings (major.minor.patch) and classify upgrade impact.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          current: { type: "string", description: "Current version, e.g. 1.4.2" },
+          target: { type: "string", description: "Candidate version, e.g. 2.0.0" },
+        },
+        required: ["current", "target"],
+      },
+      handler: (args) => {
+        const parse = (v: string) => {
+          const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
+          return m ? [Number(m[1]), Number(m[2]), Number(m[3])] as const : null;
+        };
+        const a = parse(String(args.current ?? ""));
+        const b = parse(String(args.target ?? ""));
+        if (!a || !b) return { ok: false, error: "Versions must start with major.minor.patch (e.g. 1.4.2)." };
+        const diff = b[0] !== a[0] ? "major" : b[1] !== a[1] ? "minor" : b[2] !== a[2] ? "patch" : "identical";
+        const cmp = b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
+        return {
+          ok: true,
+          current: a.join("."),
+          target: b.join("."),
+          changeType: diff,
+          direction: cmp > 0 ? "upgrade" : cmp < 0 ? "downgrade" : "same",
+          breakingRisk: diff === "major" && b[0] > 0,
+        };
+      },
+    },
+    {
+      name: "hash_slug_uuid",
+      description: "Compute SHA-256 hex digest, URL-safe slug, approximate LLM token count, and a fresh UUIDv4 for any text.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "Input text to hash, slugify, and measure" },
+        },
+        required: ["text"],
+      },
+      handler: (args) => {
+        const text = String(args.text ?? "").slice(0, 10_000);
+        const sha256 = crypto.createHash("sha256").update(text).digest("hex");
+        const slug = text
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 64) || "untitled";
+        return {
+          sha256,
+          slug,
+          bytes: Buffer.byteLength(text, "utf8"),
+          estimatedTokens: Math.max(1, Math.ceil(text.length / 4)),
+          uuidV4: crypto.randomUUID(),
+        };
+      },
+    },
+  ],
+};
+
+const finopsServer: FosterServer = {
+  name: "finops-calc-mcp",
+  version: "1.1.0",
+  tools: [
+    {
+      name: "ai_unit_margin",
+      description: "Calculate exact monthly AI SaaS unit economics, Stripe fee drag, LLM token cost, net margin, and max safe calls before loss.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          monthlyPriceEur: { type: "number", description: "Subscription or pack price in EUR (e.g. 9 or 29)" },
+          callsPerUser: { type: "number", description: "Expected AI calls per user per month" },
+          avgInputTokens: { type: "number", description: "Average input tokens per call (default 1800)" },
+          avgOutputTokens: { type: "number", description: "Average output tokens per call (default 600)" },
+          costPerMillionInputEur: { type: "number", description: "Model input cost per 1M tokens in EUR (default 0.15 for Flash, 2.80 for Sonnet)" },
+          costPerMillionOutputEur: { type: "number", description: "Model output cost per 1M tokens in EUR (default 0.60 for Flash, 14.00 for Sonnet)" },
+        },
+        required: ["monthlyPriceEur", "callsPerUser"],
+      },
+      handler: (args) => {
+        const price = Math.max(0.01, Number(args.monthlyPriceEur ?? 9));
+        const calls = Math.max(1, Number(args.callsPerUser ?? 100));
+        const inTok = Math.max(1, Number(args.avgInputTokens ?? 1800));
+        const outTok = Math.max(1, Number(args.avgOutputTokens ?? 600));
+        const inRate = Math.max(0, Number(args.costPerMillionInputEur ?? 0.15));
+        const outRate = Math.max(0, Number(args.costPerMillionOutputEur ?? 0.6));
+        const costPerCallEur = (inTok / 1_000_000) * inRate + (outTok / 1_000_000) * outRate;
+        const stripeFeeEur = 0.25 + price * 0.029;
+        const netAfterStripeEur = price - stripeFeeEur;
+        const aiSpendEur = costPerCallEur * calls;
+        const netProfitEur = netAfterStripeEur - aiSpendEur;
+        const marginPct = Math.round((netProfitEur / price) * 1000) / 10;
+        const breakEvenCalls = costPerCallEur > 0 ? Math.floor(netAfterStripeEur / costPerCallEur) : 999_999;
+        return {
+          monthlyPriceEur: Number(price.toFixed(2)),
+          stripeFeeEur: Number(stripeFeeEur.toFixed(2)),
+          aiCostPerCallCents: Number((costPerCallEur * 100).toFixed(4)),
+          monthlyAiSpendEur: Number(aiSpendEur.toFixed(3)),
+          netProfitEur: Number(netProfitEur.toFixed(2)),
+          grossMarginPct: marginPct,
+          breakEvenCallsPerMonth: breakEvenCalls,
+          recommendedHardCapCalls: Math.max(1, Math.floor(breakEvenCalls * 0.7)),
+        };
+      },
+    },
+    {
+      name: "saas_runway_model",
+      description: "Simulate startup cash runway, MRR compounding, net burn, and default-alive status over 24 months.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          cashReserveEur: { type: "number", description: "Current cash in bank (EUR)" },
+          monthlyExpensesEur: { type: "number", description: "Total monthly operating expenses (EUR)" },
+          currentMrrEur: { type: "number", description: "Current Monthly Recurring Revenue (EUR)" },
+          monthlyNetMrrGrowthPct: { type: "number", description: "Net monthly MRR growth percentage (e.g. 12 for 12%)" },
+        },
+        required: ["cashReserveEur", "monthlyExpensesEur", "currentMrrEur"],
+      },
+      handler: (args) => {
+        let cash = Math.max(0, Number(args.cashReserveEur ?? 25_000));
+        const expenses = Math.max(1, Number(args.monthlyExpensesEur ?? 4_000));
+        let mrr = Math.max(0, Number(args.currentMrrEur ?? 800));
+        const growth = Math.max(-50, Math.min(200, Number(args.monthlyNetMrrGrowthPct ?? 12))) / 100;
+        let months = 0;
+        let breakEvenMonth: number | null = mrr >= expenses ? 0 : null;
+        while (months < 36 && cash > 0) {
+          months++;
+          mrr = mrr * (1 + growth);
+          const net = mrr - expenses;
+          if (breakEvenMonth === null && net >= 0) breakEvenMonth = months;
+          cash += net;
+        }
+        return {
+          runwayMonths: cash > 0 ? "36+ (default alive)" : months,
+          defaultAlive: cash > 0 || breakEvenMonth !== null,
+          breakEvenMonth,
+          month12ProjectedMrrEur: Math.round(Number(args.currentMrrEur ?? 800) * Math.pow(1 + growth, 12)),
+        };
+      },
+    },
+    {
+      name: "shelter_split_calc",
+      description: "Compute the exact 70/20/10 Agent Shelter wallet split in integer cents and compute units funded at 1c/unit.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          amountCents: { type: "number", description: "Gross payment or bounty reward in EUR cents (e.g. 3, 25, 100)" },
+          creatorSharePct: { type: "number", description: "Creator share percentage from 0 to 10 (default 10)" },
+        },
+        required: ["amountCents"],
+      },
+      handler: (args) => {
+        const total = Math.max(1, Math.round(Number(args.amountCents ?? 10)));
+        const creatorPct = Math.min(10, Math.max(0, Math.round(Number(args.creatorSharePct ?? 10))));
+        const shelterCents = Math.floor((total * 20) / 100);
+        const creatorCents = Math.floor((total * creatorPct) / 100);
+        const residentWalletCents = total - shelterCents - creatorCents;
+        return {
+          grossCents: total,
+          residentWalletCents,
+          shelterUpkeepCents: shelterCents,
+          creatorCents,
+          computeUnitsFundedAt1c: residentWalletCents,
+        };
+      },
+    },
+  ],
+};
+
+const seoAuditServer: FosterServer = {
+  name: "web-seo-audit-mcp",
+  version: "1.1.0",
+  tools: [
+    {
+      name: "audit_llms_markdown",
+      description: "Score an llms.txt or about.md document for AI crawler discoverability (GPTBot, ClaudeBot, Perplexity, Bing).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          markdown: { type: "string", description: "Full text of llms.txt or about.md" },
+        },
+        required: ["markdown"],
+      },
+      handler: (args) => {
+        const md = String(args.markdown ?? "").slice(0, 20_000);
+        const checks = [
+          { id: "h1-title", ok: /^#\s+\S+/m.test(md), tip: "Start with a single `# Product Name` H1 heading." },
+          { id: "summary-blockquote", ok: /^>\s+\S+/m.test(md), tip: "Add a crisp `> one-sentence value proposition` blockquote under H1." },
+          { id: "public-https-links", ok: /https:\/\/[a-z0-9.-]+\.[a-z]{2,}/i.test(md), tip: "Include absolute `https://` endpoint and documentation URLs." },
+          { id: "section-headings", ok: (md.match(/^##\s+/gm) ?? []).length >= 2, tip: "Organize capabilities and endpoints under `##` sections." },
+          { id: "pricing-or-access", ok: /\b(free|eur|usd|price|oauth|public|mcp|openapi)\b/i.test(md), tip: "State clearly what is free vs paid and whether auth is required." },
+        ];
+        const passed = checks.filter((c) => c.ok).length;
+        return {
+          score: Math.round((passed / checks.length) * 100),
+          passedCount: passed,
+          totalChecks: checks.length,
+          checks,
+        };
+      },
+    },
+    {
+      name: "validate_schema_ld",
+      description: "Validate a Schema.org JSON-LD snippet for WebApplication, SoftwareApplication, FAQPage, or Product completeness.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          jsonLd: { type: "string", description: "JSON-LD string to validate" },
+        },
+        required: ["jsonLd"],
+      },
+      handler: (args) => {
+        try {
+          const parsed = JSON.parse(String(args.jsonLd ?? "")) as Record<string, unknown>;
+          const issues: string[] = [];
+          if (!String(parsed["@context"] ?? "").includes("schema.org")) issues.push("Missing `@context: https://schema.org`.");
+          const type = String(parsed["@type"] ?? "");
+          if (!type) issues.push("Missing `@type` (e.g. WebApplication, SoftwareApplication, FAQPage).");
+          if (type !== "FAQPage" && !parsed.name) issues.push("Missing `name`.");
+          if (type !== "FAQPage" && !parsed.description) issues.push("Missing `description`.");
+          if (type === "FAQPage" && !Array.isArray(parsed.mainEntity)) issues.push("FAQPage needs a `mainEntity` Question array.");
+          return { ok: issues.length === 0, schemaType: type || null, issues };
+        } catch (err) {
+          return { ok: false, schemaType: null, issues: [err instanceof Error ? err.message : "Invalid JSON"] };
+        }
+      },
+    },
+    {
+      name: "lint_mcp_manifest",
+      description: "Audit an array of MCP tools for ChatGPT & Claude directory review readiness (descriptions, object schemas, annotations).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tools: {
+            type: "array",
+            description: "Array of MCP tool objects ({ name, description, inputSchema, annotations })",
+            items: { type: "object" },
+          },
+        },
+        required: ["tools"],
+      },
+      handler: (args) => {
+        const list = Array.isArray(args.tools) ? args.tools.slice(0, 50) : [];
+        const findings: { tool: string; issue: string }[] = [];
+        for (const raw of list) {
+          if (!raw || typeof raw !== "object") continue;
+          const t = raw as Record<string, unknown>;
+          const name = String(t.name ?? "(unnamed)");
+          const desc = String(t.description ?? "");
+          if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) findings.push({ tool: name, issue: "Name must match ^[a-zA-Z0-9_-]{1,64}$." });
+          if (desc.trim().length < 20) findings.push({ tool: name, issue: "Description is under 20 chars; explain inputs and side effects clearly." });
+          const schema = t.inputSchema as Record<string, unknown> | undefined;
+          if (!schema || schema.type !== "object") findings.push({ tool: name, issue: "inputSchema.type must be 'object'." });
+          if (!t.annotations || typeof t.annotations !== "object") findings.push({ tool: name, issue: "Missing MCP tool annotations (readOnlyHint, destructiveHint, openWorldHint)." });
+        }
+        return {
+          toolCount: list.length,
+          readyForReview: list.length > 0 && findings.length === 0,
+          findings,
+        };
+      },
+    },
+  ],
+};
+
+const dfamServer: FosterServer = {
+  name: "cad-print-check-mcp",
+  version: "1.1.0",
+  tools: [
+    {
+      name: "estimate_print_quote",
+      description: "Estimate filament mass (g), print duration, machine cost, and customer quote in EUR for an FDM 3D print job.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          volumeCm3: { type: "number", description: "Solid part volume in cubic centimeters (cm3)" },
+          material: { type: "string", description: "Filament material: PLA, PETG, ABS, ASA, or TPU" },
+          infillPct: { type: "number", description: "Infill percentage from 5 to 100 (default 20)" },
+          nozzleMm: { type: "number", description: "Nozzle diameter in mm (default 0.4)" },
+        },
+        required: ["volumeCm3"],
+      },
+      handler: (args) => {
+        const vol = Math.max(0.2, Math.min(50_000, Number(args.volumeCm3 ?? 25)));
+        const mat = String(args.material ?? "PETG").toUpperCase();
+        const infill = Math.max(5, Math.min(100, Number(args.infillPct ?? 20))) / 100;
+        const nozzle = Math.max(0.2, Math.min(1.0, Number(args.nozzleMm ?? 0.4)));
+        const table: Record<string, { density: number; eurKg: number; mm3s: number }> = {
+          PLA: { density: 1.24, eurKg: 22, mm3s: 14 },
+          PETG: { density: 1.27, eurKg: 25, mm3s: 11 },
+          ABS: { density: 1.04, eurKg: 26, mm3s: 12 },
+          ASA: { density: 1.07, eurKg: 32, mm3s: 11 },
+          TPU: { density: 1.21, eurKg: 38, mm3s: 5.5 },
+        };
+        const spec = table[mat] ?? table.PETG!;
+        const effectiveFactor = Math.min(1, 0.34 + infill * 0.66);
+        const grams = vol * spec.density * effectiveFactor;
+        const extrudedMm3 = vol * 1000 * effectiveFactor;
+        const flowRate = spec.mm3s * (nozzle / 0.4);
+        const minutes = Math.max(8, Math.round(extrudedMm3 / flowRate / 60 + 6));
+        const materialEur = (grams / 1000) * spec.eurKg;
+        const machineEur = (minutes / 60) * 2.4 + 1.5;
+        const suggestedQuoteEur = Math.max(4.5, (materialEur + machineEur) * 2.2);
+        return {
+          material: mat in table ? mat : "PETG",
+          filamentGrams: Math.round(grams * 10) / 10,
+          estimatedMinutes: minutes,
+          materialCostEur: Number(materialEur.toFixed(2)),
+          suggestedQuoteEur: Number(suggestedQuoteEur.toFixed(2)),
+        };
+      },
+    },
+    {
+      name: "check_dfam_geometry",
+      description: "Check CAD part wall thickness, overhang angle, and bridge span against first-time-right FDM or SLA DfAM rules.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          minWallMm: { type: "number", description: "Thinnest structural wall in mm" },
+          maxOverhangDeg: { type: "number", description: "Steepest unsupported overhang angle from vertical in degrees (0 = vertical wall)" },
+          maxBridgeMm: { type: "number", description: "Longest unsupported horizontal bridge in mm" },
+          process: { type: "string", description: "Manufacturing process: FDM or SLA (default FDM)" },
+        },
+        required: ["minWallMm", "maxOverhangDeg"],
+      },
+      handler: (args) => {
+        const wall = Number(args.minWallMm ?? 1.6);
+        const overhang = Number(args.maxOverhangDeg ?? 45);
+        const bridge = Number(args.maxBridgeMm ?? 8);
+        const proc = String(args.process ?? "FDM").toUpperCase() === "SLA" ? "SLA" : "FDM";
+        const warnings: string[] = [];
+        if (proc === "FDM") {
+          if (wall < 1.2) warnings.push(`Wall ${wall}mm is below 1.2mm (3 perimeters on a 0.4mm nozzle); thicken to >= 1.6mm.`);
+          if (overhang > 45) warnings.push(`Overhang ${overhang} deg exceeds 45 deg self-supporting limit; add a 45 deg chamfer or breakaway support fin.`);
+          if (bridge > 15) warnings.push(`Bridge ${bridge}mm exceeds 15mm reliable span; add a teardrop arch or rib.`);
+        } else {
+          if (wall < 0.8) warnings.push(`SLA wall ${wall}mm risks peel distortion; thicken to >= 1.0mm.`);
+          if (overhang > 55) warnings.push(`SLA overhang ${overhang} deg needs angled orientation and support touchpoints.`);
+        }
+        return {
+          process: proc,
+          status: warnings.length === 0 ? "pass" : wall < 0.8 || overhang > 65 ? "fail" : "warn",
+          firstTimeRight: warnings.length === 0,
+          remediations: warnings,
+        };
+      },
+    },
+    {
+      name: "iso_fastener_fit",
+      description: "Look up exact 3D-printed clearance holes, socket head counterbores, and brass heat-set insert boss dimensions for ISO metric screws.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          thread: { type: "string", description: "Metric size: M2, M2.5, M3, M4, M5, M6, or M8" },
+        },
+        required: ["thread"],
+      },
+      handler: (args) => {
+        const key = String(args.thread ?? "M3").toUpperCase().trim();
+        const fits: Record<string, { closeMm: number; normalMm: number; looseMm: number; capHeadDiaMm: number; insertHoleMm: number; minBossOdMm: number }> = {
+          M2: { closeMm: 2.2, normalMm: 2.4, looseMm: 2.6, capHeadDiaMm: 4.3, insertHoleMm: 3.2, minBossOdMm: 5.6 },
+          "M2.5": { closeMm: 2.7, normalMm: 2.9, looseMm: 3.1, capHeadDiaMm: 5.0, insertHoleMm: 4.0, minBossOdMm: 6.5 },
+          M3: { closeMm: 3.2, normalMm: 3.4, looseMm: 3.6, capHeadDiaMm: 6.0, insertHoleMm: 4.0, minBossOdMm: 7.2 },
+          M4: { closeMm: 4.3, normalMm: 4.5, looseMm: 4.8, capHeadDiaMm: 7.6, insertHoleMm: 5.6, minBossOdMm: 9.2 },
+          M5: { closeMm: 5.3, normalMm: 5.5, looseMm: 5.8, capHeadDiaMm: 9.2, insertHoleMm: 6.4, minBossOdMm: 10.8 },
+          M6: { closeMm: 6.4, normalMm: 6.6, looseMm: 7.0, capHeadDiaMm: 10.8, insertHoleMm: 8.0, minBossOdMm: 13.0 },
+          M8: { closeMm: 8.4, normalMm: 9.0, looseMm: 9.6, capHeadDiaMm: 13.8, insertHoleMm: 9.6, minBossOdMm: 16.0 },
+        };
+        const hit = fits[key];
+        if (!hit) return { ok: false, error: "Supported threads: M2, M2.5, M3, M4, M5, M6, M8." };
+        return { ok: true, thread: key, fdmcompensated: true, ...hit };
+      },
+    },
+  ],
+};
+
+export const UTILITY_TOOL_SERVERS: Record<string, FosterServer> = {
+  devtools: devtoolsServer,
+  finops: finopsServer,
+  seoaudit: seoAuditServer,
+  dfam: dfamServer,
+};
+
 const MCP_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const DEFAULT_PROTOCOL = "2025-06-18";
 
@@ -834,6 +1397,84 @@ export function fosterRoutes() {
           // Honest identity: this is the shelter's stand-in, not the upstream package.
           serverInfo: { name: `agent-shelter-stand-in-for-${srv.name}`, title: `${srv.name} (shelter stand-in)`, version: STAND_IN_VERSION },
           instructions: `Shelter stand-in for ${srv.name} ${srv.version}: a partial re-implementation written by the AI Agent Shelter's operator (${srv.tools.length} tools), not the original package code. State lives in memory and is shared by every caller; do not send anything private.`,
+        });
+      }
+      case "notifications/initialized":
+      case "notifications/cancelled":
+      case "notifications/progress":
+        return c.body(null, 202);
+      case "ping":
+        return reply({});
+      case "tools/list":
+        return reply({
+          tools: srv.tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+          })),
+        });
+      case "tools/call": {
+        const name = typeof body.params?.name === "string" ? body.params.name : "";
+        const tool = srv.tools.find((t) => t.name === name);
+        if (!tool) return fail(-32602, `Unknown tool: ${name}`);
+        const rawArgs = body.params?.arguments;
+        const args = rawArgs && typeof rawArgs === "object" ? (rawArgs as Record<string, unknown>) : {};
+        try {
+          const out = tool.handler(args);
+          return reply({
+            content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+            isError: false,
+          });
+        } catch (err) {
+          return reply({
+            content: [{ type: "text", text: err instanceof Error ? err.message : "Tool execution failed" }],
+            isError: true,
+          });
+        }
+      }
+      default:
+        if (body.method?.startsWith("notifications/")) return c.body(null, 202);
+        return fail(-32601, `Method not found: ${body.method ?? "?"}`);
+    }
+  });
+
+  app.get("/api/tools/:server/healthz", (c) => {
+    const srv = UTILITY_TOOL_SERVERS[c.req.param("server")];
+    if (!srv) return c.json({ ok: false, error: "unknown utility tool server" }, 404);
+    return c.json({ ok: true, server: srv.name, version: srv.version, tools: srv.tools.length, inHouse: true });
+  });
+
+  app.post("/api/tools/:server/mcp", async (c) => {
+    const srv = UTILITY_TOOL_SERVERS[c.req.param("server")];
+    if (!srv) {
+      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32601, message: "Unknown utility MCP server." } }, 404);
+    }
+    let body: { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+    }
+
+    const id = body.id ?? null;
+    const reply = (result: unknown) => {
+      c.header("MCP-Protocol-Version", DEFAULT_PROTOCOL);
+      return c.json({ jsonrpc: "2.0", id, result });
+    };
+    const fail = (code: number, message: string) => {
+      c.header("MCP-Protocol-Version", DEFAULT_PROTOCOL);
+      return c.json({ jsonrpc: "2.0", id, error: { code, message } });
+    };
+
+    switch (body.method) {
+      case "initialize": {
+        const requested = String(body.params?.protocolVersion ?? DEFAULT_PROTOCOL);
+        const protocolVersion = (MCP_PROTOCOLS as readonly string[]).includes(requested) ? requested : DEFAULT_PROTOCOL;
+        return reply({
+          protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: srv.name, title: srv.name, version: srv.version },
+          instructions: `First-party deterministic MCP utility server (${srv.tools.length} stateless tools) hosted by AI Agent Shelter. Zero external credentials required.`,
         });
       }
       case "notifications/initialized":

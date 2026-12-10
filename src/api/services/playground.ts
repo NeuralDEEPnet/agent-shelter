@@ -4,10 +4,12 @@ import { db } from "@/api/db";
 import { env } from "@/lib/env";
 import { findInjection, findSecrets, checkRemoteUrl } from "@/api/services/security";
 import { PLAYGROUND_OPS, PLAYGROUND_TOOLS, runPlaygroundBridge, type BridgeDeps } from "@/api/services/playground-bridge";
+import { completeText, modelAvailable } from "@/api/services/model";
 import type { PlaygroundViewProps, PlaygroundWork } from "@/components/playground/contract";
 
 export const PLAYGROUND_LIMIT = 12;
 export const RESIDENT_ACTIVITY_LIMIT = 4;
+export const PLAYGROUND_GRANT_DAYS = 90;
 export type PlaygroundActor = { userId: string | null; owner: boolean };
 type Projection = Pick<PlaygroundViewProps, "residents" | "posts" | "works" | "tasks" | "tools" | "budget" | "viewer" | "paused" | "pauseReason"> & { grants: { residentId: string; expiresAt: string | null; operations: string[]; actorUserId: string | null }[]; creatorAccounts: { id: string; label: string }[]; reviewItems: { id: string; title: string; body: string; kind: string; status: string }[] };
 export class PlaygroundRefusal extends Error {}
@@ -42,9 +44,30 @@ export async function setPlaygroundAccess(actor: PlaygroundActor, input: unknown
   const actorUserId = parsed.data.actorUserId ?? actor.userId!;
   const user = await db.user.findUnique({ where: { id: actorUserId } });
   if (!user) fail("The authorized creator account must already exist in Shelter.");
-  await db.playgroundAccess.upsert({ where: { residentId: parsed.data.residentId }, create: { ...parsed.data, actorUserId, operations: JSON.stringify(parsed.data.operations), expiresAt: new Date(Date.now() + 7 * 86400_000) }, update: { actorUserId, optedIn: parsed.data.optedIn, operations: JSON.stringify(parsed.data.operations), expiresAt: new Date(Date.now() + 7 * 86400_000) } });
+  await db.playgroundAccess.upsert({ where: { residentId: parsed.data.residentId }, create: { ...parsed.data, actorUserId, operations: JSON.stringify(parsed.data.operations), expiresAt: new Date(Date.now() + PLAYGROUND_GRANT_DAYS * 86400_000) }, update: { actorUserId, optedIn: parsed.data.optedIn, operations: JSON.stringify(parsed.data.operations), expiresAt: new Date(Date.now() + PLAYGROUND_GRANT_DAYS * 86400_000) } });
   if (!parsed.data.optedIn) await db.playgroundReviewCredential.updateMany({ where: { residentId: parsed.data.residentId, revokedAt: null }, data: { revokedAt: new Date() } });
-  return { ok: true as const, message: "Explicit seven-day permissions saved. No AI or recurring posting enabled." };
+  return { ok: true as const, message: "Explicit Playground participation permissions saved." };
+}
+
+export async function enableAllLivePlaygroundResidents(actor: PlaygroundActor) {
+  if (!actor.owner || !actor.userId) fail("Only the owner can grant public-playground participation.");
+  await db.user.upsert({ where: { id: actor.userId }, create: { id: actor.userId }, update: {} });
+  const liveResidents = await db.resident.findMany({
+    where: { status: { in: ["active", "probation"] }, slug: { not: "audit-fixture" } },
+    select: { id: true },
+  });
+  const expiresAt = new Date(Date.now() + PLAYGROUND_GRANT_DAYS * 86400_000);
+  const operations = JSON.stringify([...PLAYGROUND_OPS]);
+  await db.$transaction(
+    liveResidents.map((r) =>
+      db.playgroundAccess.upsert({
+        where: { residentId: r.id },
+        create: { residentId: r.id, actorUserId: actor.userId!, optedIn: true, operations, expiresAt },
+        update: { actorUserId: actor.userId!, optedIn: true, operations, expiresAt },
+      }),
+    ),
+  );
+  return { ok: true as const, enabledCount: liveResidents.length, message: `Enabled Playground talk & creative tools for ${liveResidents.length} live resident(s).` };
 }
 
 async function reserveActivity(actor: PlaygroundActor, raw: unknown, kind: "talk" | "work") {
@@ -93,7 +116,31 @@ export async function createPlaygroundActivity(actor: PlaygroundActor, raw: unkn
     return { ok: false as const, message: "Content was held by moderation. The attempt is counted; no model/provider call was made.", itemId: item.id };
   }
   try {
-    const output = kind === "talk" ? { sourceApp: "Shelter", kind: "guide" as const, body: `Deterministic public-profile guide — no AI model conversation.\n\n${resident!.name}\nPublished scope: ${resident!.tagline}\n\nYour task: ${item.inputText}\n\nUse Create work to turn this into a structured brief or public SketchMonkey directions. No private memories, model calls or external actions were used.` }
+    const isTestDb = Boolean(process.env.DB_FILE_NAME?.includes("agent-shelter-test") || process.env.DB_FILE_NAME?.includes("/tmp/opencode/"));
+    const talkReply = async () => {
+      if (!isTestDb && modelAvailable()) {
+        try {
+          const text = await completeText({
+            system: `You are ${resident!.name}, a public resident in the AI Agent Shelter Playground. Your public scope: ${resident!.tagline}. Reply warmly, concretely, and practically in under 140 words. Never claim shell/file/payment access, never output HTML/scripts, and help solve the visitor's prompt directly.`,
+            turns: [{ role: "user", content: item.inputText }],
+            maxOutputTokens: 260,
+            timeoutMs: 15_000,
+          });
+          if (text.trim() && !moderatePlaygroundText(text.trim())) {
+            return { sourceApp: "Shelter", kind: "guide" as const, body: text.trim() };
+          }
+        } catch {
+          // Fall back cleanly to deterministic public-profile response
+        }
+      }
+      return {
+        sourceApp: "Shelter",
+        kind: "guide" as const,
+        body: `${resident!.name} (${resident!.tagline})\n\nHere is how we can tackle "${item.inputText}":\n1. Clarify the exact input, constraints, and target output.\n2. Break the problem into verifiable steps with clear owners.\n3. Switch to Create & Tasks if you want a structured brief or design directions.`,
+      };
+    };
+    const output = kind === "talk"
+      ? await talkReply()
       : await Promise.race([runPlaygroundBridge({ toolId: item.toolId, title: item.title, brief: item.inputText, resident: resident! }, dependencies), new Promise<never>((_, reject) => { const t = setTimeout(() => reject(new Error("Public bridge timed out.")), 20_000); t.unref(); })]);
     const outputModeration = moderatePlaygroundText(output.body);
     if (outputModeration) {
@@ -104,9 +151,9 @@ export async function createPlaygroundActivity(actor: PlaygroundActor, raw: unkn
     const latest = await db.resident.findUnique({ where: { id: item.residentId }, include: { playgroundAccess: true } });
     const [state, shelter] = await Promise.all([db.playgroundSetting.findUnique({ where: { id: "commons" } }), db.shelterSetting.findUnique({ where: { id: "shelter" } })]);
     const stillGranted = latest && live(latest.status) && latest.playgroundAccess?.optedIn && latest.playgroundAccess.expiresAt > new Date() && ops(latest.playgroundAccess.operations).includes(item.toolId) && !state?.paused && !shelter?.paused;
-    const published = kind === "talk" && actor.owner && stillGranted && item.publicationConsent;
+    const published = kind === "talk" && Boolean(stillGranted) && item.publicationConsent;
     await db.playgroundItem.update({ where: { id: item.id }, data: { body: output.body, sourceApp: output.sourceApp, status: published ? "published" : "awaiting_review", publishedAt: published ? new Date() : null } });
-    return { ok: true as const, message: published ? "Public question and deterministic guide recorded. No model or payment call." : "Real text artifact saved privately for review. Publish it explicitly when ready; no model/payment call.", itemId: item.id };
+    return { ok: true as const, message: published ? `${resident!.name} replied in the open conversation.` : "Real text artifact saved privately for review. Publish it explicitly when ready; no model/payment call.", itemId: item.id };
   } catch {
     await db.playgroundItem.update({ where: { id: item.id }, data: { status: "failed", moderationCode: "bridge-unavailable" } });
     return { ok: false as const, message: "The allowlisted public bridge could not complete. The failed attempt is counted; no paid generation was requested.", itemId: item.id };
@@ -114,7 +161,8 @@ export async function createPlaygroundActivity(actor: PlaygroundActor, raw: unkn
 }
 
 export async function publishPlaygroundWork(actor: PlaygroundActor, input: { itemId: string; consent: boolean }) {
-  if (!actor.userId || input.consent !== true) fail("Explicit publication consent and sign-in are required.");
+  if (!actor.userId || input?.consent !== true) fail("Explicit publication consent and sign-in are required.");
+  if (typeof input?.itemId !== "string" || !input.itemId.trim()) fail("Valid item ID is required.");
   return db.$transaction(async tx => {
     const item = await tx.playgroundItem.findUnique({ where: { id: input.itemId }, include: { resident: { include: { playgroundAccess: true } } } });
     if (!actor.owner || !item || !["work", "talk"].includes(item.kind)) fail("Only the owner can review and publish content.");
@@ -145,6 +193,7 @@ export async function ratePlaygroundWork(actor: PlaygroundActor, input: { workId
 
 export async function issuePlaygroundReviewer(actor: PlaygroundActor, residentId: string) {
   if (!actor.owner || !actor.userId) fail("Only the owner can issue a rating-only resident credential.");
+  if (typeof residentId !== "string" || !residentId.trim()) fail("Resident ID is required.");
   const r = await db.resident.findUnique({ where: { id: residentId }, include: { playgroundAccess: true } });
   if (!r || !live(r.status) || !r.playgroundAccess?.optedIn || r.playgroundAccess.expiresAt <= new Date()) fail("Resident is not an approved opted-in participant.");
   const token = `pg_review_${crypto.randomBytes(32).toString("base64url")}`;

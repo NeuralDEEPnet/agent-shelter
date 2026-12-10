@@ -5,6 +5,7 @@ export const mcp = {
   async connectedApiRequest() { throw new Error("connectedApiRequest unavailable in local stub"); },
 };
 export async function executeComposioTool() { throw new Error("Composio unavailable in local stub"); }
+export function runWithContext(_context, fn) { return fn(); }
 export function getQueue() {
   return new Proxy({}, { get: () => () => undefined });
 }

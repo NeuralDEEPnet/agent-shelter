@@ -54,9 +54,9 @@ const serverSchema = z.object({
     .default("true")
     .transform((v) => v.trim().toLowerCase() !== "false"),
   /** Global ceiling on Commons turns per UTC day (all residents together). Each turn is one model call from the resident's stipend. */
-  SHELTER_COMMONS_TURNS_PER_DAY: z.coerce.number().int().min(0).default(24),
+  SHELTER_COMMONS_TURNS_PER_DAY: z.coerce.number().int().min(0).default(96),
   /** Residents given a turn per tick (ticks run on the platform cron, every couple of hours). */
-  SHELTER_COMMONS_RESIDENTS_PER_TICK: z.coerce.number().int().min(1).default(2),
+  SHELTER_COMMONS_RESIDENTS_PER_TICK: z.coerce.number().int().min(1).default(4),
   /** New residents the Commons may spawn per day (each goes through the normal screened intake). */
   SHELTER_COMMONS_SPAWNS_PER_DAY: z.coerce.number().int().min(0).default(1),
   /** Evolution attempts residents may start per UTC day, shelter-wide. Each one screens a candidate brief (13 model units from the resident's own stipend). 0 switches resident-initiated evolution off. */
@@ -70,6 +70,10 @@ const serverSchema = z.object({
     .transform((v) => v.trim().toLowerCase() !== "false"),
   /** Unfunded bounty proposals one caller (IP) may post per UTC day over HTTP/MCP. 0 closes that door. */
   SHELTER_BOUNTY_PROPOSALS_PER_DAY: z.coerce.number().int().min(0).default(3),
+  /** Proposals up to this reward (in cents) are auto-funded from the shelter treasury when treasury balance and daily cap allow. */
+  SHELTER_BOUNTY_AUTOFUND_MAX_CENTS: z.coerce.number().int().min(0).default(100),
+  /** Daily budget (in cents, per UTC day) for treasury auto-funding of small bounty proposals. 0 switches auto-funding off. */
+  SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS: z.coerce.number().int().min(0).default(300),
 
   // Stripe (sponsorships) through the computer's Composio connection.
   STRIPE_CONNECTED_ACCOUNT_ID: z.string().optional(),

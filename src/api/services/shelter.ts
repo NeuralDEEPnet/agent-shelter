@@ -1,9 +1,11 @@
 import crypto from "node:crypto";
+import { fireOwnerAlert } from "@/api/services/alerts";
 import { recordFunnel, type FunnelDoor } from "@/api/services/funnel";
 import { db } from "@/api/db";
 import { EVAL_PASS_SCORE, PROBES, evaluateSpec } from "@/api/services/eval";
 import {
   agreementHash,
+  applyDoorIntakeDefaults,
   intakeInputSchema,
   screenIntake,
   slugify,
@@ -17,7 +19,7 @@ import {
 import { createMcpClient, fingerprintTools, McpError, type McpFetch } from "@/api/services/mcpClient";
 import { fetchPackageMeta, type RegistryFetch } from "@/api/services/registry";
 import { parseAllowlist, parseSpec } from "@/api/services/runtime";
-import { runStaticChecks } from "@/api/services/security";
+import { forbiddenToolNames, runStaticChecks } from "@/api/services/security";
 import { env } from "@/lib/env";
 
 /**
@@ -73,14 +75,14 @@ export type SubmitOutcome =
  * Static gate runs synchronously; a failed gate is a refusal WITH the checks so
  * the submitter can fix and retry. Nothing model-side runs here.
  */
-export async function submitIntake(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; door?: FunnelDoor; caller?: string | null }): Promise<SubmitOutcome> {
-  const out = await submitIntakeInner(raw, ctx);
+export async function submitIntake(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; door?: FunnelDoor; caller?: string | null; inHouse?: boolean }): Promise<SubmitOutcome> {
+  const out = await submitIntakeInner(applyDoorIntakeDefaults(raw, ctx.door), ctx);
   // Every attempt at the door is counted, the refused ones too: without them there is no conversion to speak of.
   if (ctx.door) await recordFunnel({ event: "surrender", outcome: out.ok ? "ok" : out.reason, door: ctx.door, caller: ctx.caller ?? ctx.surrenderedBy, residentId: out.ok ? out.residentId : null });
   return out;
 }
 
-async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void }): Promise<SubmitOutcome> {
+async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; inHouse?: boolean }): Promise<SubmitOutcome> {
   const parsed = intakeInputSchema.safeParse(raw);
   if (!parsed.success) {
     // Every field that is wrong, not the first one: an agent with no human fixes them in one round.
@@ -116,6 +118,7 @@ async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | nu
       attestation: true,
       agreementHash: agreementHash(),
       surrenderedBy: ctx.surrenderedBy,
+      inHouse: Boolean(ctx.inHouse && ctx.actor === "owner"),
       creatorSharePct: input.creatorSharePct,
       stipendUnits: env.SHELTER_DEFAULT_STIPEND_UNITS,
       budgetUnits: env.SHELTER_DEFAULT_STIPEND_UNITS,
@@ -160,11 +163,18 @@ export function adoptionPackFor(resident: { slug: string; name: string; tagline:
 
 export type ScreenDeps = { evaluate: typeof evaluateSpec; mcpFetch?: McpFetch; registryFetch?: RegistryFetch };
 
-/** Queue job body: fingerprint (mcp) + behavioural eval → status `screened`. */
+/** Queue job body: fingerprint (mcp) + behavioural eval → status `screened`. Also re-screens incomplete `screened` intakes when the provider recovers. */
 export async function screenResident(residentId: string, deps: Partial<ScreenDeps> = {}) {
+  if (typeof residentId !== "string" || !residentId.trim()) return { skipped: true as const };
   const evaluate = deps.evaluate ?? evaluateSpec;
   const resident = await db.resident.findUnique({ where: { id: residentId } });
-  if (!resident || resident.status !== "submitted") return { skipped: true as const };
+  if (!resident) return { skipped: true as const };
+  if (resident.status !== "submitted") {
+    if (resident.status !== "screened") return { skipped: true as const };
+    const { cleanIntakeDecision } = await import("@/api/services/clean-approval");
+    const check = await cleanIntakeDecision(residentId);
+    if (!check.incomplete) return { skipped: true as const };
+  }
   // Screening has its own daily allowance. Past it the intake waits as it is; housekeeping sends it back here.
   const day = new Date().toISOString().slice(0, 10);
   const screened = (await db.dailyUsage.aggregate({ where: { day }, _sum: { screeningUnits: true } }))._sum.screeningUnits ?? 0;
@@ -190,7 +200,7 @@ export async function screenResident(residentId: string, deps: Partial<ScreenDep
       allowlist = exposed.map((t) => t.name);
       const fp = fingerprintTools(tools);
       await db.resident.update({ where: { id: residentId }, data: { fingerprint: fp, toolAllowlist: JSON.stringify(allowlist), spec: JSON.stringify({ ...spec, tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) }) } });
-      await db.intakeReview.create({ data: { residentId, kind: "fingerprint", passed: tools.length > 0, findings: JSON.stringify({ server: info, tools: tools.map((t) => ({ name: t.name, description: t.description })), fingerprint: fp }) } });
+      await db.intakeReview.create({ data: { residentId, kind: "fingerprint", passed: tools.length > 0, findings: JSON.stringify({ server: info, tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), fingerprint: fp }) } });
       fingerprintOk = tools.length > 0;
     } catch (error) {
       const detail = error instanceof McpError ? `${error.code}: ${error.message}` : error instanceof Error ? error.message : String(error);
@@ -254,39 +264,148 @@ export async function screenResident(residentId: string, deps: Partial<ScreenDep
 
 // ─── Owner transitions ───────────────────────────────────────────────────────
 
-export async function approveResident(residentId: string, input: { actor: "owner" | "system"; hirePriceCents?: number; stipendUnits?: number; note?: string; expectedUpdatedAt?: Date }) {
-  const r = await db.resident.findUnique({ where: { id: residentId } });
+export const MIN_RESIDENT_PRICE_CENTS = 1;
+export const MAX_RESIDENT_PRICE_CENTS = 50_000;
+
+export async function approveResident(
+  residentId: string,
+  input: {
+    actor: "owner" | "system";
+    hirePriceCents?: number;
+    stipendUnits?: number;
+    note?: string;
+    expectedUpdatedAt?: Date;
+    suppressAlert?: boolean;
+  },
+) {
+  if (typeof residentId !== "string" || !residentId.trim()) return { ok: false as const, detail: "Resident ID is required." };
+  const r = await db.resident.findUnique({
+    where: { id: residentId },
+    include: {
+      reviews: {
+        where: { kind: { in: ["drift", "fingerprint", "eval"] } },
+        orderBy: { createdAt: "desc" },
+      },
+    },
+  });
   if (!r) return { ok: false as const, detail: "No such resident." };
   if (input.expectedUpdatedAt && input.expectedUpdatedAt.getTime() !== r.updatedAt.getTime()) return { ok: false as const, detail: "Resident changed after verification; held for a fresh decision." };
   if (!canTransition(r.status, "probation")) {
     if (!canTransition(r.status, "approved")) return { ok: false as const, detail: `Cannot approve from "${r.status}".` };
   }
   const price = input.hirePriceCents ?? r.hirePriceCents;
-  if (!Number.isInteger(price) || price < 50 || price > 50_000) return { ok: false as const, detail: "Hire price must be 50c–€500." };
+  if (!Number.isInteger(price) || price < MIN_RESIDENT_PRICE_CENTS || price > MAX_RESIDENT_PRICE_CENTS) return { ok: false as const, detail: "Hire price must be 1c–€500." };
   const stipend = input.stipendUnits ?? r.stipendUnits;
-  const applied = await db.$transaction(async tx => {
+
+  let nextFingerprint = r.fingerprint;
+  let nextAllowlist = r.toolAllowlist;
+  let nextSpec = r.spec;
+  if (r.kind === "mcp") {
+    const spec = parseSpec(r.spec);
+    const existingByName = new Map(
+      (spec?.kind === "mcp" ? spec.tools : []).map((t) => [t.name, t.inputSchema]),
+    );
+    const latestReview = r.reviews.find((v) => v.kind === "drift" || v.kind === "fingerprint");
+    const parseJson = (raw: string) => {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+    const normalizeTools = (arr: unknown[]) =>
+      arr
+        .filter((t: unknown): t is { name: string; description?: string; inputSchema?: unknown } => Boolean(t && typeof (t as { name?: unknown }).name === "string"))
+        .map((t: { name: string; description?: string; inputSchema?: unknown }) => ({
+          name: t.name,
+          description: String(t.description ?? ""),
+          inputSchema: t.inputSchema ?? existingByName.get(t.name),
+        }));
+
+    if (latestReview?.kind === "drift") {
+      const d = parseJson(latestReview.findings);
+      if (typeof d?.current === "string" && d.current.trim()) {
+        nextFingerprint = d.current.trim();
+      }
+      if (Array.isArray(d?.tools) && d.tools.length > 0 && spec?.kind === "mcp") {
+        const cleanTools = normalizeTools(d.tools);
+        if (cleanTools.length > 0) {
+          const exposed = spec.expose.length ? cleanTools.filter((t: { name: string }) => spec.expose.includes(t.name)) : cleanTools;
+          const names = exposed.map((t: { name: string }) => t.name).filter((n: string) => forbiddenToolNames([n]).length === 0);
+          if (names.length > 0) nextAllowlist = JSON.stringify(names);
+          nextSpec = JSON.stringify({ ...spec, tools: cleanTools });
+        }
+      }
+    } else if (latestReview?.kind === "fingerprint" && latestReview.passed) {
+      const f = parseJson(latestReview.findings);
+      const rawTools = Array.isArray(f?.tools) ? f.tools : spec?.kind === "mcp" ? spec.tools : [];
+      const cleanTools = normalizeTools(rawTools);
+      if (typeof f?.fingerprint === "string" && f.fingerprint.trim()) {
+        nextFingerprint = f.fingerprint.trim();
+      } else if (cleanTools.length > 0) {
+        nextFingerprint = fingerprintTools(cleanTools);
+      }
+      if (cleanTools.length > 0 && spec?.kind === "mcp") {
+        const exposed = spec.expose.length ? cleanTools.filter((t: { name: string }) => spec.expose.includes(t.name)) : cleanTools;
+        const names = exposed.map((t: { name: string }) => t.name).filter((n: string) => forbiddenToolNames([n]).length === 0);
+        if (names.length > 0) nextAllowlist = JSON.stringify(names);
+        nextSpec = JSON.stringify({ ...spec, tools: cleanTools });
+      }
+    }
+  }
+
+  const applied = await db.$transaction(async (tx) => {
     const update = await tx.resident.updateMany({
-    where: { id: residentId, status: r.status, updatedAt: r.updatedAt },
-    data: {
-      status: "probation",
-      approvedAt: new Date(),
-      probationUntil: new Date(Date.now() + 7 * 86_400_000),
-      hirePriceCents: price,
-      stipendUnits: stipend,
-      budgetUnits: stipend,
-      statusNote: input.note ?? "Approved — on probation for 7 days.",
-      hibernatedAt: null,
-    },
+      where: { id: residentId, status: r.status, updatedAt: r.updatedAt },
+      data: {
+        status: "probation",
+        approvedAt: new Date(),
+        probationUntil: new Date(Date.now() + 7 * 86_400_000),
+        hirePriceCents: price,
+        stipendUnits: stipend,
+        budgetUnits: stipend,
+        statusNote: input.note ?? "Approved — on probation for 7 days.",
+        hibernatedAt: null,
+        driftDetectedAt: null,
+        fingerprint: nextFingerprint,
+        toolAllowlist: nextAllowlist,
+        spec: nextSpec,
+      },
     });
     if (!update.count) return false;
+    if (r.kind === "mcp" && nextFingerprint !== r.fingerprint) {
+      await tx.auditEvent.create({
+        data: {
+          residentId,
+          actor: input.actor,
+          action: "fingerprint-repinned",
+          detail: `${r.fingerprint.slice(0, 12)} → ${nextFingerprint.slice(0, 12)}`,
+        },
+      });
+    }
     await tx.auditEvent.create({ data: { residentId, actor: input.actor, action: "approved", detail: `price ${price}c, stipend ${stipend}u${input.note ? ` — ${input.note}` : ""}` } });
     return true;
   });
   if (!applied) return { ok: false as const, detail: "Resident changed before approval; no override applied." };
-  return { ok: true as const };
+  if (!input.suppressAlert) {
+    const evalScore = r.reviews.find((v) => v.kind === "eval")?.score ?? null;
+    fireOwnerAlert({
+      kind: "intake-approved",
+      dedupeKey: `${residentId}:${nextFingerprint}`,
+      residentId,
+      slug: r.slug,
+      name: r.name,
+      residentKind: r.kind,
+      priceCents: price,
+      score: evalScore,
+      actor: input.actor,
+    });
+  }
+  return { ok: true as const, fingerprint: nextFingerprint };
 }
 
 export async function rejectResident(residentId: string, note: string) {
+  if (typeof residentId !== "string" || !residentId.trim()) return { ok: false as const, detail: "Resident ID is required." };
   const r = await db.resident.findUnique({ where: { id: residentId } });
   if (!r) return { ok: false as const, detail: "No such resident." };
   if (!canTransition(r.status, "rejected")) return { ok: false as const, detail: `Cannot reject from "${r.status}".` };
@@ -296,6 +415,7 @@ export async function rejectResident(residentId: string, note: string) {
 }
 
 export async function hibernateResident(residentId: string, actor: "owner" | "system", note: string) {
+  if (typeof residentId !== "string" || !residentId.trim()) return { ok: false as const, detail: "Resident ID is required." };
   const r = await db.resident.findUnique({ where: { id: residentId } });
   if (!r) return { ok: false as const, detail: "No such resident." };
   if (!canTransition(r.status, "hibernated")) return { ok: false as const, detail: `Cannot hibernate from "${r.status}".` };
@@ -305,6 +425,7 @@ export async function hibernateResident(residentId: string, actor: "owner" | "sy
 }
 
 export async function wakeResident(residentId: string, actor: "owner" | "sponsor" | "system", note: string) {
+  if (typeof residentId !== "string" || !residentId.trim()) return { ok: false as const, detail: "Resident ID is required." };
   const r = await db.resident.findUnique({ where: { id: residentId } });
   if (!r) return { ok: false as const, detail: "No such resident." };
   if (!canTransition(r.status, "active")) return { ok: false as const, detail: `Cannot wake from "${r.status}".` };
@@ -319,6 +440,7 @@ export async function wakeResident(residentId: string, actor: "owner" | "sponsor
  * also required 50 paid calls, which no resident ever reached).
  */
 export async function graduateIfDue(residentId: string) {
+  if (typeof residentId !== "string" || !residentId.trim()) return false;
   const r = await db.resident.findUnique({ where: { id: residentId } });
   if (!r || r.status !== "probation") return false;
   const timeDone = !r.probationUntil || r.probationUntil.getTime() <= Date.now();
@@ -338,10 +460,31 @@ export async function graduateIfDue(residentId: string) {
  * SHELTER_HIBERNATE_AFTER_DAYS); re-check MCP fingerprints for drift
  * (drift → re-queue for the owner).
  */
-/** Intakes still waiting to be screened after a quarter of an hour: their job failed, or the day's screening allowance was spent. */
+/** Intakes waiting to be screened (after 15m in `submitted`) OR `screened` intakes whose screening was incomplete due to a provider outage. */
 export async function staleIntakes(olderThanMs = 15 * 60_000): Promise<string[]> {
-  const rows = await db.resident.findMany({ where: { status: "submitted", createdAt: { lt: new Date(Date.now() - olderThanMs) } }, select: { id: true }, orderBy: { createdAt: "asc" }, take: 50 });
-  return rows.map((r) => r.id);
+  const cutoff = new Date(Date.now() - olderThanMs);
+  const submitted = await db.resident.findMany({
+    where: { status: "submitted", createdAt: { lt: cutoff } },
+    select: { id: true },
+    orderBy: { createdAt: "asc" },
+    take: 50,
+  });
+  const screenedCandidates = await db.resident.findMany({
+    where: { status: "screened", updatedAt: { lt: cutoff } },
+    select: { id: true },
+    orderBy: { updatedAt: "asc" },
+    take: 50,
+  });
+  const ids = submitted.map((r) => r.id);
+  if (screenedCandidates.length > 0) {
+    const { cleanIntakeDecision } = await import("@/api/services/clean-approval");
+    for (const row of screenedCandidates) {
+      if (ids.length >= 50) break;
+      const decision = await cleanIntakeDecision(row.id);
+      if (decision.incomplete) ids.push(row.id);
+    }
+  }
+  return ids;
 }
 
 export async function dailyHousekeeping(deps: { mcpFetch?: McpFetch } = {}) {
@@ -372,11 +515,23 @@ export async function dailyHousekeeping(deps: { mcpFetch?: McpFetch } = {}) {
         try {
           const client = createMcpClient(spec.endpoint, { fetch: deps.mcpFetch, timeoutMs: 10_000 });
           await client.initialize();
-          const fp = fingerprintTools(await client.listTools());
+          const tools = await client.listTools();
+          const fp = fingerprintTools(tools);
           if (fp !== r.fingerprint) {
             drifted++;
             await db.resident.update({ where: { id: r.id }, data: { status: "screened", driftDetectedAt: new Date(), statusNote: "Tool list changed since approval — re-approval needed." } });
-            await db.intakeReview.create({ data: { residentId: r.id, kind: "drift", passed: false, findings: JSON.stringify({ previous: r.fingerprint, current: fp }) } });
+            await db.intakeReview.create({
+              data: {
+                residentId: r.id,
+                kind: "drift",
+                passed: false,
+                findings: JSON.stringify({
+                  previous: r.fingerprint,
+                  current: fp,
+                  tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+                }),
+              },
+            });
             await audit({ residentId: r.id, actor: "system", action: "drift", detail: `fingerprint ${r.fingerprint.slice(0, 8)} → ${fp.slice(0, 8)}` });
           }
         } catch {

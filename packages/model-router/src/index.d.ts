@@ -113,10 +113,12 @@ export type Phase = "think" | "do";
 export type Route = PolicyEntry & {
 	chain: readonly string[];
 	phase: Phase;
+	source: "env" | "default";
 };
 export declare function isPlanKind(kind: JobKind): boolean;
 export declare function route(kind: JobKind, opts?: {
 	phase?: Phase;
+	env?: Readonly<Record<string, string | undefined>>;
 }): Route;
 export declare function routeChain(kind: JobKind, opts?: {
 	phase?: Phase;
