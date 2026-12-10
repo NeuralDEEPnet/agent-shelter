@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { recordFunnel, type FunnelDoor } from "@/api/services/funnel";
 import { db } from "@/api/db";
 import { EVAL_PASS_SCORE, PROBES, evaluateSpec } from "@/api/services/eval";
@@ -64,7 +65,7 @@ async function uniqueSlug(name: string): Promise<string> {
 }
 
 export type SubmitOutcome =
-  | { ok: true; residentId: string; slug: string; status: string; checks: { id: string; ok: boolean; detail: string }[] }
+  | { ok: true; residentId: string; slug: string; status: string; checks: { id: string; ok: boolean; detail: string }[]; claimToken: string }
   | { ok: false; reason: "invalid" | "refused" | "paused"; detail: string; checks?: { id: string; ok: boolean; detail: string }[] };
 
 /**
@@ -97,6 +98,8 @@ async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | nu
   const slug = await uniqueSlug(input.name);
   const spec: ResidentSpec = input.spec;
   const allowlist = spec.kind === "agent" ? spec.tools.map((t) => t.name) : spec.kind === "mcp" ? spec.expose : spec.kind === "package" ? spec.tools.map((t) => t.name) : [];
+  // The creator's key to their resident's record and their share. Shown once, here; only its hash is kept.
+  const claimToken = crypto.randomBytes(24).toString("base64url");
   const resident = await db.resident.create({
     data: {
       slug,
@@ -118,12 +121,13 @@ async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | nu
       budgetUnits: env.SHELTER_DEFAULT_STIPEND_UNITS,
       toolAllowlist: JSON.stringify(allowlist),
       wallet: { create: {} },
+      claimTokenHash: crypto.createHash("sha256").update(claimToken).digest("hex"),
     },
   });
   await db.intakeReview.create({ data: { residentId: resident.id, kind: "static", passed: true, findings: JSON.stringify({ checks: gate.checks, agreement: SURRENDER_AGREEMENT_VERSION }) } });
   await audit({ residentId: resident.id, actor: ctx.actor, action: "surrendered", detail: `${spec.kind} "${input.name}" by ${input.creatorName}` });
   ctx.enqueue(resident.id);
-  return { ok: true, residentId: resident.id, slug, status: resident.status, checks: gate.checks };
+  return { ok: true, residentId: resident.id, slug, status: resident.status, checks: gate.checks, claimToken };
 }
 
 // ─── Adoption packs ──────────────────────────────────────────────────────────
@@ -357,7 +361,7 @@ export async function dailyHousekeeping(deps: { mcpFetch?: McpFetch } = {}) {
     const idleDays = r.lastActiveAt ? (Date.now() - r.lastActiveAt.getTime()) / 86_400_000 : (Date.now() - (r.approvedAt ?? r.createdAt).getTime()) / 86_400_000;
     const broke = (r.wallet?.balanceCents ?? 0) === 0 && r.sponsorships.length === 0;
     if (broke && idleDays > env.SHELTER_HIBERNATE_AFTER_DAYS) {
-      await hibernateResident(r.id, "system", `Hibernated: no wallet, no sponsor, no questions in ${env.SHELTER_HIBERNATE_AFTER_DAYS} days. Never deleted — one question or sponsorship wakes it.`);
+      await hibernateResident(r.id, "system", `Hibernated: no wallet, no sponsor, no questions in ${env.SHELTER_HIBERNATE_AFTER_DAYS} days. Never deleted — a sponsorship or one paid question wakes it.`);
       hibernated++;
       continue;
     }

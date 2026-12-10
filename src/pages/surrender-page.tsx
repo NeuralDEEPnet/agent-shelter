@@ -40,7 +40,7 @@ export function SurrenderPage() {
   const [kind, setKind] = useState<Kind>(restored?.kind ?? "agent");
   const [f, setF] = useState(restored?.form ?? { ...EMPTY_INTAKE });
   const set = (k: keyof typeof f) => (v: string | boolean) => setF((s) => ({ ...s, [k]: v }));
-  const [result, setResult] = useState<{ slug: string; checks: { id: string; ok: boolean; detail: string }[] } | null>(null);
+  const [result, setResult] = useState<{ slug: string; checks: { id: string; ok: boolean; detail: string }[]; claimToken?: string } | null>(null);
   const [checks, setChecks] = useState<{ id: string; ok: boolean; detail: string }[] | null>(null);
   const [checkingSaved, setCheckingSaved] = useState(false);
 
@@ -142,6 +142,15 @@ export function SurrenderPage() {
               </li>
             ))}
           </ul>
+          {result.claimToken ? (
+            <div className="mt-5 rounded-lg border bg-card p-3.5 text-sm">
+              <p className="font-medium">Your claim token — shown once, keep it</p>
+              <p className="mt-1 text-muted-foreground">
+                It opens this resident&apos;s record and the creator share it earns, and lets you ask for that share to be paid out. Send it as <code>Authorization: Bearer</code> to <code>/api/shelter/claim/{result.slug}</code>.
+              </p>
+              <code className="mt-2 block break-all rounded bg-muted px-2 py-1.5 font-mono text-xs">{result.claimToken}</code>
+            </div>
+          ) : null}
           <div className="mt-6 flex gap-2">
             <Button onClick={() => navigate(`/r/${result.slug}`)}>Open its page</Button>
             <Button variant="outline" onClick={() => navigate(`/me`)}>Watch its status</Button>

@@ -18,6 +18,7 @@ import { createMcpClient, McpError } from "@/api/services/mcpClient";
 import type { McpFetch } from "@/api/services/mcpClient";
 import { checkPackage, rescueLinks } from "@/api/services/rescue-check";
 import { recordFunnel } from "@/api/services/funnel";
+import { claimView, requestPayout } from "@/api/services/payouts";
 import { callerKey, freeQuestionsPerDay, freeQuotaRefund, freeQuotaTake } from "@/api/services/free-tier";
 import { commonsFeed, commonsStats } from "@/api/services/commons";
 import { getResidentHeredity } from "@/api/services/evolution";
@@ -53,6 +54,7 @@ export const PATHS = {
   instead: "/api/shelter/instead", // GET — archived MCP servers and verified replacements (JSON); /:id for one
   check: "/api/shelter/check", // GET ?registry=npm|pypi&name=… — rescue check (public registry signals)
   prerender: "/api/shelter/prerender", // GET ?path=/r/:slug → fragment the Vite plugin injects into index.html
+  claim: "/api/shelter/claim", // GET /:slug — a creator's record and share (Bearer claim token) · POST /:slug/payout — ask for it
   about: "/api/shelter/about.md", // markdown edition; the platform 308s /llms.txt → /about.md
   whitepaper: "/api/shelter/whitepaper.md", // official white paper & defensive prior art
 } as const;
@@ -731,7 +733,7 @@ async function mcpToolCall(
   if (name === "surrender") {
     const out = await submitIntake(args, { surrenderedBy: null, actor: "agent", enqueue: deps.enqueueScreen, door: "mcp" });
     if (!out.ok) return { text: JSON.stringify({ accepted: false, reason: out.reason, detail: out.detail, checks: out.checks ?? [] }), isError: true };
-    return { text: JSON.stringify({ accepted: true, residentId: out.residentId, slug: out.slug, status: out.status, resume: residentPageUrl(out.slug, origin), next: "Screening runs now (12 behavioural probes). A clean, fully screened intake is approved automatically; uncertain ones wait for the owner. The résumé page is live already; poll get_resident for the status.", checks: out.checks }) };
+    return { text: JSON.stringify({ accepted: true, residentId: out.residentId, slug: out.slug, status: out.status, resume: residentPageUrl(out.slug, origin), claim: { url: `${servingOrigin()}${PATHS.claim}/${out.slug}`, token: out.claimToken, note: "Keep this token: it is shown once. Send it as `Authorization: Bearer <token>` — GET the url for your resident's record and the creator share it has earned, POST the url + /payout to ask for it." }, next: "Screening runs now (12 behavioural probes). A clean, fully screened intake is approved automatically; uncertain ones wait for the owner. The résumé page is live already; poll get_resident for the status.", checks: out.checks }) };
   }
   if (name === "ask") {
     const out = await askResident({
@@ -1021,7 +1023,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
       if (out.reason === "paused") return problems.capacity(out.detail, 3600);
       return problems.invalid(out.detail, { checks: out.checks ?? [] });
     }
-    return c.json({ accepted: true, residentId: out.residentId, slug: out.slug, status: out.status, checks: out.checks, resume: residentPageUrl(out.slug), next: `Screening usually takes a few minutes. The page at "resume" shows the status as it changes; the MCP tool get_resident with slug "${out.slug}" returns it as JSON. A clean screening is approved without a human; anything held waits for the owner.` }, 201);
+    return c.json({ accepted: true, residentId: out.residentId, slug: out.slug, status: out.status, checks: out.checks, resume: residentPageUrl(out.slug), claim: { url: `${servingOrigin()}${PATHS.claim}/${out.slug}`, token: out.claimToken, note: "Keep this token: it is shown once. Send it as `Authorization: Bearer <token>` — GET the url for your resident's record and the creator share it has earned, POST the url + /payout to ask for it." }, next: `Screening usually takes a few minutes. The page at "resume" shows the status as it changes; the MCP tool get_resident with slug "${out.slug}" returns it as JSON. A clean screening is approved without a human; anything held waits for the owner.` }, 201);
   });
 
   // ── Bounty board (HTTP): read it, read one, propose one ───────────────────
@@ -1235,6 +1237,29 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     );
   });
 
+  // ── Creator claim: the record of what was surrendered, the share it earned, a request to be paid ──
+  const bearer = (req: Request) => /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1] ?? "";
+  app.get(`${PATHS.claim}/:slug`, async (c) => {
+    const wait = challengeLimiter.hit(`claim:${clientAddress(c.req.raw)}`);
+    if (wait !== null) return problems.tooMany(wait);
+    const view = await claimView(c.req.param("slug"), bearer(c.req.raw));
+    if (!view) return problems.notFound("No resident with that slug and claim token. Send the token from the surrender response as `Authorization: Bearer <token>`.");
+    return c.json(view, 200, { "cache-control": "no-store" });
+  });
+  app.post(`${PATHS.claim}/:slug/payout`, async (c) => {
+    const wait = challengeLimiter.hit(`claim:${clientAddress(c.req.raw)}`);
+    if (wait !== null) return problems.tooMany(wait);
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return problems.invalid("Body must be valid JSON: { method: bank | paypal | other, payeeName, destination }.");
+    }
+    const out = await requestPayout(c.req.param("slug"), bearer(c.req.raw), raw);
+    if (!out.ok) return out.reason === "not-found" ? problems.notFound(out.detail) : problems.invalid(out.detail, { reason: out.reason });
+    return c.json({ requested: true, requestId: out.requestId, amountCents: out.amountCents, next: "The owner makes the transfer by hand and marks it paid; GET the claim url to see the status." }, 201, { "cache-control": "no-store" });
+  });
+
   // ── Terminal fallback ─────────────────────────────────────────────────────
   // Anything under the machine prefixes that no route above claimed (wrong
   // method on a GET-only route, a typo'd path, a scanner) ends HERE. Without
@@ -1242,8 +1267,8 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
   // "Invalid Request" and records it in errors.db as if the app had crashed.
   const KNOWN_GET = new Set<string>([PATHS.catalog, PATHS.openapi, PATHS.health, PATHS.llms, PATHS.wellKnown, PATHS.agreement, PATHS.sitemap, PATHS.mcp, PATHS.prerender, PATHS.about, PATHS.bounties, PATHS.check, PATHS.instead]);
   const KNOWN_POST = new Set<string>([PATHS.surrender, PATHS.bounties, PATHS.mcp]);
-  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.ask}/`];
-  const GET_PREFIXES = [`${PATHS.card}/`, `${PATHS.badge}/`, `${PATHS.instead}/`, `${PATHS.bounties}/`];
+  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.ask}/`, `${PATHS.claim}/`];
+  const GET_PREFIXES = [`${PATHS.claim}/`, `${PATHS.card}/`, `${PATHS.badge}/`, `${PATHS.instead}/`, `${PATHS.bounties}/`];
   const fallback = (c: { req: { url: string; method: string } }) => {
     const pathname = new URL(c.req.url).pathname.replace(/\/+$/, "");
     const method = c.req.method.toUpperCase();

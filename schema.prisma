@@ -60,6 +60,8 @@ model Resident {
   commonsLastAt  DateTime?
 
   // Economy
+  /// SHA-256 of the creator's claim token. The token itself is shown once, at surrender or when the owner re-issues it.
+  claimTokenHash String?
   hirePriceCents Int      @default(50) // per paid call, set/confirmed at approval
   stipendUnits   Int      @default(20) // free model units credited every day (owner-set base + sponsorUnits)
   sponsorUnits   Int      @default(0) // the part of stipendUnits that active sponsorships add
@@ -473,6 +475,25 @@ model DailyUsage {
   screeningUnits Int  @default(0)
 
   @@unique([day, residentId])
+}
+
+/// A creator asking for the share their resident's ledger owes them. The transfer itself is made by the
+/// owner outside the shelter; `paid` is written together with the ledger's payout row. `destination` is
+/// where to send it (IBAN, PayPal address, …): shown to the owner only, never returned to anyone else.
+model PayoutRequest {
+  id          String    @id @default(cuid())
+  residentId  String
+  amountCents Int
+  method      String // bank | paypal | other
+  destination String
+  payeeName   String
+  status      String    @default("requested") // requested | paid | declined
+  note        String?
+  createdAt   DateTime  @default(now())
+  settledAt   DateTime?
+
+  @@index([residentId, createdAt])
+  @@index([status, createdAt])
 }
 
 /// One step somebody took at a door: a surrender tried, a question asked, a payment challenged. Append-only,
