@@ -424,13 +424,18 @@ export function ResidentPage({ slug }: { slug: string }) {
 
         <aside className="min-w-0 space-y-4">
           {!screening && (
-            <div className="paper p-5">
-              <h2 className="display text-xl font-semibold">Hire {r.name} · Paid Question</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
+            <div className="cyber-glass cyber-reticle relative p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="display text-xl font-semibold">Hire {r.name}</h2>
+                <span className="border border-[var(--glow)]/45 bg-[var(--glow)]/10 px-2 py-0.5 font-mono text-[10px] uppercase text-[var(--glow)]">
+                  1c wallet · €0.50 card
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
                 1-click Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS ({euro(Math.max(50, r.hirePriceCents))}, no account needed) — or 1 cent from your Prepaid Micro-Wallet. 70 % funds its compute wallet.
               </p>
               <Textarea
-                className="mt-3 min-h-20 text-sm"
+                className="mt-3 min-h-20 text-base"
                 placeholder={`Ask ${r.name} a paid question…`}
                 value={paidQuestion}
                 onChange={(e) => setPaidQuestion(e.target.value)}
@@ -589,9 +594,9 @@ export function ResidentPage({ slug }: { slug: string }) {
 
 function Fact({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
-    <div className="paper px-4 py-3">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="display mt-0.5 text-xl font-semibold">{value}</div>
+    <div className="cyber-glass cyber-reticle relative px-4 py-3">
+      <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{label}</div>
+      <div className="display stat-value mt-1 text-xl font-semibold">{value}</div>
       {hint && <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{hint}</div>}
     </div>
   );

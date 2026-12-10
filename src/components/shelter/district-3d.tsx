@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUpRight,
+  Box,
+  Layers,
   Loader2,
   Maximize2,
   Minimize2,
@@ -17,6 +19,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+
+const SanctuaryWebGL = lazy(() => import("@/components/shelter/sanctuary-webgl"));
 import {
   buildDistrictNodes,
   filterDistrictNodes,
@@ -92,6 +96,22 @@ export function District3D({
     residents[0] ? `res-${residents[0].slug}` : "studio-3dj",
   );
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [engineMode, setEngineMode] = useState<"webgl" | "blueprint">("webgl");
+  const [clientMounted, setClientMounted] = useState<boolean>(false);
+  const [webglSupported, setWebglSupported] = useState<boolean>(true);
+
+  useEffect(() => {
+    setClientMounted(true);
+    try {
+      const c = document.createElement("canvas");
+      const gl = c.getContext("webgl2") || c.getContext("webgl");
+      if (!gl) setWebglSupported(false);
+    } catch {
+      setWebglSupported(false);
+    }
+  }, []);
+
+  const webglActive = clientMounted && webglSupported && engineMode === "webgl";
 
   // 3D Chain Builder state: up to 2 resident slugs + 1 target studio node id
   const [chainResidentSlugs, setChainResidentSlugs] = useState<string[]>([]);
@@ -151,12 +171,18 @@ export function District3D({
     [selectedResidentTarget],
   );
 
+  const didAutoPickResidentRef = useRef(false);
   useEffect(() => {
+    if (!didAutoPickResidentRef.current && residents.length > 0 && selectedId === "studio-3dj") {
+      didAutoPickResidentRef.current = true;
+      setSelectedId(`res-${residents[0]!.slug}`);
+      return;
+    }
     if (!nodes.some((n) => n.id === selectedId)) {
       const firstRes = nodes.find((n) => n.nodeType === "resident");
       setSelectedId(firstRes?.id ?? "studio-3dj");
     }
-  }, [nodes, selectedId]);
+  }, [nodes, residents, selectedId]);
 
   useEffect(() => {
     if (selectedResidentTarget) {
@@ -246,6 +272,7 @@ export function District3D({
   }, [chainResidentSlugs, chainStudioNodeId, nodes]);
 
   useEffect(() => {
+    if (webglActive) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -713,6 +740,7 @@ export function District3D({
     interactionMode,
     nodes,
     selectedId,
+    webglActive,
     zoom,
   ]);
 
@@ -751,9 +779,9 @@ export function District3D({
   }, [chainStudioNodeId, nodes]);
 
   return (
-    <div className="border border-border bg-[#06111c] text-[#eff1e9] shadow-[6px_6px_0_color-mix(in_srgb,var(--primary)_16%,transparent)]">
+    <div className="cyber-stage-frame relative overflow-hidden border border-[#1f3b4d] bg-[#040a13] text-[#eff5f9]">
       {/* Top 3D Stage Filter & Mode Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#203646] bg-[#071522] px-3 py-2 font-mono text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#193242] bg-[#06111d]/95 px-3.5 py-2.5 font-mono text-[11px] backdrop-blur-md">
         <div className="flex items-center gap-1 overflow-x-auto [&>*]:shrink-0" role="group" aria-label="Filter 3D towers">
           {FILTER_OPTIONS.map((opt) => (
             <button
@@ -762,10 +790,10 @@ export function District3D({
               onClick={() => setFilter(opt.id)}
               aria-pressed={filter === opt.id}
               className={cn(
-                "min-h-8 border px-2.5 py-1 uppercase tracking-wider transition-colors",
+                "min-h-8 border px-2.5 py-1 uppercase tracking-wider transition-colors cursor-pointer",
                 filter === opt.id
-                  ? "border-[#30d8ec] bg-[#30d8ec] font-semibold text-[#041019]"
-                  : "border-[#243b4a] bg-[#06111c] text-[#9caeba] hover:border-[#30d8ec]/60 hover:text-white",
+                  ? "border-[#30d8ec] bg-[#30d8ec] font-semibold text-[#031018]"
+                  : "border-[#1d3545] bg-[#040d17] text-[#9bb0be] hover:border-[#30d8ec]/60 hover:text-white",
               )}
             >
               {opt.label}
@@ -773,14 +801,49 @@ export function District3D({
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <div className="inline-flex border border-[#243b4a] bg-[#06111c]" role="group" aria-label="3D click mode">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {webglSupported && (
+            <div className="inline-flex border border-[#1d3545] bg-[#040d17]" role="group" aria-label="3D renderer engine">
+              <button
+                type="button"
+                onClick={() => setEngineMode("webgl")}
+                aria-pressed={engineMode === "webgl"}
+                className={cn(
+                  "inline-flex min-h-8 items-center gap-1 px-2.5 py-1 uppercase tracking-wider cursor-pointer",
+                  engineMode === "webgl"
+                    ? "bg-[#30d8ec]/20 font-semibold text-[#30d8ec]"
+                    : "text-[#8ea5b4] hover:text-white",
+                )}
+                title="Volumetric Three.js WebGL Sanctuary"
+              >
+                <Box className="h-3 w-3" aria-hidden="true" />
+                <span>WebGL 3D</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setEngineMode("blueprint")}
+                aria-pressed={engineMode === "blueprint"}
+                className={cn(
+                  "inline-flex min-h-8 items-center gap-1 border-l border-[#1d3545] px-2.5 py-1 uppercase tracking-wider cursor-pointer",
+                  engineMode === "blueprint"
+                    ? "bg-[#30d8ec]/20 font-semibold text-[#30d8ec]"
+                    : "text-[#8ea5b4] hover:text-white",
+                )}
+                title="2D Vector Blueprint Projection"
+              >
+                <Layers className="h-3 w-3" aria-hidden="true" />
+                <span className="hidden sm:inline">Blueprint</span>
+              </button>
+            </div>
+          )}
+
+          <div className="inline-flex border border-[#1d3545] bg-[#040d17]" role="group" aria-label="3D click mode">
             <button
               type="button"
               onClick={() => setInteractionMode("inspect")}
               aria-pressed={interactionMode === "inspect"}
               className={cn(
-                "min-h-8 px-2.5 py-1 uppercase tracking-wider",
+                "min-h-8 px-2.5 py-1 uppercase tracking-wider cursor-pointer",
                 interactionMode === "inspect"
                   ? "bg-[#30d8ec]/20 font-semibold text-[#30d8ec]"
                   : "text-[#9caeba] hover:text-white",
@@ -793,7 +856,7 @@ export function District3D({
               onClick={() => setInteractionMode("chain")}
               aria-pressed={interactionMode === "chain"}
               className={cn(
-                "inline-flex min-h-8 items-center gap-1 border-l border-[#243b4a] px-2.5 py-1 uppercase tracking-wider",
+                "inline-flex min-h-8 items-center gap-1 border-l border-[#1d3545] px-2.5 py-1 uppercase tracking-wider cursor-pointer",
                 interactionMode === "chain"
                   ? "bg-[#ffc367] font-semibold text-[#05131c]"
                   : "text-[#ffc367] hover:bg-[#ffc367]/15",
@@ -809,8 +872,8 @@ export function District3D({
               type="button"
               onClick={onToggleExpanded}
               aria-pressed={expanded}
-              className="inline-flex min-h-8 items-center gap-1 border border-[#30d8ec]/50 bg-[#30d8ec]/12 px-2.5 py-1 uppercase tracking-wider text-[#30d8ec] hover:bg-[#30d8ec] hover:text-[#041019]"
-              title={expanded ? "Return to split hero layout" : "Expand 3D Sanctuary across full page width"}
+              className="inline-flex min-h-8 items-center gap-1 border border-[#30d8ec]/50 bg-[#30d8ec]/12 px-2.5 py-1 uppercase tracking-wider text-[#30d8ec] hover:bg-[#30d8ec] hover:text-[#041019] cursor-pointer"
+              title={expanded ? "Switch to compact stage height" : "Expand 3D Sanctuary stage"}
             >
               {expanded ? <Minimize2 className="h-3 w-3" aria-hidden="true" /> : <Maximize2 className="h-3 w-3" aria-hidden="true" />}
               <span className="hidden sm:inline">{expanded ? "Compact" : "Wide 3D"}</span>
@@ -819,11 +882,13 @@ export function District3D({
         </div>
       </div>
 
-      {/* Main 3D Viewport — Much Larger + Hover-Paused so Towers Never Slip */}
+      {/* Main Volumetric 3D Sanctuary Stage */}
       <div
+        role="region"
+        aria-label="Interactive 3D Sanctuary stage"
         className={cn(
           "relative w-full select-none transition-[height] duration-200",
-          expanded ? "h-[480px] sm:h-[580px] lg:h-[640px]" : "h-[420px] sm:h-[490px] lg:h-[530px]",
+          expanded ? "h-[460px] sm:h-[540px] lg:h-[600px]" : "h-[400px] sm:h-[470px] lg:h-[510px]",
         )}
       >
         <canvas
@@ -832,6 +897,7 @@ export function District3D({
           aria-label="Interactive 3D Sanctuary map showing live resident towers and connected Neural Deep Agentic Studios"
           className={cn(
             "block h-full w-full touch-none",
+            webglActive && "sr-only",
             hoveredId ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
           )}
           onPointerEnter={() => {
@@ -876,34 +942,61 @@ export function District3D({
           }}
         />
 
-        {/* Top-left Status Hint */}
-        <div className="pointer-events-none absolute left-2.5 top-2.5 inline-flex max-w-[70%] items-center gap-1.5 border border-[#29404e] bg-[#06111c]/92 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[#b6c8d4]">
+        {webglActive && (
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center bg-[#030811] font-mono text-xs uppercase tracking-widest text-[#30d8ec]">
+                Initializing 3D Sanctuary Grid…
+              </div>
+            }
+          >
+            <SanctuaryWebGL
+              nodes={nodes}
+              filter={filter}
+              selectedId={selectedId}
+              hoveredId={hoveredId}
+              autoOrbit={autoOrbit}
+              zoom={zoom}
+              expanded={expanded}
+              chainResidentSlugs={chainResidentSlugs}
+              chainStudioNodeId={chainStudioNodeId}
+              interactionMode={interactionMode}
+              onHoverNode={setHoveredId}
+              onSelectNode={handleTowerPick}
+              onAdjustZoom={adjustZoom}
+              onWebGLUnavailable={() => setWebglSupported(false)}
+            />
+          </Suspense>
+        )}
+
+        {/* Top-left Status Hint (clean glass pill) */}
+        <div className="pointer-events-none absolute left-3 top-3 z-20 inline-flex max-w-[68%] items-center gap-1.5 border border-white/15 bg-[#040d17]/82 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[#c5d7e3] backdrop-blur-md">
           <Orbit className="h-3 w-3 shrink-0 text-[#30d8ec]" aria-hidden="true" />
           <span className="truncate">
             {interactionMode === "chain"
-              ? "Chain Mode: Click 1–2 Resident towers + 1 Studio beacon"
+              ? "Chain Mode · Tap 1–2 towers + 1 Studio"
               : hoveredId
-                ? `Locked: ${activeNode.label} — Click to choose`
-                : "Hover pauses spin · Click any tower to choose · Drag to orbit"}
+                ? `${activeNode.label} · Click to inspect`
+                : "Drag to orbit · Click any 3D monolith"}
           </span>
         </div>
 
         {/* Top-right Camera Controls (Zoom +/-, Auto-Orbit Pause, Reset) */}
-        <div className="absolute right-2.5 top-2.5 flex items-center gap-1 font-mono text-[10px]">
+        <div className="absolute right-3 top-3 z-20 flex items-center gap-1 font-mono text-[10px]">
           <button
             type="button"
             onClick={() => setAutoOrbit((v) => !v)}
             aria-pressed={autoOrbit}
-            className="inline-flex min-h-8 items-center gap-1 border border-[#29404e] bg-[#06111c]/92 px-2 py-1 uppercase tracking-wider text-[#b6c8d4] hover:border-[#30d8ec] hover:text-white"
+            className="inline-flex min-h-8 items-center gap-1 border border-white/15 bg-[#040d17]/82 px-2.5 py-1 uppercase tracking-wider text-[#c5d7e3] backdrop-blur-md hover:border-[#30d8ec] hover:text-white cursor-pointer"
             title={autoOrbit ? "Pause idle camera orbit" : "Resume idle camera orbit"}
           >
             {autoOrbit ? <Pause className="h-3 w-3 text-[#30d8ec]" /> : <Play className="h-3 w-3 text-[#ffc367]" />}
-            <span className="hidden sm:inline">{autoOrbit ? "Spin" : "Paused"}</span>
+            <span className="hidden sm:inline">{autoOrbit ? "Orbit" : "Paused"}</span>
           </button>
           <button
             type="button"
             onClick={() => adjustZoom(0.14)}
-            className="inline-flex h-8 w-8 items-center justify-center border border-[#29404e] bg-[#06111c]/92 text-[#eff1e9] hover:border-[#30d8ec] hover:text-[#30d8ec]"
+            className="inline-flex h-8 w-8 items-center justify-center border border-white/15 bg-[#040d17]/82 text-[#eff5f9] backdrop-blur-md hover:border-[#30d8ec] hover:text-[#30d8ec] cursor-pointer"
             aria-label="Zoom in 3D district"
             title="Zoom in"
           >
@@ -912,7 +1005,7 @@ export function District3D({
           <button
             type="button"
             onClick={() => adjustZoom(-0.14)}
-            className="inline-flex h-8 w-8 items-center justify-center border border-[#29404e] bg-[#06111c]/92 text-[#eff1e9] hover:border-[#30d8ec] hover:text-[#30d8ec]"
+            className="inline-flex h-8 w-8 items-center justify-center border border-white/15 bg-[#040d17]/82 text-[#eff5f9] backdrop-blur-md hover:border-[#30d8ec] hover:text-[#30d8ec] cursor-pointer"
             aria-label="Zoom out 3D district"
             title="Zoom out"
           >
@@ -921,7 +1014,7 @@ export function District3D({
           <button
             type="button"
             onClick={resetCamera}
-            className="inline-flex h-8 w-8 items-center justify-center border border-[#29404e] bg-[#06111c]/92 text-[#eff1e9] hover:border-[#30d8ec] hover:text-[#30d8ec]"
+            className="inline-flex h-8 w-8 items-center justify-center border border-white/15 bg-[#040d17]/82 text-[#eff5f9] backdrop-blur-md hover:border-[#30d8ec] hover:text-[#30d8ec] cursor-pointer"
             aria-label="Reset 3D camera view"
             title="Reset view"
           >
@@ -930,8 +1023,8 @@ export function District3D({
         </div>
       </div>
 
-      {/* Interactive Selection & Action Dock */}
-      <div className="border-t border-[#203646] bg-[#081724] p-3.5 sm:p-4">
+      {/* Interactive Selection & Holographic Quick-Ask Dock */}
+      <div className="border-t border-[#193242] bg-gradient-to-b from-[#061320] to-[#040c15] p-4 sm:p-5">
         {/* If Wire Chain mode is active OR user has wired towers, show the Live 3D Chain Tray */}
         {(interactionMode === "chain" || chainResidentSlugs.length > 0) && (
           <div className="mb-3 border border-[#ffc367]/45 bg-[#0d2030] p-3">

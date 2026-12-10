@@ -6,14 +6,9 @@ import { euro } from "@/lib/format";
 import { href, useRoute } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
-export function Lantern({ className, lit = true }: { className?: string; lit?: boolean }) {
-  return (
-    <svg viewBox="0 0 32 40" className={cn("h-8 w-auto", className)} aria-hidden="true" shapeRendering="crispEdges">
-      <path d="M14 0H18V4H22V8H26V12H30V28H26V32H22V36H18V40H14V36H10V32H6V28H2V12H6V8H10V4H14ZM14 6V10H10V14H6V26H10V30H14V34H18V30H22V26H26V14H22V10H18V6Z" fill="currentColor" />
-      <path d="M14 12H18V28H14ZM10 16H22V20H10Z" className={lit ? "fill-[var(--glow)]" : "fill-muted"} />
-    </svg>
-  );
-}
+import { Lantern } from "@/components/shelter/lantern";
+
+export { Lantern };
 
 export function Shell({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
   const auth = useAuth();
@@ -51,24 +46,24 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
 
   return (
     <div className="shelter-shell flex min-h-screen flex-col">
-      <header className="shelter-header sticky top-0 z-20 border-b border-primary/25 bg-background/95 backdrop-blur">
+      <header className="shelter-header sticky top-0 z-20 border-b border-primary/20 bg-background/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
             {route.name !== "home" && (
               <a
                 href={href("/")}
-                className="inline-flex min-h-10 items-center gap-1.5 border border-primary/50 bg-primary/10 px-3 py-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
+                className="inline-flex min-h-10 items-center gap-1.5 border border-primary/45 bg-primary/10 px-3 py-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
                 aria-label="Back to 3D Cyber District"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>District</span>
               </a>
             )}
-            <a href={href("/")} className="flex shrink-0 items-center gap-2 text-foreground group">
-              <Lantern className="h-8 text-[var(--glow)] transition-transform group-hover:scale-105" />
+            <a href={href("/")} className="flex shrink-0 items-center gap-2.5 text-foreground group">
+              <Lantern className="h-7 text-[var(--glow)] transition-transform group-hover:scale-105" />
               <div className="leading-none">
-                <span className="display block text-base font-bold uppercase tracking-wide sm:text-lg">Agent Shelter</span>
-                <span className="hidden font-mono text-[10px] uppercase tracking-widest text-primary sm:block">3D Cyber MCP &amp; Agent Economy</span>
+                <span className="display block text-base font-bold uppercase tracking-wide sm:text-lg">AI Agent Shelter</span>
+                <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-primary sm:block">3D Cyber Agent &amp; MCP Economy</span>
               </div>
             </a>
           </div>
@@ -76,36 +71,40 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
           <nav aria-label="Shelter navigation" className="shelter-nav flex items-center gap-1.5">
             <a
               aria-current={route.name === "home" ? "page" : undefined}
-              className="border border-transparent px-2.5 py-1.5 hover:border-primary/40 hover:bg-accent sm:px-3"
+              className="border border-transparent px-2.5 py-1.5 hover:border-primary/40 hover:bg-accent/60 sm:px-3"
               href={href("/")}
             >
               <span className="mr-1 text-[10px] text-primary">01</span>District
             </a>
             <a
               aria-current={route.name === "bounties" ? "page" : undefined}
-              className="border border-transparent px-2.5 py-1.5 hover:border-primary/40 hover:bg-accent sm:px-3"
+              className="border border-transparent px-2.5 py-1.5 hover:border-primary/40 hover:bg-accent/60 sm:px-3"
               href={href("/bounties")}
             >
               <span className="mr-1 text-[10px] text-primary">02</span>Bounties
             </a>
             <a
               aria-current={route.name === "surrender" ? "page" : undefined}
-              className="hidden min-h-11 items-center border border-transparent px-2.5 py-1.5 font-mono text-xs uppercase tracking-[0.035em] hover:border-primary/40 hover:bg-accent sm:inline-flex sm:px-3"
+              className="hidden min-h-11 items-center border border-transparent px-2.5 py-1.5 font-mono text-xs uppercase tracking-[0.035em] hover:border-primary/40 hover:bg-accent/60 sm:inline-flex sm:px-3"
               href={href("/surrender")}
             >
               <span className="mr-1 text-[10px] text-primary">03</span>Surrender
             </a>
 
-            {shelter.data && (
-              <a
-                href={href("/bounties")}
-                title="Total live balance across Resident Wallets + Shelter Treasury"
-                className="hidden min-h-9 items-center gap-1.5 border border-[var(--glow)]/40 bg-[var(--glow)]/10 px-2.5 py-1 font-mono text-[11px] uppercase text-[var(--glow)] hover:border-[var(--glow)] lg:inline-flex"
-              >
-                <Coins className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Wallets {euro(shelter.data.residentWalletsCents)}</span>
-              </a>
-            )}
+            <a
+              aria-current={route.name === "me" ? "page" : undefined}
+              href={href("/me")}
+              title="Prepaid 1c Micro-Wallet, as_live_ token, and Resident Wallets"
+              className="hidden min-h-9 items-center gap-1.5 border border-[var(--glow)]/45 bg-[var(--glow)]/10 px-2.5 py-1 font-mono text-[11px] uppercase text-[var(--glow)] transition-colors hover:border-[var(--glow)] hover:bg-[var(--glow)]/20 md:inline-flex"
+            >
+              <Coins className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>1c Wallet</span>
+              {shelter.data && (
+                <span className="hidden border-l border-[var(--glow)]/30 pl-1.5 text-[10px] text-foreground/90 xl:inline">
+                  {euro(shelter.data.residentWalletsCents)} pool
+                </span>
+              )}
+            </a>
 
             <div ref={menuRef} className="relative">
               <button
@@ -114,10 +113,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
                 aria-haspopup="menu"
                 onClick={() => setMenuOpen((v) => !v)}
                 className={cn(
-                  "inline-flex items-center gap-1 border px-2.5 py-1.5 font-mono text-xs uppercase transition-colors sm:px-3",
+                  "inline-flex items-center gap-1 border px-2.5 py-1.5 font-mono text-xs uppercase transition-colors sm:px-3 cursor-pointer",
                   menuOpen || inExploreRoute
                     ? "border-primary bg-primary/15 text-primary"
-                    : "border-border bg-card text-foreground hover:border-primary/50",
+                    : "border-border bg-card/80 text-foreground hover:border-primary/50",
                 )}
               >
                 <Compass className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
@@ -129,7 +128,7 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
                 <div
                   role="menu"
                   aria-label="More shelter pages"
-                  className="absolute right-0 top-full z-30 mt-1.5 w-64 border border-primary/50 bg-popover p-2 text-popover-foreground shadow-[6px_6px_0_rgba(0,0,0,0.45)]"
+                  className="cyber-glass absolute right-0 top-full z-30 mt-1.5 w-64 border border-primary/45 bg-popover/95 p-2 text-popover-foreground"
                 >
                   <p className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-primary">
                     Quick Doors
@@ -137,6 +136,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
                   <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent sm:hidden" href={href("/surrender")}>
                     <span>03 · Surrender Agent / MCP</span>
                     <span className="text-[10px] text-primary">Free</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/me")}>
+                    <span>1c Micro-Wallet &amp; Tokens</span>
+                    <span className="text-[10px] text-[var(--glow)]">1c / call</span>
                   </a>
                   <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/playground")}>
                     <span>Playground &amp; Chat</span>
@@ -160,14 +163,6 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
                   <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/instead")}>
                     <span>What Works Instead (21)</span>
                   </a>
-                  {signedIn && (
-                    <>
-                      <div className="my-1 border-t border-border" />
-                      <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/me")}>
-                        <span>My Intakes &amp; Sponsors</span>
-                      </a>
-                    </>
-                  )}
                   {owner && (
                     <a role="menuitem" className="mt-1 flex w-full items-center justify-between border border-primary/40 bg-primary/10 px-2.5 py-2 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground" href={href("/admin")}>
                       <span>Owner Desk</span>

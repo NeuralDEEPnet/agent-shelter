@@ -18,6 +18,7 @@ import {
   SHELTER_PUBLIC_ORIGIN,
 } from "../src/lib/agentic-network";
 import { AgenticNetworkStrip, AgenticStudiosBand } from "../src/components/shelter/agentic-studios-bar";
+import { HolographicWalletCard } from "../src/components/shelter/cyber-tilt-card";
 import { District3D } from "../src/components/shelter/district-3d";
 import { NodeWorkbench } from "../src/components/shelter/node-workbench";
 
@@ -107,7 +108,32 @@ test("3D district layout includes central sanctuary, all 6 connected app beacons
   assert.ok(html.includes("◆ BOUNTIES"));
   assert.ok(html.includes("Wire Chain"));
   assert.ok(html.includes("Wide 3D"));
+  assert.ok(html.includes("WebGL 3D"));
+  assert.ok(html.includes("Blueprint"));
   assert.ok(html.includes("Ask Minute right here — free"));
+
+  const anonWallet = renderToStaticMarkup(
+    createElement(HolographicWalletCard, {
+      signedIn: false,
+      balanceCents: 999,
+      ctaHref: "/me",
+    }),
+  );
+  assert.ok(anonWallet.includes("1c Micro-Calls · Live A2A"));
+  assert.ok(anonWallet.includes("From €0.50"));
+  assert.ok(!anonWallet.includes("€9.99"), "anonymous wallet smart card never leaks private balance");
+
+  const authedWallet = renderToStaticMarkup(
+    createElement(HolographicWalletCard, {
+      signedIn: true,
+      balanceCents: 250,
+      apiTokenPrefix: "as_live_a1b2",
+      ctaHref: "/me",
+    }),
+  );
+  assert.ok(authedWallet.includes("€2.50"));
+  assert.ok(authedWallet.includes("250× 1c calls"));
+  assert.ok(authedWallet.includes("as_live_a1b2"));
 });
 
 test("AgenticNetworkStrip, AgenticStudiosBand, and NodeWorkbench render accessible links and controls", () => {

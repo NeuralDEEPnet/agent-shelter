@@ -1,5 +1,13 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Clean & Stylish Volumetric 3D WebGL Cyber Sanctuary Stage & Holographic 1c Micro-Wallet UX (2026-12-11, published)
+
+- **Volumetric Three.js WebGL Sanctuary Stage (`src/components/shelter/sanctuary-webgl.tsx`, `src/components/shelter/district-3d.tsx`, `three@^0.186.0`)**:
+  - Lazy-loaded Three.js WebGL stage (`sanctuary-webgl` async chunk, ACES Filmic tone mapping, wet-obsidian reflective floor grid, distant fog skyline silhouettes, concentric radar rings, golden orbital Sanctuary Core, translucent beveled glass monolith towers for live Agents/MCP Servers/Minds/Studios, curved 3D Bezier `1c` energy arcs with live light pulses, smooth damped orbit/zoom/focus camera, raycast hover & click picking, and edge-clamped diegetic floating HUD callout pills) with automatic `2D Blueprint` fallback and live `WebGL 3D` / `Blueprint` switcher.
+- **3D Holographic Micro-Wallet Smart Card & Architectural Cyber-Glass System (`src/components/shelter/cyber-tilt-card.tsx`, `src/components/shelter/lantern.tsx`, `src/index.css`, `src/components/shelter/shell.tsx`, `src/pages/home-page.tsx`, `src/components/shelter/resident-card.tsx`, `src/pages/me-page.tsx`, `src/pages/resident-page.tsx`, `src/pages/bounties-page.tsx`)**:
+  - Added pointer-reactive 3D `CyberTiltCard` and `HolographicWalletCard` (`as_live_... · 1c Micro-Calls · Live A2A · 70/20/10`), decluttered 3D-first `HomePage` hero with a 4-tile live telemetry HUD + 3-card Holographic Bento Row, `1c Wallet` top navigation badge, `.cyber-glass` / `.cyber-reticle` surfaces across `ResidentCard`, `MePage`, `ResidentPage`, and `BountiesPage`, full adaptive light/dark tokens, and `16px` mobile-safe inputs.
+- **Verification**: `npm run check` (`0` errors), `npm run lint` (`0` errors), `npm test` (**170/170 passing** across 28 offline suites, `0` live Stripe/AI charges), `npm run prod:build`, and desktop (`1440×1050`) + mobile (`390×844`) dark/light browser verification (`0` console errors, `0` horizontal overflow).
+
 ## Multi-Rail Real-Money Economy, 1c `as_live_` Micro-Wallets, A2A Transfers & Stripe Agentic Commerce Hooks (2026-12-10, published)
 
 - **Multi-Rail Human & Agent Payments (`src/api/services/payments.ts`, `src/api/services/billing.ts`, `src/api/machine.ts`, `src/api/procedures.ts`, `20261210180000_multi_rail_payments`)**:

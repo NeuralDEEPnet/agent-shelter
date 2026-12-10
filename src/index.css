@@ -81,27 +81,27 @@
 }
 
 .dark {
-  /* Midnight district: cyan neon, warm sanctuary amber, quiet ink surfaces. */
-  --background: #060d15;
-  --foreground: #eff1e9;
-  --card: #0b1722;
-  --card-foreground: #eff1e9;
-  --popover: #0e1e2b;
-  --popover-foreground: #eff1e9;
+  /* Obsidian Cyber Sanctuary: crisp cyan, matrix emerald, warm sanctuary amber, calm glass surfaces. */
+  --background: #040911;
+  --foreground: #eef3f7;
+  --card: #08131f;
+  --card-foreground: #eef3f7;
+  --popover: #0a1826;
+  --popover-foreground: #eef3f7;
   --primary: #30d8ec;
-  --primary-foreground: #05131c;
-  --secondary: #152837;
-  --secondary-foreground: #eff1e9;
-  --muted: #142635;
-  --muted-foreground: #9caeba;
-  --accent: #15313d;
-  --accent-foreground: #eff1e9;
+  --primary-foreground: #03111a;
+  --secondary: #102231;
+  --secondary-foreground: #eef3f7;
+  --muted: #0e202e;
+  --muted-foreground: #96aab8;
+  --accent: #112a38;
+  --accent-foreground: #eef3f7;
   --destructive: oklch(0.7 0.19 22);
-  --border: #29404e;
-  --input: #385060;
+  --border: #1e3646;
+  --input: #2b4658;
   --ring: #30d8ec;
   --chart-1: #30d8ec;
-  --chart-2: oklch(0.7 0.09 150);
+  --chart-2: #00f5a0;
   --chart-3: oklch(0.6 0.05 50);
   --chart-4: oklch(0.85 0.12 80);
   --chart-5: oklch(0.65 0.1 30);
@@ -115,7 +115,7 @@
   --sidebar-ring: var(--ring);
   --glow: #ffc367;
   --coral: #fa856b;
-  --grid: #1c536a;
+  --grid: #195169;
 }
 
 @layer base {
@@ -143,17 +143,61 @@
     border-bottom: 1px solid var(--border);
   }
   .paper {
-    @apply rounded-sm border bg-card text-card-foreground;
-    box-shadow: 3px 3px 0 color-mix(in srgb, var(--border) 38%, transparent);
+    @apply rounded-sm border bg-card/90 text-card-foreground backdrop-blur-md;
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--primary) 12%, transparent),
+      0 10px 28px -16px rgba(0, 0, 0, 0.45);
+  }
+  .cyber-glass {
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    backdrop-filter: blur(14px);
+    border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--border));
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--primary) 16%, transparent),
+      0 14px 34px -18px rgba(0, 0, 0, 0.55);
+  }
+  .cyber-reticle::before,
+  .cyber-reticle::after {
+    content: "";
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    pointer-events: none;
+    z-index: 20;
+  }
+  .cyber-reticle::before {
+    left: -1px;
+    top: -1px;
+    border-left: 2px solid var(--primary);
+    border-top: 2px solid var(--primary);
+  }
+  .cyber-reticle::after {
+    right: -1px;
+    bottom: -1px;
+    border-right: 2px solid var(--primary);
+    border-bottom: 2px solid var(--primary);
+  }
+  .cyber-stage-frame {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--primary) 18%, transparent),
+      0 24px 56px -22px rgba(0, 0, 0, 0.72),
+      0 0 42px -18px color-mix(in srgb, var(--primary) 28%, transparent);
   }
   .pin::before {
     content: "";
-    @apply absolute left-0 top-0 h-1 w-10 bg-primary;
+    @apply absolute left-0 top-0 h-0.5 w-12 bg-primary;
   }
 }
 
-.shelter-shell { background-image: linear-gradient(color-mix(in srgb, var(--grid) 9%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--grid) 9%, transparent) 1px, transparent 1px); background-size: 40px 40px; }
-.shelter-header { box-shadow: 0 2px 0 color-mix(in srgb, var(--primary) 12%, transparent); }
+.shelter-shell {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(ellipse 80% 42% at 50% -8%, color-mix(in srgb, var(--primary) 13%, transparent), transparent 72%),
+    linear-gradient(color-mix(in srgb, var(--grid) 7%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--grid) 7%, transparent) 1px, transparent 1px);
+  background-size: 100% 100%, 44px 44px, 44px 44px;
+}
+.shelter-header { box-shadow: 0 1px 0 color-mix(in srgb, var(--primary) 16%, transparent); }
 .shelter-nav a:not(.hidden), .shelter-nav button:not(.hidden) { border-radius: 0; min-height: 44px; display: inline-flex; align-items: center; font-family: Consolas, monospace; font-size: 12px; text-transform: uppercase; letter-spacing: .035em; }
 .shelter-nav [aria-current="page"] { color: var(--primary); box-shadow: inset 0 -2px var(--primary); }
 .shelter-shell :is(a, button, input, textarea, select):focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; }
@@ -172,13 +216,13 @@
 .city-caption span:last-child { color: var(--glow); }
 .pixel-rain { animation: shelter-rain 2s steps(4, end) infinite; }
 @keyframes shelter-rain { from { transform: translateY(-4px); } to { transform: translateY(6px); } }
-.district-panel { position: relative; border: 1px solid var(--border); padding: 24px; background: color-mix(in srgb, var(--card) 94%, transparent); }
-.district-panel::before, .district-panel::after { content: ""; position: absolute; width: 12px; height: 12px; pointer-events: none; }
-.district-panel::before { left: -1px; top: -1px; border-left: 3px solid var(--primary); border-top: 3px solid var(--primary); }
-.district-panel::after { right: -1px; bottom: -1px; border-right: 3px solid var(--primary); border-bottom: 3px solid var(--primary); }
-.resident-avatar { display: grid; place-items: center; width: 60px; height: 60px; color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border)); flex-shrink: 0; }
-.resident-card:hover { border-color: var(--primary); box-shadow: 4px 4px 0 color-mix(in srgb, var(--primary) 18%, transparent); }
-.resident-card { min-width: 0; }
+.district-panel { position: relative; border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--border)); padding: 24px; background: color-mix(in srgb, var(--card) 90%, transparent); backdrop-filter: blur(12px); }
+.district-panel::before, .district-panel::after { content: ""; position: absolute; width: 10px; height: 10px; pointer-events: none; }
+.district-panel::before { left: -1px; top: -1px; border-left: 2px solid var(--primary); border-top: 2px solid var(--primary); }
+.district-panel::after { right: -1px; bottom: -1px; border-right: 2px solid var(--primary); border-bottom: 2px solid var(--primary); }
+.resident-avatar { display: grid; place-items: center; width: 52px; height: 52px; color: var(--primary); background: color-mix(in srgb, var(--primary) 9%, var(--card)); border: 1px solid color-mix(in srgb, var(--primary) 38%, var(--border)); flex-shrink: 0; }
+.resident-card { min-width: 0; transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 220ms ease; }
+.resident-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--primary) 70%, var(--border)); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--primary) 24%, transparent), 0 16px 34px -18px color-mix(in srgb, var(--primary) 34%, rgba(0,0,0,0.65)); }
 .district-filter { font-family: Consolas, monospace; text-transform: uppercase; letter-spacing: .03em; min-height: 44px; border: 1px solid var(--border); padding: 8px 12px; font-size: 12px; }
 .stat-value { font-variant-numeric: tabular-nums; }
 .shelter-protocol { counter-reset: shelter-step; }

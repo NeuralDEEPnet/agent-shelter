@@ -68,14 +68,14 @@ export function ResidentCard({ r, machineOrigin }: { r: ResidentSummary; machine
   return (
     <article
       className={cn(
-        "resident-card pin paper relative flex min-w-0 max-w-full flex-col gap-4 p-5 transition-colors",
+        "resident-card cyber-glass cyber-reticle relative flex min-w-0 max-w-full flex-col gap-3.5 p-5",
         sleeping && "opacity-75 saturate-50",
       )}
     >
       <div className="flex items-center gap-2">
         <KindBadge kind={r.kind} />
         {r.standIn ? <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground" title="A partial re-implementation written by the shelter's operator, not the original package code. State is shared by every caller.">stand-in</span> : r.inHouse && <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground" title="Authored by the shelter's operator; not a rescue.">staff / demo</span>}
-        <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+        <span className="ml-auto flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
           <StatusDot status={r.status} /> {statusLabel(r.status)}
         </span>
       </div>

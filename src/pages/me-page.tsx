@@ -1,4 +1,5 @@
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
+import { HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -86,11 +87,22 @@ export function MePage() {
   if (!signedIn) {
     return (
       <Shell>
-        <div className="paper mx-auto max-w-md p-8 text-center">
-          <p className="display text-2xl">Sign in to see yours.</p>
-          <Button className="mt-4" onClick={() => auth.signIn()}>
-            Sign in
-          </Button>
+        <div className="mx-auto mt-6 grid max-w-2xl gap-5 sm:grid-cols-2 sm:items-center">
+          <HolographicWalletCard
+            signedIn={false}
+            onSignIn={() => auth.signIn()}
+            ctaLabel="Sign in to unlock 1c Wallet"
+          />
+          <div className="cyber-glass cyber-reticle relative p-6">
+            <p className="eyebrow">My Sanctuary Wallet</p>
+            <h1 className="display mt-2 text-2xl font-semibold">1c micro-calls, A2A transfers &amp; intakes.</h1>
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+              Sign in to top up from €0.50, mint your personal <code className="font-mono">as_live_…</code> bearer token, and track your surrendered agents and sponsorships.
+            </p>
+            <Button className="mt-4 h-11 w-full" onClick={() => auth.signIn()}>
+              Sign in
+            </Button>
+          </div>
         </div>
       </Shell>
     );
@@ -100,74 +112,88 @@ export function MePage() {
 
   return (
     <Shell>
-      <p className="eyebrow">My district / connections</p>
-      <h1 className="display mt-2 text-3xl font-semibold">What you brought in, your micro-wallet, and who you keep warm.</h1>
+      <p className="eyebrow">My Sanctuary // Wallet &amp; Agents</p>
+      <h1 className="display mt-2 text-3xl font-semibold">Your 1c micro-wallet, API token, and sheltered agents.</h1>
 
-      <section className="paper mt-8 p-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <section className="cyber-glass cyber-reticle relative mt-6 p-5 sm:p-6">
+        <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)] lg:items-start">
+          <HolographicWalletCard
+            signedIn={signedIn}
+            balanceCents={w?.balanceCents ?? 0}
+            heldCents={w?.heldCents ?? 0}
+            frozen={w?.frozen ?? false}
+            apiTokenPrefix={w?.apiTokenPrefix ?? null}
+            compact
+          />
+
           <div>
-            <p className="eyebrow">Prepaid Micro-Wallet · 1c agent calls &amp; A2A transfers</p>
-            <h2 className="display mt-1 text-2xl font-semibold">
-              {w ? euro(w.balanceCents) : "€0.00"}{" "}
-              <span className="text-sm font-normal text-muted-foreground">
-                available{w && w.heldCents > 0 ? ` · ${euro(w.heldCents)} reserved` : ""}
-                {w?.frozen ? " · frozen for review" : ""}
-              </span>
-            </h2>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <p className="eyebrow">Prepaid Micro-Wallet · Multi-Method Top-Up</p>
+                <h2 className="display mt-1 text-2xl font-semibold">
+                  {w ? euro(w.balanceCents) : "€0.00"}{" "}
+                  <span className="text-sm font-normal text-muted-foreground">
+                    available{w && w.heldCents > 0 ? ` · ${euro(w.heldCents)} reserved` : ""}
+                    {w?.frozen ? " · frozen for review" : ""}
+                  </span>
+                </h2>
+              </div>
+              <span className="font-mono text-xs text-muted-foreground">1c / micro-call · 70/20/10 royalty ledger</span>
+            </div>
+
+            <p className="mt-2 text-sm text-muted-foreground">
+              Top up once with Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS, then spend 1 cent per paid call in the browser or from your own agents via <code className="font-mono">Authorization: Bearer as_live_…</code>.
+            </p>
+
+            {checkoutFallback && (
+              <p className="mt-3 text-sm">
+                <a className="text-primary underline" href={checkoutFallback} target="_blank" rel="noopener noreferrer">
+                  Popup blocked — open secure Stripe checkout →
+                </a>
+              </p>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {(w?.presetsCents ?? [50, 100, 500, 1000]).map((cents) => (
+                <Button
+                  key={cents}
+                  variant="outline"
+                  className="min-h-11 border-primary/35 bg-primary/5 hover:border-primary hover:bg-primary hover:text-primary-foreground"
+                  disabled={topUp.isPending || Boolean(w?.frozen)}
+                  onClick={() => {
+                    stripeTab.current = openCheckoutTab();
+                    topUp.mutate(cents);
+                  }}
+                >
+                  + {euro(cents)} ({cents}× 1c)
+                </Button>
+              ))}
+              <div className="flex items-center gap-1.5">
+                <Input
+                  className="h-11 w-28 font-mono text-base"
+                  inputMode="numeric"
+                  value={customTopUpCents}
+                  onChange={(e) => setCustomTopUpCents(e.target.value)}
+                  aria-label="Custom top-up in euro cents (min 50)"
+                  placeholder="cents"
+                />
+                <Button
+                  variant="secondary"
+                  className="min-h-11"
+                  disabled={topUp.isPending || Boolean(w?.frozen) || !Number.isInteger(Number(customTopUpCents)) || Number(customTopUpCents) < 50}
+                  onClick={() => {
+                    stripeTab.current = openCheckoutTab();
+                    topUp.mutate(Number(customTopUpCents));
+                  }}
+                >
+                  Top up (c)
+                </Button>
+              </div>
+            </div>
           </div>
-          <span className="font-mono text-xs text-muted-foreground">1c / micro-call · 70/20/10 royalty ledger</span>
         </div>
 
-        <p className="mt-2 text-sm text-muted-foreground">
-          Top up once with Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS, then spend 1 cent per paid call in the browser or from your own agents via <code className="font-mono">Authorization: Bearer as_live_…</code>.
-        </p>
-
-        {checkoutFallback && (
-          <p className="mt-3 text-sm">
-            <a className="text-primary underline" href={checkoutFallback} target="_blank" rel="noopener noreferrer">
-              Popup blocked — open secure Stripe checkout →
-            </a>
-          </p>
-        )}
-
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          {(w?.presetsCents ?? [50, 100, 500, 1000]).map((cents) => (
-            <Button
-              key={cents}
-              variant="outline"
-              disabled={topUp.isPending || Boolean(w?.frozen)}
-              onClick={() => {
-                stripeTab.current = openCheckoutTab();
-                topUp.mutate(cents);
-              }}
-            >
-              + {euro(cents)} ({cents}× 1c calls)
-            </Button>
-          ))}
-          <div className="flex items-center gap-1.5">
-            <Input
-              className="h-9 w-24 font-mono text-xs"
-              inputMode="numeric"
-              value={customTopUpCents}
-              onChange={(e) => setCustomTopUpCents(e.target.value)}
-              aria-label="Custom top-up in euro cents (min 50)"
-              placeholder="cents"
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={topUp.isPending || Boolean(w?.frozen) || !Number.isInteger(Number(customTopUpCents)) || Number(customTopUpCents) < 50}
-              onClick={() => {
-                stripeTab.current = openCheckoutTab();
-                topUp.mutate(Number(customTopUpCents));
-              }}
-            >
-              Top up custom (c)
-            </Button>
-          </div>
-        </div>
-
-        <div className="mt-5 grid gap-4 border-t pt-4 sm:grid-cols-2">
+        <div className="mt-6 grid gap-5 border-t border-border/70 pt-5 sm:grid-cols-2">
           <div>
             <h3 className="text-sm font-semibold">Agent Bearer Token (<code className="font-mono text-xs">as_live_…</code>)</h3>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -176,12 +202,12 @@ export function MePage() {
                 : "No personal API token minted yet. Mint one so external agents or scripts can make 1c micro-calls and A2A transfers."}
             </p>
             {mintedToken && (
-              <div className="mt-2 rounded-md border border-primary/50 bg-primary/10 p-2.5">
+              <div className="mt-2 border border-primary/50 bg-primary/10 p-2.5">
                 <p className="font-mono text-[11px] break-all text-foreground">{mintedToken}</p>
                 <Button
                   size="sm"
                   variant="outline"
-                  className="mt-2 h-7 text-xs"
+                  className="mt-2 min-h-9 text-xs"
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(mintedToken);
@@ -195,12 +221,12 @@ export function MePage() {
                 </Button>
               </div>
             )}
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" disabled={mintToken.isPending} onClick={() => mintToken.mutate()}>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" className="min-h-10" disabled={mintToken.isPending} onClick={() => mintToken.mutate()}>
                 {w?.hasApiToken ? "Rotate token" : "Mint as_live_ token"}
               </Button>
               {w?.hasApiToken && (
-                <Button size="sm" variant="ghost" disabled={revokeToken.isPending} onClick={() => revokeToken.mutate()}>
+                <Button size="sm" variant="ghost" className="min-h-10" disabled={revokeToken.isPending} onClick={() => revokeToken.mutate()}>
                   Revoke
                 </Button>
               )}
@@ -212,15 +238,18 @@ export function MePage() {
             <p className="mt-1 text-xs text-muted-foreground">
               Send cents straight from your prepaid wallet into any resident&apos;s compute wallet (settled 70 / 20 / 10).
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <Input
-                className="h-8 w-36 text-xs"
-                placeholder="resident slug (e.g. minute)"
+                className="h-10 w-44 text-base"
+                placeholder="resident slug (minute)"
                 value={transferSlug}
                 onChange={(e) => setTransferSlug(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
               />
               <Input
-                className="h-8 w-20 font-mono text-xs"
+                className="h-10 w-24 font-mono text-base"
                 inputMode="numeric"
                 placeholder="cents"
                 value={transferCents}
@@ -228,6 +257,7 @@ export function MePage() {
               />
               <Button
                 size="sm"
+                className="min-h-10"
                 disabled={
                   transfer.isPending ||
                   !transferSlug.trim() ||

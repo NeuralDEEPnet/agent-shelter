@@ -45,10 +45,10 @@
     "prod": "dotenv -e .env.production -- run-s prod:free-ports && dotenv -e .env.production -- run-p prod:vite prod:api"
   },
   "dependencies": {
-    "@adaptive-ai/aibeing-neuraldeepnet": "*",
-    "@adaptive-ai/sketchmonkey-neuraldeepnet": "*",
     "@adaptive-ai/3dj-neuraldeepnet": "*",
+    "@adaptive-ai/aibeing-neuraldeepnet": "*",
     "@adaptive-ai/sdk": "0.1.44",
+    "@adaptive-ai/sketchmonkey-neuraldeepnet": "*",
     "@hono/node-server": "^2.0.11",
     "@hookform/resolvers": "5.1.1",
     "@neuraldeep/model-router": "file:./packages/model-router",
@@ -109,6 +109,7 @@
     "superjson": "^2.2.2",
     "tailwind-merge": "^3.3.1",
     "tailwindcss": "^4.1.11",
+    "three": "^0.186.1",
     "typed-rpc": "^6.1.1",
     "vaul": "^1.1.2",
     "zod": "^4.0.5"
@@ -124,6 +125,7 @@
     "@types/node": "^24.0.14",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
+    "@types/three": "^0.186.0",
     "@vitejs/plugin-react": "^4.6.0",
     "dotenv-cli": "^11.0.0",
     "dts-bundle-generator": "^9.5.1",
