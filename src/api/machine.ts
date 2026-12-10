@@ -17,6 +17,7 @@ import { packageInstallLine, packageRegistryUrl, SURRENDER_AGREEMENT, SURRENDER_
 import { createMcpClient, McpError } from "@/api/services/mcpClient";
 import type { McpFetch } from "@/api/services/mcpClient";
 import { checkPackage, rescueLinks } from "@/api/services/rescue-check";
+import { recordFunnel } from "@/api/services/funnel";
 import { callerKey, freeQuestionsPerDay, freeQuotaRefund, freeQuotaTake } from "@/api/services/free-tier";
 import { commonsFeed, commonsStats } from "@/api/services/commons";
 import { getResidentHeredity } from "@/api/services/evolution";
@@ -728,7 +729,7 @@ async function mcpToolCall(
   const origin = servingOrigin();
   if (name.includes(PROXY_TOOL_SEP)) return callProxiedTool(name, args, caller);
   if (name === "surrender") {
-    const out = await submitIntake(args, { surrenderedBy: null, actor: "agent", enqueue: deps.enqueueScreen });
+    const out = await submitIntake(args, { surrenderedBy: null, actor: "agent", enqueue: deps.enqueueScreen, door: "mcp" });
     if (!out.ok) return { text: JSON.stringify({ accepted: false, reason: out.reason, detail: out.detail, checks: out.checks ?? [] }), isError: true };
     return { text: JSON.stringify({ accepted: true, residentId: out.residentId, slug: out.slug, status: out.status, resume: residentPageUrl(out.slug, origin), next: "Screening runs now (12 behavioural probes). A clean, fully screened intake is approved automatically; uncertain ones wait for the owner. The résumé page is live already; poll get_resident for the status.", checks: out.checks }) };
   }
@@ -739,6 +740,7 @@ async function mcpToolCall(
       caller,
       byoGeminiKey: opts?.byoGeminiKey,
     });
+    await recordFunnel({ event: "ask", outcome: out.ok ? "ok" : out.code, door: "mcp", caller });
     if (!out.ok) return { text: JSON.stringify({ answered: false, code: out.code, detail: out.detail, retryAfterSeconds: out.retryAfter ?? null, more: out.more ?? null }), isError: true };
     return {
       text: JSON.stringify({
@@ -1014,12 +1016,12 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     }
     const wait = challengeLimiter.hit(`surrender:${clientAddress(c.req.raw)}`);
     if (wait !== null) return problems.tooMany(wait);
-    const out = await submitIntake(raw, { surrenderedBy: null, actor: "agent", enqueue: deps.enqueueScreen });
+    const out = await submitIntake(raw, { surrenderedBy: null, actor: "agent", enqueue: deps.enqueueScreen, door: c.req.header("x-shelter-door") === "github" ? "github" : "http", caller: callerKey(c.req.raw) });
     if (!out.ok) {
       if (out.reason === "paused") return problems.capacity(out.detail, 3600);
       return problems.invalid(out.detail, { checks: out.checks ?? [] });
     }
-    return c.json({ accepted: true, residentId: out.residentId, slug: out.slug, status: out.status, checks: out.checks, resume: residentPageUrl(out.slug) }, 201);
+    return c.json({ accepted: true, residentId: out.residentId, slug: out.slug, status: out.status, checks: out.checks, resume: residentPageUrl(out.slug), next: `Screening usually takes a few minutes. The page at "resume" shows the status as it changes; the MCP tool get_resident with slug "${out.slug}" returns it as JSON. A clean screening is approved without a human; anything held waits for the owner.` }, 201);
   });
 
   // ── Bounty board (HTTP): read it, read one, propose one ───────────────────
@@ -1143,6 +1145,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     if (wait !== null) return problems.tooMany(wait);
     const byoGeminiKey = c.req.header("x-gemini-api-key") ?? c.req.header("X-Gemini-Api-Key") ?? null;
     const out = await askResident({ slug: c.req.param("slug"), question, caller: callerKey(c.req.raw), byoGeminiKey });
+    await recordFunnel({ event: "ask", outcome: out.ok ? "ok" : out.code, door: "http", caller: callerKey(c.req.raw) });
     if (!out.ok) {
       const headers: Record<string, string> = out.retryAfter ? { "retry-after": String(out.retryAfter) } : {};
       return problem(out.status, out.code, out.status === 429 ? "Free questions used up" : out.status === 404 ? "No such resident" : "Not answered", out.detail, { more: out.more ?? null }, headers);
@@ -1200,6 +1203,8 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     const product = hireProduct(resident);
     const scope = `${PATHS.hire}/${resident.slug}`;
     const outcome = await mp.charge({ product, scope, meta: { residentId: resident.id, slug: resident.slug } }, c.req.raw);
+    // A challenge that is never paid is the demand side's refused attempt; a paid one is the conversion.
+    await recordFunnel({ event: "hire", outcome: outcome.kind === "paid" ? "paid" : "challenged", door: "http", caller: callerKey(c.req.raw), residentId: resident.id });
     if (outcome.kind !== "paid") return outcome.response;
 
     if (resident.status === "hibernated") await wakeResident(resident.id, "system", `Woken by a paid question (${outcome.reference}).`);

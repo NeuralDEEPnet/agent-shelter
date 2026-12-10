@@ -469,8 +469,25 @@ model DailyUsage {
   unitsSpent Int      @default(0)
   refunds    Int      @default(0)
   injections Int      @default(0)
+  /// Units the shelter spent screening this resident at the door. Not part of `unitsSpent`: the demand ceiling does not count them.
+  screeningUnits Int  @default(0)
 
   @@unique([day, residentId])
+}
+
+/// One step somebody took at a door: a surrender tried, a question asked, a payment challenged. Append-only,
+/// written best-effort, never read on a request path. `caller` is a salted hash, never an address.
+model FunnelEvent {
+  id         String   @id @default(cuid())
+  event      String // surrender | ask | hire
+  outcome    String // ok | invalid | refused | paused | quota | capacity | challenged | paid | ...
+  door       String // web | http | mcp | github
+  caller     String?
+  residentId String?
+  createdAt  DateTime @default(now())
+
+  @@index([event, createdAt])
+  @@index([residentId, createdAt])
 }
 
 /// Owner approval of a graveyard-outreach draft (docs/outreach/outreach.json).

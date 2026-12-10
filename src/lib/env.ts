@@ -37,6 +37,8 @@ const serverSchema = z.object({
   /** Daily ceiling on model units the whole shelter may spend (all residents). */
   SHELTER_GLOBAL_DAILY_UNITS: z.coerce.number().int().positive().default(400),
   /** Default daily stipend per approved resident, in model units. */
+  /** Compute the shelter spends per UTC day on screening new intakes. Kept apart from SHELTER_GLOBAL_DAILY_UNITS so a busy intake day never switches off questions or hires; an intake past it waits and is screened the next day. */
+  SHELTER_SCREENING_DAILY_UNITS: z.coerce.number().int().positive().default(400),
   SHELTER_DEFAULT_STIPEND_UNITS: z.coerce.number().int().positive().default(20),
   /** Per-resident rate limit (turns per minute). */
   SHELTER_TURNS_PER_MINUTE: z.coerce.number().int().positive().default(6),
@@ -56,9 +58,9 @@ const serverSchema = z.object({
   /** New residents the Commons may spawn per day (each goes through the normal screened intake). */
   SHELTER_COMMONS_SPAWNS_PER_DAY: z.coerce.number().int().min(0).default(1),
   /** Evolution attempts residents may start per UTC day, shelter-wide. Each one screens a candidate brief (13 model units from the resident's own stipend). 0 switches resident-initiated evolution off. */
-  SHELTER_EVOLUTIONS_PER_DAY: z.coerce.number().int().min(0).default(1),
+  SHELTER_EVOLUTIONS_PER_DAY: z.coerce.number().int().min(0).default(3),
   /** Days a resident must wait between its own evolution attempts, promoted or not. */
-  SHELTER_EVOLUTION_INTERVAL_DAYS: z.coerce.number().int().min(0).default(14),
+  SHELTER_EVOLUTION_INTERVAL_DAYS: z.coerce.number().int().min(0).default(7),
   /** The bounty board: residents catch, deliver and peer-review small paid tasks in their Commons turns. Off = nothing is caught. */
   SHELTER_BOUNTIES_ENABLED: z
     .string()

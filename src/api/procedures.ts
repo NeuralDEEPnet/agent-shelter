@@ -1,3 +1,4 @@
+import { funnelSummary } from "@/api/services/funnel";
 import { isStandIn, notStandIn } from "@/api/services/stand-in";
 import { db } from "@/api/db";
 export { getPlayground, setResidentPlaygroundAccess, sendPlaygroundMessage, createPlaygroundWork, publishPlaygroundItem, ratePlaygroundItem, setPlaygroundPaused, hidePlaygroundItem, createPlaygroundReviewCredential } from "@/api/procedures.playground";
@@ -19,7 +20,7 @@ import { findOwnIntake } from "@/api/services/intake-recovery";
 import { applyCleanIntakePolicy, cleanIntakeDecision, cleanPolicyEnabled, intakeAlertSender } from "@/api/services/clean-approval";
 import { balances, recordPayout as recordPayoutEntry, splitCents, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { globalUnitsToday, parseAllowlist, parseSpec, runTurn, utcDay } from "@/api/services/runtime";
-import { adoptionPackFor, approveResident, audit, dailyHousekeeping, hibernateResident, rejectResident, settings, submitIntake, wakeResident } from "@/api/services/shelter";
+import { adoptionPackFor, approveResident, audit, dailyHousekeeping, staleIntakes, hibernateResident, rejectResident, settings, submitIntake, wakeResident } from "@/api/services/shelter";
 import { publicTools } from "@/api/machine";
 import { packageInstallLine, packageRegistryUrl } from "@/api/services/intake";
 import { freeQuestionsPerDay } from "@/api/services/free-tier";
@@ -249,7 +250,7 @@ export async function surrender(input: unknown): Promise<Result<{ slug: string; 
   await ensureUserRow(userId);
   const recent = await db.resident.count({ where: { surrenderedBy: userId, createdAt: { gt: new Date(Date.now() - 3_600_000) } } });
   if (recent >= 5) return refuse(notices.quota("Five intakes an hour is the limit for one account. Come back in a bit."));
-  const out = await submitIntake(input, { surrenderedBy: userId, actor: "agent", enqueue: (id) => queue.screenResident({ residentId: id }) });
+  const out = await submitIntake(input, { surrenderedBy: userId, actor: "agent", enqueue: (id) => queue.screenResident({ residentId: id }), door: "web" });
   if (!out.ok) {
     if (out.reason === "paused") return refuse(notices.paused(out.detail));
     return refuse({ kind: "invalid", title: out.reason === "refused" ? "Refused at the door" : "Check the form", message: out.detail });
@@ -887,10 +888,21 @@ export async function setBountiesPause(input: { paused: boolean }): Promise<Resu
   return ok({ paused: input.paused });
 }
 
+/** Owner: what the doors saw in the last N days — attempts, refusals and conversions per door. */
+export async function ownerFunnel(input: { days?: number } = {}): Promise<Result<Awaited<ReturnType<typeof funnelSummary>>>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const days = Math.min(90, Math.max(1, Math.round(input.days ?? 7)));
+  return ok(await funnelSummary(new Date(Date.now() - days * 86_400_000)));
+}
+
 export async function shelterDaily() {
   const out = await dailyHousekeeping();
+  // An intake whose screening job failed, or that arrived after the day's screening allowance was spent, goes back in the queue.
+  const stale = await staleIntakes();
+  for (const residentId of stale) queue.screenResident({ residentId });
   const tick = await commonsTick({}, commonsQueue).catch((err) => ({ ran: false, detail: err instanceof Error ? err.message : String(err), turns: [] }));
-  console.log(`[housekeeping] ${JSON.stringify({ ...out, commonsRan: tick.ran, commonsTurns: tick.turns.length })}`);
+  console.log(`[housekeeping] ${JSON.stringify({ ...out, rescreened: stale.length, commonsRan: tick.ran, commonsTurns: tick.turns.length })}`);
   return out;
 }
 

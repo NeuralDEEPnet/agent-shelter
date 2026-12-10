@@ -7,7 +7,7 @@
     "url": "https://neuraldeep.net"
   },
   "iconUrl": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/favicon.png",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "schemaVersion": "shelter-discovery/2",
   "cardType": "custom-machine-service-discovery",
   "a2aSupported": false,
