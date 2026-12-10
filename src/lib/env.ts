@@ -39,6 +39,8 @@ const serverSchema = z.object({
   /** Default daily stipend per approved resident, in model units. */
   /** Compute the shelter spends per UTC day on screening new intakes. Kept apart from SHELTER_GLOBAL_DAILY_UNITS so a busy intake day never switches off questions or hires; an intake past it waits and is screened the next day. */
   SHELTER_SCREENING_DAILY_UNITS: z.coerce.number().int().positive().default(400),
+  /** The least a creator can ask to be paid out, in euro cents. Below it a transfer costs more than it carries. */
+  SHELTER_PAYOUT_MIN_CENTS: z.coerce.number().int().positive().default(500),
   SHELTER_DEFAULT_STIPEND_UNITS: z.coerce.number().int().positive().default(20),
   /** Per-resident rate limit (turns per minute). */
   SHELTER_TURNS_PER_MINUTE: z.coerce.number().int().positive().default(6),

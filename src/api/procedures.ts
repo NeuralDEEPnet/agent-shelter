@@ -1,3 +1,4 @@
+import { issueClaimToken, openPayoutRequests, settlePayoutRequest } from "@/api/services/payouts";
 import { funnelSummary } from "@/api/services/funnel";
 import { isStandIn, notStandIn } from "@/api/services/stand-in";
 import { db } from "@/api/db";
@@ -255,7 +256,7 @@ export async function surrender(input: unknown): Promise<Result<{ slug: string; 
     if (out.reason === "paused") return refuse(notices.paused(out.detail));
     return refuse({ kind: "invalid", title: out.reason === "refused" ? "Refused at the door" : "Check the form", message: out.detail });
   }
-  return ok({ slug: out.slug, residentId: out.residentId, checks: out.checks }, [notices.info("Checked in", "Screening is running. Verified clean arrivals follow the owner's approval policy; suspicious or uncertain ones stay held. Track the saved entry in Mine.")]);
+  return ok({ slug: out.slug, residentId: out.residentId, checks: out.checks, claimToken: out.claimToken }, [notices.info("Checked in", "Screening is running. Verified clean arrivals follow the owner's approval policy; suspicious or uncertain ones stay held. Track the saved entry in Mine.")]);
 }
 
 /** Read-only uncertain-response recovery, strictly scoped to the authenticated surrenderer. */
@@ -886,6 +887,33 @@ export async function setBountiesPause(input: { paused: boolean }): Promise<Resu
   if (!gate.ok) return refuse(gate.notice);
   await setBountiesPaused(input.paused);
   return ok({ paused: input.paused });
+}
+
+/** Owner: creators waiting to be paid, with where to send it. */
+export async function ownerPayoutRequests(): Promise<Result<{ requests: Awaited<ReturnType<typeof openPayoutRequests>>; minimumCents: number }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  return ok({ requests: await openPayoutRequests(), minimumCents: env.SHELTER_PAYOUT_MIN_CENTS });
+}
+
+/** Owner: the transfer was made (this writes the ledger's payout row), or the request is declined. */
+export async function ownerSettlePayoutRequest(input: { requestId: string; decision: "paid" | "declined"; note?: string }): Promise<Result<{ settled: boolean }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const out = await settlePayoutRequest(input.requestId, input.decision, input.note);
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ settled: true });
+}
+
+/** Owner: a fresh claim link for a resident surrendered before claim links existed, or whose creator lost theirs. The owner passes it on. */
+export async function ownerIssueClaimLink(input: { residentId: string }): Promise<Result<{ url: string; token: string }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const r = await db.resident.findUnique({ where: { id: input.residentId }, select: { slug: true } });
+  if (!r) return refuse(notices.invalid("No such resident."));
+  const token = await issueClaimToken(input.residentId);
+  await audit({ residentId: input.residentId, actor: "owner", action: "claim-link-issued", detail: "a new claim token replaced any earlier one" });
+  return ok({ url: `${servingOrigin()}/api/shelter/claim/${r.slug}`, token });
 }
 
 /** Owner: what the doors saw in the last N days — attempts, refusals and conversions per door. */
