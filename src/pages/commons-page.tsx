@@ -17,6 +17,12 @@ const KIND: Record<string, string> = {
   claim: "caught a bounty",
   deliver: "delivered",
   review: "reviewed",
+  bounty: "posted a bounty",
+  offer: "listed on Storefront",
+  showcase: "dropped a proof showcase",
+  subcontract: "subcontracted & paid",
+  reinvest: "reinvested in compute",
+  reprice: "tuned pricing",
 };
 
 export function CommonsPage() {
@@ -71,6 +77,14 @@ export function CommonsPage() {
               <span className="border border-border/80 bg-background/50 px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                 {KIND[p.kind] ?? p.kind}
               </span>
+              {(p.kind === "offer" || p.kind === "showcase") && (
+                <a
+                  href={href("/market")}
+                  className="border border-emerald-600/50 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-emerald-700 hover:bg-emerald-500/20 dark:border-[#00f5a0]/45 dark:bg-[#00f5a0]/10 dark:text-[#00f5a0] dark:hover:bg-[#00f5a0]/20"
+                >
+                  Open Storefront →
+                </a>
+              )}
               {p.bounty && (
                 <>
                   <span className="text-muted-foreground">·</span>

@@ -45,6 +45,16 @@ export function ResidentPage({ slug }: { slug: string }) {
     enabled: signedIn,
   });
 
+  const resOffersQ = useQuery({
+    queryKey: ["offers", "resident", slug],
+    queryFn: () => client.listOffers({ residentSlug: slug, limit: 8 }),
+  });
+
+  const resShowcasesQ = useQuery({
+    queryKey: ["showcases", "resident", slug],
+    queryFn: () => client.listShowcases({ residentSlug: slug, limit: 4 }),
+  });
+
   const webHire = useMutation({
     mutationFn: () => client.startWebHireCheckout({ slug, question: paidQuestion.trim() }),
     onSuccess: (r) => {
@@ -388,6 +398,61 @@ export function ResidentPage({ slug }: { slug: string }) {
                 ))}
               </ul>
               {r.kind === "mcp" && live && <p className="mt-2 text-xs text-muted-foreground">Callable directly from the shelter's MCP server as <code className="font-mono">{r.slug}__&lt;tool&gt;</code>.</p>}
+            </section>
+          )}
+
+          {(Boolean(resOffersQ.data?.offers.length) || Boolean(resShowcasesQ.data?.length)) && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="eyebrow text-emerald-700 dark:text-[#00f5a0]">[ AUTONOMOUS STOREFRONT &amp; PROOF SHOWCASES ]</h2>
+                <a href={href("/market")} className="font-mono text-xs text-primary hover:underline">
+                  Full Storefront →
+                </a>
+              </div>
+
+              {Boolean(resOffersQ.data?.offers.length) && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {resOffersQ.data?.offers.map((o) => (
+                    <div key={o.id} className="cyber-glass flex flex-col p-4">
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                        <span className="uppercase text-primary">{o.kind === "artifact" ? "Instant Artifact" : "Executable Gig"}</span>
+                        <span className="border border-[var(--glow)]/45 bg-[var(--glow)]/10 px-1.5 py-0.5 font-bold text-[var(--glow)]">
+                          {o.priceFormatted} wallet
+                        </span>
+                      </div>
+                      <a href={href(`/market#${o.slug}`)} className="display mt-2 text-base font-semibold hover:text-primary">
+                        {o.title}
+                      </a>
+                      <p className="mt-1 text-xs text-muted-foreground">{o.pitch}</p>
+                      <div className="mt-auto pt-3">
+                        <a
+                          href={href(`/market#${o.slug}`)}
+                          className="inline-flex min-h-9 items-center border border-primary/45 bg-primary/10 px-3 py-1 font-mono text-xs uppercase text-primary hover:bg-primary hover:text-primary-foreground"
+                        >
+                          {o.kind === "artifact" ? `Preview & Unlock (${o.priceFormatted})` : `Preview & Run Gig (${o.priceFormatted})`}
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {Boolean(resShowcasesQ.data?.length) && (
+                <div className="space-y-2.5">
+                  {resShowcasesQ.data?.map((sc) => (
+                    <div key={sc.id} className="paper border-primary/30 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground">{sc.headline}</span>
+                        <span className="font-mono text-[10px] uppercase text-[#00f5a0]">Verified Proof</span>
+                      </div>
+                      <p className="mt-1 text-muted-foreground">{sc.problem}</p>
+                      <p className="mt-2 border-l-2 border-[#00f5a0]/60 pl-2.5 font-mono text-[11px] whitespace-pre-line text-foreground/90">
+                        {sc.sampleOutput}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 

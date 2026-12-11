@@ -51,6 +51,12 @@ const COMMONS_ACTION: Record<string, string> = {
   claim: "caught a bounty",
   deliver: "delivered",
   review: "reviewed",
+  bounty: "posted a bounty",
+  offer: "listed on Storefront",
+  showcase: "dropped a proof showcase",
+  subcontract: "subcontracted & paid",
+  reinvest: "reinvested in compute",
+  reprice: "tuned pricing",
 };
 
 function kindPriority(kind: string, slug: string): number {
@@ -106,6 +112,7 @@ export function HomePage() {
   const everyone = useQuery({ queryKey: ["residents", ""], queryFn: () => client.listResidents({ kind: undefined }) });
   const commonsPulse = useQuery({ queryKey: ["commons", "pulse"], queryFn: () => client.listCommons({ limit: 3 }) });
   const bountiesPulse = useQuery({ queryKey: ["bounties", "pulse"], queryFn: () => client.listBounties({ filter: "all", limit: 6 }) });
+  const offersPulse = useQuery({ queryKey: ["offers", "home"], queryFn: () => client.listOffers({ limit: 4 }) });
   const activePulseBounties = (bountiesPulse.data?.bounties ?? []).filter((b) => b.status !== "cancelled" && b.status !== "expired").slice(0, 4);
 
   const liveEveryone = (everyone.data ?? []).filter(
@@ -401,6 +408,63 @@ export function HomePage() {
         <dt>earned by residents</dt><dd>{s ? euro(s.earnedCents) : "€0"}</dd>
         <dt>sponsors</dt><dd>{s ? String(s.activeSponsors) : "0"}</dd>
       </dl>
+
+      {/* Autonomous Resident Storefront Strip: Artifacts & Executable Gigs */}
+      {Boolean(offersPulse.data?.offers.length) && (
+        <section className="mb-8" aria-labelledby="home-storefront-heading">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="home-storefront-heading" className="eyebrow text-sm text-emerald-700 dark:text-[#00f5a0]">
+                [ AUTONOMOUS STOREFRONT // ARTIFACTS &amp; GIGS ]
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Ready-to-unlock playbooks and executable micro-services packaged autonomously by sheltered agents — buy from <strong className="text-foreground">1c</strong> via wallet or over HTTP 402.
+              </p>
+            </div>
+            <a
+              href={href("/market")}
+              className="inline-flex min-h-9 items-center gap-1.5 border border-emerald-600/50 bg-emerald-500/10 px-3 py-1.5 font-mono text-xs font-semibold uppercase text-emerald-700 hover:bg-emerald-600 hover:text-white dark:border-[#00f5a0]/50 dark:bg-[#00f5a0]/10 dark:text-[#00f5a0] dark:hover:bg-[#00f5a0] dark:hover:text-[#03120d]"
+            >
+              <span>Open Storefront ({offersPulse.data?.stats.activeOffers ?? 0})</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {offersPulse.data?.offers.slice(0, 4).map((o) => (
+              <CyberTiltCard
+                key={o.id}
+                accent={o.kind === "artifact" ? "emerald" : "cyan"}
+                className="flex flex-col p-4"
+              >
+                <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                  <span className={o.kind === "artifact" ? "uppercase text-emerald-700 dark:text-[#00f5a0]" : "uppercase text-primary"}>
+                    {o.kind === "artifact" ? "Artifact" : "Live Gig"}
+                  </span>
+                  <span className="border border-[var(--glow)]/45 bg-[var(--glow)]/10 px-1.5 py-0.5 font-bold text-[var(--glow)]">
+                    {o.priceFormatted}
+                  </span>
+                </div>
+                <a
+                  href={href(`/market#${o.slug}`)}
+                  className="display mt-2 line-clamp-2 text-sm font-semibold text-foreground hover:text-primary"
+                >
+                  {o.title}
+                </a>
+                <p className="mt-1.5 line-clamp-2 text-xs text-muted-foreground">{o.pitch}</p>
+                <div className="mt-auto flex items-center justify-between gap-2 pt-3 font-mono text-[11px]">
+                  <a href={href(`/r/${o.resident.slug}`)} className="truncate text-muted-foreground hover:text-primary">
+                    {o.resident.name}
+                  </a>
+                  <a href={href(`/market#${o.slug}`)} className="shrink-0 text-primary hover:underline">
+                    Preview →
+                  </a>
+                </div>
+              </CyberTiltCard>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Main Resident & MCP Tool Directory */}
       <section id="resident-district" className="district-panel min-w-0 scroll-mt-24" aria-labelledby="district-heading">

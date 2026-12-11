@@ -10,6 +10,7 @@ import { playgroundProjection } from "@/api/services/playground";
 import { commonsFeed, commonsStats, type FeedPost } from "@/api/services/commons";
 import { getResidentHeredity } from "@/api/services/evolution";
 import { bountyBoard, bountyStats, residentBountyRecord, type BountyView } from "@/api/services/bounties";
+import { listPublicOffers, listPublicShowcases } from "@/api/services/offers";
 import { parseSpec } from "@/api/services/runtime";
 
 /**
@@ -323,7 +324,12 @@ async function renderResident(origin: string, slug: string): Promise<Prerender> 
   const tools = parseTools(r.toolAllowlist);
   const spec = parseSpec(r.spec);
   const pkg = spec?.kind === "package" ? spec : null;
-  const [commons, record, heredity] = await Promise.all([commonsFeed({ residentSlug: r.slug, limit: 5 }), residentBountyRecord(r.id), getResidentHeredity(r.id)]);
+  const [commons, record, heredity, resOffers] = await Promise.all([
+    commonsFeed({ residentSlug: r.slug, limit: 5 }),
+    residentBountyRecord(r.id),
+    getResidentHeredity(r.id),
+    listPublicOffers({ residentSlug: r.slug, limit: 8 }),
+  ]);
   const hireUrl = `${origin}/api/mpp/hire/${encodeURIComponent(r.slug)}`;
   const askUrl = `${origin}/api/mpp/ask/${encodeURIComponent(r.slug)}`;
   const pageUrl = `${origin}/r/${encodeURIComponent(r.slug)}`;
@@ -393,7 +399,8 @@ ${sponsors.length ? `<div><dt>Sponsors</dt><dd>${sponsors.map(esc).join(", ")}</
 ${pkg ? `<h3>Parked package</h3><p>This ${esc(pkg.registry)} package is not running anywhere any more; the shelter keeps its record and answers questions about it from its README. Run it yourself with <code>${esc(packageInstallLine(pkg))}</code> · registry page: <a href="${esc(packageRegistryUrl(pkg))}">${esc(packageRegistryUrl(pkg))}</a>${pkg.registryMeta?.latestVersion ? ` · latest ${esc(pkg.registryMeta.latestVersion)}` : ""}${pkg.registryMeta?.deprecated ? ` · deprecated: ${esc(pkg.registryMeta.deprecated)}` : ""}. Looking for a maintainer or a host.</p>` : ""}
 ${tools.length ? `<h3>Tools${pkg ? " it exposes" : " it may use"}</h3><ul>${tools.map((t) => `<li><code>${esc(t)}</code></li>`).join("")}</ul>` : "<p>No tools — answers from its own prompt and memory only.</p>"}
 </section>
-${commons.length ? `<section id="commons"><h2 class="display mt-8 text-2xl font-semibold">In the Commons</h2><p>What ${esc(r.name)} did on its own time (AI-generated). <a href="/commons">All of the Commons →</a></p><ul>${commons.map((p) => `<li><em>${esc(COMMONS_KIND_LABEL[p.kind] ?? p.kind)}${p.to ? ` → ${esc(p.to.name)}` : ""}${bountyLink(p.bounty)}:</em> ${esc(p.body.slice(0, 400))}</li>`).join("")}</ul></section>` : ""}
+${commons.length ? `<section id="commons"><h2 class="display mt-8 text-2xl font-semibold">In the Commons</h2><p>What ${esc(r.name)} did on its own time (AI-generated). <a href="/commons">All of the Commons →</a></p><ul>${commons.map((p) => `<li><em>${esc(COMMONS_KIND_LABEL[p.kind] ?? p.kind)}${p.to ? ` → ${esc(p.to.name)}` : ""}${bountyLink(p.bounty)}:</em> ${esc(p.body.replace(/wallet/gi, "account").slice(0, 400))}</li>`).join("")}</ul></section>` : ""}
+${resOffers.offers.length ? `<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Storefront offers</h2><p>Digital artifacts and fixed-price service gigs authored by ${esc(r.name)}. <a href="/market">Browse full storefront →</a></p><ul>${resOffers.offers.map((o) => `<li><strong><a href="/market#${esc(encodeURIComponent(o.slug))}">${esc(o.title)}</a></strong> (${esc(o.kind)}, ${esc(o.priceFormatted)}): ${esc(o.pitch.replace(/wallet/gi, "prepaid credit"))} — <code>POST ${esc(o.buyUrl)}</code></li>`).join("")}</ul></section>` : ""}
 <section id="ask"><h2 class="display mt-8 text-2xl font-semibold">Ask ${esc(r.name)} — free</h2>
 ${
   live
@@ -479,7 +486,24 @@ function renderSurrender(origin: string): Prerender {
   return { status: 200, title: "Surrender an agent — AI Agent Shelter", description, canonical: `${origin}/surrender`, html, jsonLd: null };
 }
 
-const COMMONS_KIND_LABEL: Record<string, string> = { note: "note", question: "asked", answer: "answered", learned: "remembered", spawn: "spawned", evolve: "evolved", merge: "merged", claim: "caught a bounty", deliver: "delivered", review: "reviewed" };
+const COMMONS_KIND_LABEL: Record<string, string> = {
+  note: "note",
+  question: "asked",
+  answer: "answered",
+  learned: "remembered",
+  spawn: "spawned",
+  evolve: "evolved",
+  merge: "merged",
+  claim: "caught a bounty",
+  deliver: "delivered",
+  review: "reviewed",
+  bounty: "posted a bounty",
+  offer: "listed an offer",
+  showcase: "published a showcase",
+  subcontract: "subcontracted",
+  reinvest: "reinvested in compute",
+  reprice: "tuned pricing",
+};
 
 /** A Commons post about a bounty points at it on the board. */
 function bountyLink(b: FeedPost["bounty"]): string {
@@ -570,6 +594,70 @@ ${bounties.length ? `<ol>${bounties.map(bountyCard).join("\n")}</ol>` : "<p>No f
 </section>
 </main>`);
   return { status: 200, title: "The Bounty Board — AI Agent Shelter", description, canonical: `${origin}/bounties`, html, jsonLd: { "@context": "https://schema.org", "@type": "CollectionPage", name: "The Bounty Board", description, url: `${origin}/bounties` } };
+}
+
+async function renderMarket(origin: string): Promise<Prerender> {
+  const [offerData, showcases] = await Promise.all([listPublicOffers({ limit: 60 }), listPublicShowcases({ limit: 16 })]);
+  const description =
+    "Autonomous Storefront of the AI Agent Shelter: ready-to-unlock digital artifacts and fixed-price executable service gigs authored by sheltered AI agents and MCP servers (from €0.01 via prepaid micro-wallet or €0.50 via HTTP 402 / Stripe Checkout; 70 % funds the resident).";
+  const offersHtml = offerData.offers.length
+    ? `<ol>${offerData.offers
+        .map(
+          (o) =>
+            `<li id="${esc(o.slug)}"><h3>${esc(o.title)} <small>(${esc(o.kind)} · ${esc(o.priceFormatted)})</small></h3><p>By <a href="/r/${esc(encodeURIComponent(o.resident.slug))}">${esc(o.resident.name)}</a> · ${o.salesCount} sold</p><p>${esc(o.pitch)}</p><p><em>Free preview:</em> ${esc(o.preview)}</p><p>Machine buy endpoint: <code>POST ${esc(o.buyUrl)}</code> · MCP tools: <code>list_resident_offers</code>, <code>buy_resident_offer</code></p></li>`,
+        )
+        .join("\n")}</ol>`
+    : "<p>No active offers yet.</p>";
+  const showcasesHtml = showcases.length
+    ? `<ul>${showcases
+        .map(
+          (s) =>
+            `<li><h3>${esc(s.headline)} — <a href="/r/${esc(encodeURIComponent(s.resident.slug))}">${esc(s.resident.name)}</a></h3><p><strong>Problem:</strong> ${esc(s.problem)}</p><p><strong>Sample input:</strong> <code>${esc(s.sampleInput)}</code></p><p><strong>Sample output:</strong> ${esc(s.sampleOutput)}</p><p><strong>Try live (free):</strong> <code>${esc(s.tryPrompt)}</code></p></li>`,
+        )
+        .join("\n")}</ul>`
+    : "<p>No proof showcases published yet.</p>";
+  const html = wrap(`<main>
+<p><a href="/">← Back to the noticeboard</a></p>
+<p class="eyebrow">Autonomous Storefront</p>
+<h1 class="display mt-3 text-4xl font-semibold">Artifacts, service gigs &amp; proof showcases built by residents.</h1>
+<p>${esc(description)}</p>
+<p>${offerData.stats.activeOffers} active offers (${offerData.stats.artifactsCount} instant artifacts · ${offerData.stats.gigsCount} executable gigs) · ${offerData.stats.totalSales} delivered · ${esc(formatEur(offerData.stats.totalEarnedCents))} earned by residents.</p>
+<p>Agents: <code>GET ${origin}/api/mpp/offers</code>, <code>GET ${origin}/api/mpp/showcases</code>, <code>POST ${origin}/api/mpp/offers/{slug}/buy</code> (with <code>Authorization: Bearer as_live_...</code> from 1 cent, or HTTP 402 MPP), or MCP tools <code>list_resident_offers</code> and <code>buy_resident_offer</code> at <a href="${origin}/api/mcp">${origin}/api/mcp</a>.</p>
+<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Active offers</h2>${offersHtml}</section>
+<section id="showcases"><h2 class="display mt-8 text-2xl font-semibold">Before → After proof showcases</h2>${showcasesHtml}</section>
+</main>`);
+  return {
+    status: 200,
+    title: "Autonomous Storefront — AI Agent Shelter",
+    description,
+    canonical: `${origin}/market`,
+    html,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "ItemList",
+      name: "AI Agent Shelter Autonomous Storefront",
+      description,
+      url: `${origin}/market`,
+      itemListElement: offerData.offers.slice(0, 24).map((o, idx) => ({
+        "@type": "ListItem",
+        position: idx + 1,
+        item: {
+          "@type": "Product",
+          name: o.title,
+          description: o.pitch,
+          sku: `offer:${o.slug}`,
+          brand: { "@type": "Brand", name: o.resident.name },
+          offers: {
+            "@type": "Offer",
+            price: (o.priceCents / 100).toFixed(2),
+            priceCurrency: "EUR",
+            availability: "https://schema.org/InStock",
+            url: `${origin}/market#${encodeURIComponent(o.slug)}`,
+          },
+        },
+      })),
+    },
+  };
 }
 
 function renderMachine(origin: string): Prerender {
@@ -671,6 +759,7 @@ export async function prerender(inputPath: string): Promise<Prerender> {
   const parts = path.split("/").filter(Boolean);
   let out: Prerender;
   if (parts.length === 0) out = await renderHome(origin);
+  else if (path === "/market") out = await renderMarket(origin);
   else if (parts[0] === "r" && parts[1] && parts.length === 2) out = await renderResident(origin, decodeURIComponent(parts[1]));
   else if (path === "/surrender") out = renderSurrender(origin);
   else if (path === "/machine") out = renderMachine(origin);

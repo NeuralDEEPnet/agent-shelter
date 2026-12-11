@@ -169,6 +169,8 @@ export function buildDiscovery(dir: string = root): Record<string, string> {
     "list_commons",
     "list_bounties",
     "propose_bounty",
+    "list_resident_offers",
+    "buy_resident_offer",
     "hire",
     "topup_prepaid_wallet",
     "check_prepaid_wallet",

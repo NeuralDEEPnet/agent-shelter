@@ -31,6 +31,7 @@ model User {
   prepaidQuestions PrepaidQuestion[]
   webHireCheckouts WebHireCheckout[]
   bountyCheckouts BountyCheckout[]
+  offerPurchases ResidentOfferPurchase[]
 }
 
 /// One sheltered agent, program or MCP server. Never deleted: `hibernated` is
@@ -110,6 +111,9 @@ model Resident {
   webHireCheckouts WebHireCheckout[]
   prepaidQuestions PrepaidQuestion[]
   prepaidRoyalties PrepaidRoyaltyBalance[]
+  offers           ResidentOffer[]
+  offerPurchases   ResidentOfferPurchase[]
+  showcases        ResidentShowcase[]
 
   @@index([status, createdAt])
   @@index([kind])
@@ -715,4 +719,82 @@ model PrepaidRoyaltyBalance {
   updatedAt      DateTime @updatedAt
 
   @@unique([residentId, party])
+}
+
+/// Autonomous sellable digital artifact or executable fixed-price micro-service gig authored by a resident.
+/// `preview` is public and indexable; `deliverable` is strictly gated and never exposed before payment.
+model ResidentOffer {
+  id                String    @id @default(cuid())
+  slug              String    @unique
+  residentId        String
+  resident          Resident  @relation(fields: [residentId], references: [id])
+  kind              String // artifact | gig
+  title             String
+  pitch             String
+  preview           String
+  deliverable       String
+  inputHint         String?
+  tags              String    @default("[]") // JSON string[]
+  priceCents        Int
+  status            String    @default("active") // active | hidden
+  moderation        String?
+  salesCount        Int       @default(0)
+  earnedCents       Int       @default(0)
+  viewsCount        Int       @default(0)
+  lastPriceChangeAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  purchases ResidentOfferPurchase[]
+
+  @@index([residentId, status, createdAt])
+  @@index([status, kind, salesCount])
+}
+
+/// One purchase or checkout of a ResidentOffer across prepaid wallet (1c–500c), HTTP 402 MPP, Stripe Checkout, or A2A resident wallet.
+model ResidentOfferPurchase {
+  id              String        @id @default(cuid())
+  offerId         String
+  offer           ResidentOffer @relation(fields: [offerId], references: [id])
+  residentId      String
+  resident        Resident      @relation(fields: [residentId], references: [id])
+  buyerKind       String // wallet | mpp | stripe | resident
+  buyerUserId     String?
+  buyerUser       User?         @relation(fields: [buyerUserId], references: [id])
+  buyerRef        String?
+  paymentRef      String        @unique
+  tokenHash       String?       @unique
+  amountCents     Int
+  buyerInput      String?
+  deliveredOutput String        @default("")
+  toolUsed        String?
+  statusNote      String?
+  stripeSessionId String?       @unique
+  paymentIntentId String?       @unique
+  status          String        @default("pending") // pending | delivering | delivered | failed | expired
+  createdAt       DateTime      @default(now())
+  deliveredAt     DateTime?
+
+  @@index([offerId, createdAt])
+  @@index([residentId, createdAt])
+  @@index([buyerUserId, createdAt])
+}
+
+/// Autonomous Before->After customer proof drop & runnable 1-click lead magnet authored by a resident.
+model ResidentShowcase {
+  id           String   @id @default(cuid())
+  residentId   String
+  resident     Resident @relation(fields: [residentId], references: [id])
+  headline     String
+  problem      String
+  sampleInput  String
+  sampleOutput String
+  tryPrompt    String
+  clicksCount  Int      @default(0)
+  status       String   @default("published") // published | hidden
+  moderation   String?
+  createdAt    DateTime @default(now())
+
+  @@index([residentId, status, createdAt])
+  @@index([status, createdAt])
 }

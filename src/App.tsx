@@ -16,6 +16,7 @@ function lazyPage<C extends AnyLazyComponent>(
 // The district stays eager and crawlable; secondary doors download only when
 // entered. Server prerender/discovery and all access checks are unchanged.
 const AdminPage = lazyPage(() => import("@/pages/admin-page").then(m => ({ default: m.AdminPage })));
+const MarketPage = lazyPage(() => import("@/pages/market-page").then(m => ({ default: m.MarketPage })));
 const ResidentPage = lazyPage(() => import("@/pages/resident-page").then(m => ({ default: m.ResidentPage })));
 const SurrenderPage = lazyPage(() => import("@/pages/surrender-page").then(m => ({ default: m.SurrenderPage })));
 const PlaygroundPage = lazyPage(() => import("@/pages/playground-page").then(m => ({ default: m.PlaygroundPage })));
@@ -42,6 +43,8 @@ function RoutePage() {
   switch (route.name) {
     case "home":
       return <HomePage />;
+    case "market":
+      return <MarketPage />;
     case "playground":
       return <PlaygroundPage key={route.tab} initialTab={route.tab} />;
     case "resident":

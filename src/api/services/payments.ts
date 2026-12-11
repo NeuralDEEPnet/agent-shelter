@@ -21,6 +21,7 @@ import {
   reviewFeeFor,
 } from "@/api/services/bounties";
 import { escrowBounty, settle, UNIT_PRICE_CENTS } from "@/api/services/ledger";
+import { confirmOfferStripeCheckout, extractDynamicOfferSlug } from "@/api/services/offers";
 import { globalUnitsToday, inProbation, MAX_QUESTION_CHARS, runTurn, type RuntimeDeps } from "@/api/services/runtime";
 import { audit, wakeResident } from "@/api/services/shelter";
 import { env } from "@/lib/env";
@@ -1904,6 +1905,19 @@ export async function handleOneTimePaymentWebhook(
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `bounty-fund ${bountyCheckoutId ?? session.id}: ${out.detail}` };
       return { handled: true, outcome: "applied", detail: `bounty-fund ${out.bountyCheckoutId} → ${out.status} (bounty ${out.bounty.id} ${out.bounty.status})` };
     }
+
+    if (meta.kind === "offer-buy") {
+      const offerPurchaseId = meta.offerPurchaseId ?? (typeof session.client_reference_id === "string" ? session.client_reference_id : null);
+      const out = await confirmOfferStripeCheckout({
+        purchaseId: offerPurchaseId,
+        sessionId: session.id,
+        sessionSnapshot: session,
+        auth: { internalWebhook: true },
+        runtime: runtimeOverrides,
+      });
+      if (!out.ok) return { handled: true, outcome: "ignored", detail: `offer-buy ${offerPurchaseId ?? session.id}: ${out.detail}` };
+      return { handled: true, outcome: "applied", detail: `offer-buy ${out.view.purchaseId} → ${out.view.status}` };
+    }
   }
 
   if (event.type === "charge.refunded") {
@@ -2329,7 +2343,7 @@ export async function handleStripeAgenticHook(input: {
       skus.some((s) => {
         const fixed = NEURALDEEP_CATALOG_SKU_CENTS[s.trim().toUpperCase()];
         if (fixed) return fixed.shelterOwned;
-        return extractDynamicResidentSlug(s) !== null;
+        return extractDynamicResidentSlug(s) !== null || extractDynamicOfferSlug(s) !== null;
       });
 
     if (touchesShelter) {
@@ -2371,6 +2385,24 @@ export async function handleStripeAgenticHook(input: {
               manual_approval_details: {
                 type: "declined",
                 declined: { reason: `Resident "${slug}" is not available for paid calls.` },
+              },
+            },
+          };
+        }
+      }
+      const offerSlug = extractDynamicOfferSlug(s);
+      if (offerSlug) {
+        const offer = await db.residentOffer.findFirst({
+          where: { slug: offerSlug, status: "active", resident: { status: { in: ["active", "probation", "hibernated"] } } },
+          select: { id: true },
+        });
+        if (!offer) {
+          return {
+            status: 200,
+            body: {
+              manual_approval_details: {
+                type: "declined",
+                declined: { reason: `Offer "${offerSlug}" is not active.` },
               },
             },
           };
@@ -2424,6 +2456,28 @@ export async function handleStripeAgenticHook(input: {
           });
       const inStock = Boolean(resident);
       const cents = resident ? Math.max(MIN_STRIPE_CHECKOUT_CENTS, resident.hirePriceCents) : 0;
+      return {
+        status: 200,
+        body: {
+          sku_id: skuId,
+          merchant_id: merchantId,
+          availability: { status: inStock ? "in_stock" : "out_of_stock" },
+          ...(inStock ? { price: { unit_amount: cents, currency: "eur" } } : {}),
+          as_of: asOf,
+        },
+      };
+    }
+
+    const dynamicOfferSlug = extractDynamicOfferSlug(skuId);
+    if (dynamicOfferSlug) {
+      const offer = paused
+        ? null
+        : await db.residentOffer.findFirst({
+            where: { slug: dynamicOfferSlug, status: "active", resident: { status: { in: ["active", "probation", "hibernated"] } } },
+            select: { priceCents: true },
+          });
+      const inStock = Boolean(offer);
+      const cents = offer ? Math.max(MIN_STRIPE_CHECKOUT_CENTS, offer.priceCents) : 0;
       return {
         status: 200,
         body: {

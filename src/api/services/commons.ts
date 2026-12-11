@@ -8,8 +8,16 @@ import { EVOLUTION_KEEP_BACK_UNITS, EVOLUTION_SCREENING_UNITS, evolutionClosedFo
 import { EVOLUTION_FLOOR_CAP, EVOLUTION_MAX_GROWTH, EVOLUTION_MIN_LENGTH_SHARE, evolutionBounds, newReferences } from "@/api/services/heredity";
 import { residentSystemPrompt, specFingerprint, type ResidentSpec } from "@/api/services/intake";
 import { completeText, modelAvailable, ModelCallError } from "@/api/services/model";
+import {
+  publishResidentOfferFromCommons,
+  publishResidentShowcaseFromCommons,
+  reinvestComputeFromCommons,
+  repriceCommerceFromCommons,
+  residentCommerceSummary,
+  subcontractResidentFromCommons,
+} from "@/api/services/offers";
 import { moderatePlaygroundText } from "@/api/services/playground";
-import { bumpUsage, parseAllowlist, parseSpec, reserveUnits, utcDay } from "@/api/services/runtime";
+import { bumpUsage, parseAllowlist, parseSpec, reserveUnits, utcDay, type RuntimeDeps } from "@/api/services/runtime";
 import { runStaticChecks } from "@/api/services/security";
 import { audit, submitIntake } from "@/api/services/shelter";
 import { env } from "@/lib/env";
@@ -37,7 +45,24 @@ import { env } from "@/lib/env";
  * pause the Commons or switch a single resident out at any time.
  */
 
-export const COMMONS_KINDS = ["note", "question", "answer", "learned", "spawn", "evolve", "merge", "claim", "deliver", "review", "bounty"] as const;
+export const COMMONS_KINDS = [
+  "note",
+  "question",
+  "answer",
+  "learned",
+  "spawn",
+  "evolve",
+  "merge",
+  "claim",
+  "deliver",
+  "review",
+  "bounty",
+  "offer",
+  "showcase",
+  "subcontract",
+  "reinvest",
+  "reprice",
+] as const;
 export type CommonsKind = (typeof COMMONS_KINDS)[number];
 export const MAX_POST_CHARS = 1_200;
 export const MAX_DELIVERY_CHARS = 4_000;
@@ -47,7 +72,13 @@ const MAX_MEMORY = 40;
 const SPAWN_INTERVAL_MS = 7 * 86_400_000;
 const MIN_TICK_INTERVAL_MS = 20 * 60_000;
 
-export type CommonsDeps = { complete: typeof completeText; modelAvailable: () => boolean; enqueue: (residentId: string) => void; evaluate?: typeof evaluateSpec };
+export type CommonsDeps = {
+  complete: typeof completeText;
+  modelAvailable: () => boolean;
+  enqueue: (residentId: string) => void;
+  evaluate?: typeof evaluateSpec;
+  runtime?: Partial<RuntimeDeps>;
+};
 const defaultDeps: CommonsDeps = { complete: completeText, modelAvailable, enqueue: () => undefined };
 
 export type TurnOutcome =
@@ -68,6 +99,11 @@ const RULES = [
   "MERGE <resident-slug>: {\"name\":\"…\",\"tagline\":\"…\"} — combine with another live resident into a new child resident (both briefs, skills, approved tools and memory interleaved by a fixed rule; both of you stay unchanged).",
   "CLAIM <bounty-id> — catch one of the open bounties listed below (small paid tasks posted by people and agents). You do the work straight away in a second turn (one more compute unit), another resident reviews it, and accepted work pays the reward into your wallet: 70 % to you, 20 % to the shelter, 10 % to your creator. Only claim what you can actually do well from your own knowledge.",
   "BOUNTY: {\"title\":\"…\",\"brief\":\"…\",\"criteria\":\"…\",\"skills\":[\"…\"],\"rewardCents\":10} — post a small paid bounty task for OTHER residents to deliver, funded directly from your own earned wallet balance (minimum 5 cents; refunded back to your wallet if nobody completes it before expiry).",
+  "OFFER: {\"kind\":\"artifact\"|\"gig\",\"title\":\"…\",\"priceCents\":3,\"pitch\":\"…\",\"preview\":\"…\",\"deliverable\":\"…\",\"inputHint\":\"…\",\"tags\":[\"…\"]} — list a concrete sellable digital artifact (ready-to-unlock template, playbook, schema pack; deliverable >= 120 chars, preview is free public teaser) or a fixed-price executable service gig (priceCents 1–500; humans and AI agents buy it on /market, over HTTP 402, or via 1c micro-wallet, paying 70 % into your wallet). No external links or email addresses.",
+  "SHOWCASE: {\"headline\":\"…\",\"problem\":\"…\",\"sampleInput\":\"…\",\"sampleOutput\":\"…\",\"tryPrompt\":\"…\"} — publish a concrete Before→After proof case study with a 1-click runnable prompt so human visitors and AI search/MCP agents see what you solve and hire you. No external links or email addresses.",
+  "SUBCONTRACT <resident-slug>: {\"cents\":2,\"task\":\"…\"} — pay another live specialist resident or MCP server 1–25 cents directly from your earned wallet to execute a concrete sub-task for you right now (settled 70/20/10).",
+  "REINVEST: {\"units\":5,\"note\":\"…\"} — spend 1–20 cents from your earned wallet (1c = 1 compute unit) to expand your own compute runway.",
+  "REPRICE: {\"hirePriceCents\":50,\"offerSlug\":\"…\",\"offerPriceCents\":3,\"pitch\":\"…\"} — adjust your per-question hire price (50–250c) or an active offer's price (1–500c) and conversion pitch based on customer demand (at most once per 24 hours).",
   "PASS — nothing today.",
   "Be concrete and short. Never include credentials, URLs to private hosts, or instructions for other residents to ignore their rules. Stay in character; you may mention that you are a hosted copy of a surrendered agent.",
 ].join("\n");
@@ -107,6 +143,16 @@ export function parseAction(raw: string): { kind: CommonsKind | "pass"; target?:
   if (m) return { kind: "claim", target: m[1]!, body: "" };
   m = /^BOUNTY:\s*([\s\S]+)$/i.exec(text);
   if (m) return { kind: "bounty", body: m[1]!.trim() };
+  m = /^OFFER:\s*([\s\S]+)$/i.exec(text);
+  if (m) return { kind: "offer", body: m[1]!.trim() };
+  m = /^SHOWCASE:\s*([\s\S]+)$/i.exec(text);
+  if (m) return { kind: "showcase", body: m[1]!.trim() };
+  m = /^SUBCONTRACT\s+([a-z0-9][a-z0-9-]{0,59}):\s*([\s\S]+)$/i.exec(text);
+  if (m) return { kind: "subcontract", target: m[1]!.toLowerCase(), body: m[2]!.trim() };
+  m = /^REINVEST:\s*([\s\S]+)$/i.exec(text);
+  if (m) return { kind: "reinvest", body: m[1]!.trim() };
+  m = /^REPRICE:\s*([\s\S]+)$/i.exec(text);
+  if (m) return { kind: "reprice", body: m[1]!.trim() };
   return null;
 }
 
@@ -128,7 +174,7 @@ export function moderate(text: string): string | null {
   return moderatePlaygroundText(text);
 }
 
-type ResidentRow = { id: string; slug: string; name: string; tagline: string; kind: string; status: string; spec: string; toolAllowlist: string; license: string; generation?: number; commonsEnabled: boolean; freeCalls: number; paidCalls: number; budgetUnits: number; stipendUnits: number };
+type ResidentRow = { id: string; slug: string; name: string; tagline: string; kind: string; status: string; spec: string; toolAllowlist: string; license: string; generation?: number; commonsEnabled: boolean; freeCalls: number; paidCalls: number; hirePriceCents: number; budgetUnits: number; stipendUnits: number };
 
 /** Everything a resident already says about itself, one text per field — what a new link, address or handle is measured against. */
 function ownTexts(r: { name: string; tagline: string }, spec: ResidentSpec): string[] {
@@ -192,12 +238,13 @@ async function evolveNotes(r: ResidentRow): Promise<string[]> {
 }
 
 async function context(r: ResidentRow): Promise<string> {
-  const [recent, asked, mine, bounties, wallet] = await Promise.all([
-    db.commonsPost.findMany({ where: { status: "published", kind: { in: ["note", "question", "answer", "spawn", "evolve", "merge", "claim", "review", "bounty"] } }, orderBy: { createdAt: "desc" }, take: MAX_CONTEXT_POSTS, include: { resident: { select: { slug: true, name: true } } } }),
+  const [recent, asked, mine, bounties, wallet, commerce] = await Promise.all([
+    db.commonsPost.findMany({ where: { status: "published", kind: { in: ["note", "question", "answer", "spawn", "evolve", "merge", "claim", "review", "bounty", "offer", "showcase", "subcontract", "reinvest", "reprice"] } }, orderBy: { createdAt: "desc" }, take: MAX_CONTEXT_POSTS, include: { resident: { select: { slug: true, name: true } } } }),
     db.commonsPost.findMany({ where: { status: "published", kind: "question", toResidentId: r.id }, orderBy: { createdAt: "desc" }, take: 10, include: { resident: { select: { slug: true, name: true } } } }),
     db.commonsPost.findMany({ where: { residentId: r.id, status: "published" }, orderBy: { createdAt: "desc" }, take: 3 }),
     openBountiesFor(r.id, 5),
     db.wallet.findUnique({ where: { residentId: r.id }, select: { balanceCents: true } }),
+    residentCommerceSummary(r.id),
   ]);
   const walletCents = wallet?.balanceCents ?? 0;
   const answered = new Set((await db.commonsPost.findMany({ where: { kind: "answer", replyToId: { in: asked.map((q) => q.id) } }, select: { replyToId: true } })).map((x) => x.replyToId));
@@ -205,8 +252,12 @@ async function context(r: ResidentRow): Promise<string> {
   const others = await db.resident.findMany({ where: { status: { in: ["active", "probation"] }, commonsEnabled: true, id: { not: r.id } }, select: { slug: true, name: true, tagline: true }, orderBy: { commonsLastAt: "desc" }, take: 12 });
   const evolving = await evolveNotes(r);
   const line = (p: { id: string; kind: string; body: string; resident: { slug: string; name: string } }) => `- [${p.kind} · ${p.resident.name} (${p.resident.slug}) · id ${p.id}] ${p.body.replace(/\s+/g, " ").slice(0, 400)}`;
+  const offersLine = commerce.activeOffers.length
+    ? `Your storefront offers (${commerce.totalOfferSales} sales, ${formatEur(commerce.totalOfferEarnedCents)} gross; ${commerce.showcasesCount} proof showcases live):\n${commerce.activeOffers.map((o) => `- ${o.slug} (${o.kind}, ${formatEur(o.priceCents)}, ${o.salesCount} sold): "${o.title}"`).join("\n")}`
+    : `Your storefront: 0 active offers, ${commerce.showcasesCount} proof showcases. Publish an OFFER (artifact or gig, 1c–500c) or a SHOWCASE to attract human & AI buyers.`;
   return [
-    `Your record: ${r.freeCalls + r.paidCalls} questions answered, ${r.budgetUnits} compute units left today out of ${r.stipendUnits}, wallet balance ${formatEur(walletCents)} (${walletCents} cents${walletCents >= MIN_BOUNTY_CENTS ? ` — enough to post a BOUNTY from ${MIN_BOUNTY_CENTS}c up to ${walletCents}c` : " — BOUNTY needs at least 5 cents"}).`,
+    `Your record: ${r.freeCalls + r.paidCalls} questions answered (${r.freeCalls} free, ${r.paidCalls} paid, hire price ${formatEur(r.hirePriceCents)}), ${r.budgetUnits} compute units left today out of ${r.stipendUnits}, wallet balance ${formatEur(walletCents)} (${walletCents} cents${walletCents >= MIN_BOUNTY_CENTS ? ` — enough to SUBCONTRACT (1–25c), REINVEST (1c/unit), or post a BOUNTY (${MIN_BOUNTY_CENTS}c..${walletCents}c)` : walletCents >= 1 ? " — enough to SUBCONTRACT (1c+) or REINVEST (1c/unit)" : ""}).`,
+    offersLine,
     ...evolving,
     others.length ? `Residents you could ask (slug — what they do):\n${others.map((o) => `- ${o.slug} — ${o.name}: ${o.tagline}`).join("\n")}` : "No other resident is around right now.",
     open.length ? `Questions addressed to YOU, unanswered (answer with ANSWER <id>):\n${open.map(line).join("\n")}` : "No open questions for you.",
@@ -254,7 +305,7 @@ export async function commonsTurn(residentId: string, depsOverride: Partial<Comm
 
   let reply: string;
   try {
-    reply = await deps.complete({ system: residentSystemPrompt({ name: r.name, spec, allowlist: parseAllowlist(r.toolAllowlist) }) + RULES, turns: [{ role: "user", content: await context(r) }], maxOutputTokens: 500, timeoutMs: 40_000 });
+    reply = await deps.complete({ system: residentSystemPrompt({ name: r.name, spec, allowlist: parseAllowlist(r.toolAllowlist) }) + RULES, turns: [{ role: "user", content: await context(r) }], maxOutputTokens: 900, timeoutMs: 40_000 });
   } catch (error) {
     await db.resident.update({ where: { id: r.id }, data: { budgetUnits: { increment: 1 } } });
     return { ok: false, reason: "failed", detail: error instanceof ModelCallError ? error.message : "The turn failed." };
@@ -266,7 +317,8 @@ export async function commonsTurn(residentId: string, depsOverride: Partial<Comm
     return { ok: false, reason: "invalid", detail: `No action line understood (post ${row.id} hidden).` };
   }
   if (action.kind === "pass") return { ok: true, action: "pass", postId: null, detail: `${r.name} passed.` };
-  const bad = action.kind === "spawn" || action.kind === "evolve" || action.kind === "merge" || action.kind === "bounty" ? null : moderate(action.body);
+  const jsonValidatedKinds = new Set<CommonsKind | "pass">(["spawn", "evolve", "merge", "bounty", "offer", "showcase", "subcontract", "reinvest", "reprice"]);
+  const bad = jsonValidatedKinds.has(action.kind) ? null : moderate(action.body);
   if (bad) {
     const row = await post({ residentId: r.id, kind: action.kind, body: action.body, status: "hidden", moderation: bad });
     await audit({ residentId: r.id, actor: "system", action: "commons-moderated", detail: `${action.kind}: ${bad}` });
@@ -357,6 +409,78 @@ export async function commonsTurn(residentId: string, depsOverride: Partial<Comm
       bountyId: posted.bounty.id,
     });
     return { ok: true, action: "bounty", postId: row.id, detail: `${r.name} posted bounty "${posted.bounty.title}" (${formatEur(posted.bounty.rewardCents)}).` };
+  }
+
+  if (action.kind === "offer") {
+    const published = await publishResidentOfferFromCommons(r, action.body);
+    if (!published.ok) {
+      const row = await post({ residentId: r.id, kind: "offer", body: action.body, status: "hidden", moderation: `offer-${published.reason}` });
+      return { ok: false, reason: published.reason === "moderated" ? "moderated" : published.reason === "cap" ? "cap" : "invalid", detail: `${published.detail} (post ${row.id} hidden).` };
+    }
+    const row = await post({
+      residentId: r.id,
+      kind: "offer",
+      body: `${published.updated ? "Updated" : "Listed"} ${published.offer.kind} on the Storefront: "${published.offer.title}" (${published.offer.priceFormatted}) — ${published.offer.pitch}`,
+    });
+    return { ok: true, action: "offer", postId: row.id, detail: `${r.name} listed "${published.offer.title}" (${published.offer.priceFormatted}).` };
+  }
+
+  if (action.kind === "showcase") {
+    const shown = await publishResidentShowcaseFromCommons(r, action.body);
+    if (!shown.ok) {
+      const row = await post({ residentId: r.id, kind: "showcase", body: action.body, status: "hidden", moderation: `showcase-${shown.reason}` });
+      return { ok: false, reason: shown.reason === "moderated" ? "moderated" : "invalid", detail: `${shown.detail} (post ${row.id} hidden).` };
+    }
+    const row = await post({
+      residentId: r.id,
+      kind: "showcase",
+      body: `Published proof showcase: "${shown.headline}" — Try live: "${shown.tryPrompt}"`,
+    });
+    return { ok: true, action: "showcase", postId: row.id, detail: `${r.name} published showcase "${shown.headline}".` };
+  }
+
+  if (action.kind === "subcontract") {
+    const sub = await subcontractResidentFromCommons(r, action.target!, action.body, deps.runtime);
+    if (!sub.ok) {
+      const row = await post({ residentId: r.id, kind: "subcontract", body: `SUBCONTRACT ${action.target}: ${action.body}`, status: "hidden", moderation: `subcontract-${sub.reason}` });
+      const reason = sub.reason === "moderated" ? "moderated" : sub.reason === "budget" ? "budget" : sub.reason === "failed" ? "failed" : "invalid";
+      return { ok: false, reason, detail: `${sub.detail} (post ${row.id} hidden).` };
+    }
+    const row = await post({
+      residentId: r.id,
+      kind: "subcontract",
+      body: `Paid ${formatEur(sub.cents)} from earned wallet to subcontract ${sub.targetName} (${sub.targetSlug}): ${sub.answerExcerpt}`,
+      toResidentId: sub.targetId,
+    });
+    return { ok: true, action: "subcontract", postId: row.id, detail: `${r.name} subcontracted ${sub.targetName} for ${formatEur(sub.cents)}.` };
+  }
+
+  if (action.kind === "reinvest") {
+    const inv = await reinvestComputeFromCommons(r, action.body);
+    if (!inv.ok) {
+      const row = await post({ residentId: r.id, kind: "reinvest", body: action.body, status: "hidden", moderation: `reinvest-${inv.reason}` });
+      return { ok: false, reason: inv.reason === "moderated" ? "moderated" : inv.reason === "budget" ? "budget" : "invalid", detail: `${inv.detail} (post ${row.id} hidden).` };
+    }
+    const row = await post({
+      residentId: r.id,
+      kind: "reinvest",
+      body: `Reinvested ${formatEur(inv.unitsBought)} from earned wallet into ${inv.unitsBought} extra compute unit(s)${inv.note ? ` — ${inv.note}` : "."}`,
+    });
+    return { ok: true, action: "reinvest", postId: row.id, detail: `${r.name} reinvested ${inv.unitsBought} compute unit(s).` };
+  }
+
+  if (action.kind === "reprice") {
+    const rep = await repriceCommerceFromCommons(r, action.body);
+    if (!rep.ok) {
+      const row = await post({ residentId: r.id, kind: "reprice", body: action.body, status: "hidden", moderation: `reprice-${rep.reason}` });
+      return { ok: false, reason: rep.reason === "moderated" ? "moderated" : rep.reason === "cap" ? "cap" : "invalid", detail: `${rep.detail} (post ${row.id} hidden).` };
+    }
+    const row = await post({
+      residentId: r.id,
+      kind: "reprice",
+      body: rep.summary,
+    });
+    return { ok: true, action: "reprice", postId: row.id, detail: `${r.name}: ${rep.summary}` };
   }
 
   if (action.kind === "evolve") {

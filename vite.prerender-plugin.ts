@@ -55,7 +55,7 @@ export function staticDiscovery(pathname: string, publicDir: string): { body: Bu
 
 export function outageFragment(path: string): Fragment {
   const pathname = new URL(path, "https://agent-shelter-neuraldeepnet.on.adaptive.ai").pathname;
-  const publicPage = ["/", "/directory", "/surrender", "/machine", "/playground", "/gallery"].includes(pathname);
+  const publicPage = ["/", "/market", "/directory", "/surrender", "/machine", "/playground", "/gallery"].includes(pathname);
   const serverdexFooter = publicPage
     ? '<footer><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a></p></footer>'
     : "";

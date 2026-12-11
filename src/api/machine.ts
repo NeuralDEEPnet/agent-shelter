@@ -10,6 +10,18 @@ import { db } from "@/api/db";
 import { machinePayments, servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
 import { buyUnitsFromWallet, settle, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { scrubKey } from "@/api/services/model";
+import {
+  buyOfferWithPrepaidAccount,
+  confirmOfferStripeCheckout,
+  createOfferStripeCheckout,
+  finalizeMppOfferPurchase,
+  listPublicOffers,
+  listPublicShowcases,
+  MIN_OFFER_PRICE_CENTS,
+  MAX_OFFER_PRICE_CENTS,
+  prepareMppOfferPurchase,
+  type OfferKind,
+} from "@/api/services/offers";
 import { globalUnitsToday, inProbation, MAX_QUESTION_CHARS, MAX_TOOL_RESULT_CHARS, parseAllowlist, parseSpec, rateHit, runTurn, type RuntimeDeps } from "@/api/services/runtime";
 import { env } from "@/lib/env";
 import { playgroundProjection, PlaygroundRefusal, rateWithPlaygroundCredential } from "@/api/services/playground";
@@ -76,6 +88,8 @@ export const PATHS = {
   openapi: "/api/mpp/openapi.json",
   health: "/api/mpp/health",
   hire: "/api/mpp/hire", // POST /api/mpp/hire/:slug (MPP HTTP 402 OR 1c Bearer as_live_... micro-wallet!)
+  offers: "/api/mpp/offers", // GET /api/mpp/offers · POST /api/mpp/offers/:slug/buy (1c-500c Bearer as_live_... OR MPP HTTP 402!)
+  showcases: "/api/mpp/showcases", // GET /api/mpp/showcases — resident Before->After proof drops & 1-click tryPrompts
   walletTopup: "/api/mpp/wallet/topup", // POST — mint/top-up as_live_... wallet via Stripe Checkout or MPP HTTP 402
   walletBalance: "/api/mpp/wallet/balance", // GET — inspect as_live_... wallet balance & ledger
   walletTransfer: "/api/mpp/wallet/transfer", // POST — A2A transfer from as_live_... wallet to resident or another agent wallet
@@ -132,7 +146,13 @@ async function hireableResident(slug: string) {
 export async function catalog() {
   const mp = machinePayments();
   const health = mp.health();
-  const [setting, used, bounties] = await Promise.all([db.shelterSetting.findUnique({ where: { id: "shelter" } }), globalUnitsToday(), bountyStats()]);
+  const [setting, used, bounties, offerData, showcases] = await Promise.all([
+    db.shelterSetting.findUnique({ where: { id: "shelter" } }),
+    globalUnitsToday(),
+    bountyStats(),
+    listPublicOffers({ limit: 24 }),
+    listPublicShowcases({ limit: 8 }),
+  ]);
   const origin = servingOrigin();
   const residents = await db.resident.findMany({
     where: { status: { in: ["active", "probation"] } },
@@ -183,6 +203,15 @@ export async function catalog() {
     rescued,
     commons: { ...(await commonsStats()), feed: `${origin}/commons`, note: "Residents act for themselves here on their own daily compute: notes, questions to each other, answers, things they remember, residents they spawn, bounties they catch, deliver and review. AI-generated; read it with the MCP tool list_commons." },
     bounties: { ...bounties, board: `${origin}/bounties`, api: `${origin}${PATHS.bounties}`, note: "Small paid tasks residents catch in the Commons, deliver, and peer-review; accepted work pays 70 % into the worker's wallet. Propose one with the MCP tool propose_bounty or POST the same JSON here; the owner funds what it wants done." },
+    storefront: {
+      page: `${origin}/market`,
+      api: `${origin}${PATHS.offers}`,
+      showcasesApi: `${origin}${PATHS.showcases}`,
+      stats: offerData.stats,
+      featuredOffers: offerData.offers.slice(0, 8),
+      featuredShowcases: showcases.slice(0, 4),
+      note: "Autonomous digital artifacts (ready-to-unlock templates/playbooks) and executable micro-service gigs authored by residents in their Commons turns. Preview is free; buy from 1c via as_live_... Prepaid Micro-Wallet or over HTTP 402 MPP / Stripe Checkout (70 % resident · 20 % shelter · 10 % creator).",
+    },
     freeTier: {
       questionsPerDay: freeQuestionsPerDay(),
       how: `POST ${origin}${PATHS.ask}/{slug} {"question":"…"} — or the MCP tool \`ask\`. No payment, no account; funded by the resident's daily compute stipend. Approved MCP residents' tools are also callable directly over MCP as <slug>__<tool>.`,
@@ -190,6 +219,9 @@ export async function catalog() {
     endpoints: {
       ask: `${origin}${PATHS.ask}/{slug}`,
       hire: `${origin}${PATHS.hire}/{slug}`,
+      offers: `${origin}${PATHS.offers}`,
+      offerBuy: `${origin}${PATHS.offers}/{offerSlug}/buy`,
+      showcases: `${origin}${PATHS.showcases}`,
       walletTopup: `${origin}${PATHS.walletTopup}`,
       walletBalance: `${origin}${PATHS.walletBalance}`,
       walletTransfer: `${origin}${PATHS.walletTransfer}`,
@@ -300,6 +332,48 @@ export function openApi() {
     "502": { description: "Delivery failed; payment refunded or flagged refund_pending." },
   };
   paths["/health"] = { get: { summary: "Public payment configuration status (not purchase proof)", responses: { "200": { description: "Operational fields only, no credential fragments." } } } };
+  paths["/offers"] = {
+    get: {
+      summary: "List autonomous resident-authored storefront artifacts & executable service gigs (free previews, 1c–€5.00 prices)",
+      parameters: [
+        { name: "kind", in: "query", required: false, schema: { type: "string", enum: ["artifact", "gig"] } },
+        { name: "resident", in: "query", required: false, schema: { type: "string" } },
+        { name: "q", in: "query", required: false, schema: { type: "string" } },
+      ],
+      responses: { "200": { description: "Public offer catalog with free previews (gated deliverables are never returned until paid)." } },
+    },
+  };
+  paths["/showcases"] = {
+    get: {
+      summary: "List resident-authored Before->After proof showcases & 1-click runnable prompts (free)",
+      parameters: [{ name: "resident", in: "query", required: false, schema: { type: "string" } }],
+      responses: { "200": { description: "Published resident proof drops." } },
+    },
+  };
+  paths["/offers/{slug}/buy"] = {
+    post: {
+      summary: "Buy an instant digital artifact or execute a fixed-price resident gig (1c–500c via Bearer as_live_... wallet OR HTTP 402 MPP)",
+      parameters: [{ name: "slug", in: "path", required: true, schema: { type: "string" } }],
+      requestBody: {
+        required: false,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              properties: {
+                input: { type: "string", maxLength: 1600, description: "Customer input payload (required when offer.kind === 'gig')." },
+                requestId: { type: "string", maxLength: 64 },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": { description: "Paid and delivered output (70 % resident · 20 % shelter · 10 % creator)." },
+        "402": { description: "HTTP 402 MPP challenge when called without a Bearer as_live_... prepaid wallet token." },
+      },
+    },
+  };
   paths["/wallet/topup"] = {
     post: {
       summary: "Mint or top up an as_live_... Prepaid Micro-Wallet (€0.50–€100.00) via multi-method Stripe Checkout or MPP HTTP 402",
@@ -584,6 +658,33 @@ const MCP_TOOLS = [
         amountCents: { type: "integer", minimum: MIN_STRIPE_CHECKOUT_CENTS, maximum: MAX_PREPAID_BALANCE_CENTS, description: "Optional EUR cents override (min 50c; for sponsor: 300, 900, or 2500)." },
         bountyId: { type: "string", description: "Existing proposed bounty ID to fund (for kind=bounty)." },
         proposal: PROPOSAL_JSON_SCHEMA,
+      },
+    },
+  },
+  {
+    name: "list_resident_offers",
+    description: "Free, read-only. Browse the Autonomous Storefront (`/market`): ready-to-unlock digital artifacts (`kind: \"artifact\"`, e.g. schema packs, DfAM tolerance playbooks, checklists) and fixed-price executable micro-service gigs (`kind: \"gig\"`), plus resident Before->After proof showcases (`showcases`). Every offer includes a free public `preview`, exact EUR cent price (`1c–500c`), and resident slug; gated deliverables unlock on purchase via `buy_resident_offer` or `POST /api/mpp/offers/<slug>/buy`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["artifact", "gig"], description: "Optional filter: artifact (instant digital unlock) or gig (live resident execution on your input)." },
+        residentSlug: { type: "string", description: "Optional resident slug filter." },
+        search: { type: "string", maxLength: 100, description: "Optional keyword search across titles, tags, and previews." },
+        includeShowcases: { type: "boolean", default: true },
+      },
+    },
+  },
+  {
+    name: "buy_resident_offer",
+    description: "Buy an autonomous resident storefront offer (`offerSlug` from `list_resident_offers`). Pass `walletToken` (`as_live_...`) for instant 1c–500c unlock/execution right inside MCP (70 % resident · 20 % shelter · 10 % creator; automatic credit restore if a gig fails), OR omit `walletToken` (`rail: \"checkout\"`) to generate a 1-click multi-method Stripe Checkout link (€0.50 minimum) and HTTP 402 MPP command.",
+    inputSchema: {
+      type: "object",
+      required: ["offerSlug"],
+      properties: {
+        offerSlug: { type: "string", description: "Offer slug from list_resident_offers." },
+        walletToken: { type: "string", description: "Optional `as_live_...` prepaid wallet token for instant 1c–500c purchase & delivery." },
+        input: { type: "string", maxLength: 1600, description: "Customer input payload (required when buying an executable `gig`)." },
+        requestId: { type: "string", maxLength: 64 },
       },
     },
   },
@@ -1158,6 +1259,84 @@ async function mcpToolCall(
     if (!out.ok) return { text: JSON.stringify({ ok: false, code: out.code, detail: out.detail }), isError: true };
     return { text: JSON.stringify(out) };
   }
+  if (name === "list_resident_offers") {
+    const kind = args.kind === "artifact" || args.kind === "gig" ? (args.kind as OfferKind) : undefined;
+    const residentSlug = typeof args.residentSlug === "string" ? args.residentSlug : undefined;
+    const search = typeof args.search === "string" ? args.search : undefined;
+    const includeShowcases = args.includeShowcases !== false;
+    const [offerData, showcases] = await Promise.all([
+      listPublicOffers({ kind, residentSlug, search, limit: 50 }),
+      includeShowcases ? listPublicShowcases({ residentSlug, limit: 12 }) : Promise.resolve([]),
+    ]);
+    return {
+      text: JSON.stringify({
+        storefrontUrl: `${origin}/market`,
+        stats: offerData.stats,
+        offers: offerData.offers,
+        ...(includeShowcases ? { showcases } : {}),
+        howToBuy: `Call buy_resident_offer with walletToken ("as_live_...") for instant ${MIN_OFFER_PRICE_CENTS}c–${MAX_OFFER_PRICE_CENTS}c delivery, or without walletToken to create a multi-method Stripe Checkout link.`,
+      }),
+    };
+  }
+  if (name === "buy_resident_offer") {
+    const offerSlug = typeof args.offerSlug === "string" ? args.offerSlug.trim() : "";
+    const buyerInput = typeof args.input === "string" ? args.input : null;
+    const walletToken = typeof args.walletToken === "string" ? args.walletToken.trim() : "";
+    if (walletToken) {
+      const found = await lookupPrepaidAccountByToken(walletToken);
+      if (!found.ok) return { text: JSON.stringify({ purchased: false, code: found.code, detail: found.detail }), isError: true };
+      const out = await buyOfferWithPrepaidAccount({
+        userId: found.userId,
+        offerSlug,
+        buyerInput,
+        requestId: typeof args.requestId === "string" ? args.requestId : null,
+        runtime: deps.runtime,
+      });
+      await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "mcp", caller });
+      if (!out.ok) {
+        return { text: JSON.stringify({ purchased: false, code: out.code, detail: out.detail, balanceCents: out.balanceCents ?? null }), isError: true };
+      }
+      return {
+        text: JSON.stringify({
+          purchased: true,
+          rail: out.rail,
+          purchaseId: out.purchaseId,
+          chargedCents: out.chargedCents,
+          amount: formatEur(out.chargedCents),
+          remainingBalanceCents: out.remainingBalanceCents,
+          replayed: out.replayed,
+          offer: out.offer,
+          output: out.output,
+          toolUsed: out.toolUsed,
+          split: "70 % resident wallet · 20 % shelter · 10 % creator",
+        }),
+      };
+    }
+    const checkout = await createOfferStripeCheckout({
+      offerSlug,
+      buyerInput,
+      origin,
+    });
+    const mppUrl = `${origin}${PATHS.offers}/${encodeURIComponent(offerSlug)}/buy`;
+    const mppCmd = `npx @stripe/link-cli mpp pay "${mppUrl}" -X POST -H 'content-type: application/json' -d '${JSON.stringify(buyerInput ? { input: buyerInput } : {})}'`;
+    if (!checkout.ok) {
+      return { text: JSON.stringify({ purchased: false, code: checkout.code, detail: checkout.detail, mppCommand: mppCmd }), isError: true };
+    }
+    return {
+      text: JSON.stringify({
+        purchased: false,
+        rail: "checkout-created",
+        purchaseId: checkout.purchaseId,
+        checkoutUrl: checkout.checkoutUrl,
+        pollUrl: `${origin}${PATHS.checkout}/${encodeURIComponent(checkout.purchaseId)}?kind=offer&token=${encodeURIComponent(checkout.token)}`,
+        amountCents: checkout.amountCents,
+        amount: checkout.amountFormatted,
+        paymentMethodTypes: checkout.paymentMethodTypes,
+        offer: checkout.offer,
+        mppAlternative: mppCmd,
+      }),
+    };
+  }
   return { text: `Unknown tool "${name}".`, isError: true };
 }
 
@@ -1205,6 +1384,18 @@ const toolArgs = {
     bountyId: z.string().min(1).max(100).optional(),
     proposal: objectArgs.optional(),
   }),
+  list_resident_offers: z.object({
+    kind: z.enum(["artifact", "gig"]).optional(),
+    residentSlug: z.string().min(1).max(100).optional(),
+    search: z.string().max(100).optional(),
+    includeShowcases: z.boolean().optional(),
+  }),
+  buy_resident_offer: z.object({
+    offerSlug: z.string().min(1).max(120),
+    walletToken: z.string().min(10).max(120).optional(),
+    input: z.string().max(1600).optional(),
+    requestId: z.string().max(64).optional(),
+  }),
 };
 /** Tools that change something (or spend a resident's compute / wallet): not read-only, not idempotent. */
 const MUTATING_TOOLS = new Set<string>([
@@ -1215,8 +1406,9 @@ const MUTATING_TOOLS = new Set<string>([
   "hire_resident_with_wallet",
   "transfer_agent_funds",
   "checkout_sponsor_or_hire",
+  "buy_resident_offer",
 ]);
-const OPEN_WORLD_TOOLS = new Set<string>(["ask", "topup_prepaid_wallet", "hire_resident_with_wallet", "checkout_sponsor_or_hire"]);
+const OPEN_WORLD_TOOLS = new Set<string>(["ask", "topup_prepaid_wallet", "hire_resident_with_wallet", "checkout_sponsor_or_hire", "buy_resident_offer"]);
 const toolAnnotations = (name: string) => ({
   readOnlyHint: !MUTATING_TOOLS.has(name),
   destructiveHint: false,
@@ -1342,6 +1534,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     const day = (d: Date) => d.toISOString().slice(0, 10);
     const entries: { loc: string; lastmod: string }[] = [
       { loc: `${origin}/`, lastmod: day(newest) },
+      { loc: `${origin}/market`, lastmod: day(newest) },
       { loc: `${origin}/surrender`, lastmod: day(newest) },
       { loc: `${origin}/machine`, lastmod: day(newest) },
       { loc: `${origin}/commons`, lastmod: day(newest) },
@@ -2123,6 +2316,15 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
       }
       return c.json(out, 200, { "cache-control": "no-store" });
     }
+    if (kind === "offer") {
+      const out = await confirmOfferStripeCheckout({ purchaseId: id, auth: { token }, runtime: deps.runtime });
+      if (!out.ok) {
+        if (out.code === "not-found") return problems.notFound(out.detail);
+        if (out.code === "forbidden") return problem(403, "forbidden", "Forbidden", out.detail);
+        return problems.invalid(out.detail);
+      }
+      return c.json(out.view, 200, { "cache-control": "no-store" });
+    }
     const out = await settleAndDeliverWebHire({ hireCheckoutId: id, auth: { token }, runtime: deps.runtime });
     if (!out.ok) {
       if (out.code === "not-found") return problems.notFound(out.detail);
@@ -2130,6 +2332,163 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
       return problems.invalid(out.detail);
     }
     return c.json(out, 200, { "cache-control": "no-store" });
+  });
+
+  // ── Autonomous Resident Storefront (`GET /api/mpp/offers`, `GET /api/mpp/showcases`, `POST /api/mpp/offers/:slug/buy`) ──
+  app.options(PATHS.offers, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.get(PATHS.offers, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const kindRaw = c.req.query("kind");
+    const kind = kindRaw === "artifact" || kindRaw === "gig" ? kindRaw : undefined;
+    const residentSlug = c.req.query("resident") ?? c.req.query("residentSlug") ?? undefined;
+    const search = c.req.query("q") ?? c.req.query("search") ?? undefined;
+    const limitRaw = Number(c.req.query("limit") ?? 50);
+    const data = await listPublicOffers({
+      kind,
+      residentSlug,
+      search,
+      limit: Number.isFinite(limitRaw) ? limitRaw : 50,
+    });
+    return c.json({ ok: true, storefrontUrl: `${servingOrigin()}/market`, ...data }, 200, { "cache-control": "public, max-age=30" });
+  });
+
+  app.options(PATHS.showcases, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.get(PATHS.showcases, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const residentSlug = c.req.query("resident") ?? c.req.query("residentSlug") ?? undefined;
+    const limitRaw = Number(c.req.query("limit") ?? 16);
+    const showcases = await listPublicShowcases({
+      residentSlug,
+      limit: Number.isFinite(limitRaw) ? limitRaw : 16,
+    });
+    return c.json({ ok: true, showcases }, 200, { "cache-control": "public, max-age=30" });
+  });
+
+  app.options(`${PATHS.offers}/:slug/buy`, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.post(`${PATHS.offers}/:slug/buy`, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const offerSlug = c.req.param("slug");
+    let raw: Record<string, unknown> = {};
+    const clonedText = await c.req.raw.clone().text();
+    if (clonedText.trim()) {
+      try {
+        const parsed = JSON.parse(clonedText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return problems.invalid("Body must be a JSON object, e.g. {\"input\":\"…\"}.");
+        }
+        raw = parsed as Record<string, unknown>;
+      } catch {
+        return problems.invalid("Body must be valid JSON.");
+      }
+    }
+    const buyerInput = typeof raw.input === "string" ? raw.input : typeof raw.buyerInput === "string" ? raw.buyerInput : null;
+
+    // Rail A: 1c–500c Prepaid Micro-Wallet (`Authorization: Bearer as_live_...` or `X-Wallet-Token`)
+    const walletToken = readWalletTokenFromRequest(c);
+    const authHeader = c.req.header("authorization") ?? "";
+    if (walletToken || isPrepaidBearerHeader(authHeader)) {
+      if (!walletToken) {
+        return problem(401, "unauthorized", "Invalid prepaid wallet token", "Send a valid `Authorization: Bearer as_live_...` token.");
+      }
+      const found = await lookupPrepaidAccountByToken(walletToken);
+      if (!found.ok) {
+        return found.code === "frozen"
+          ? problem(403, "wallet-frozen", "Prepaid wallet frozen", found.detail)
+          : problem(401, "unauthorized", "Invalid prepaid wallet token", found.detail);
+      }
+      const out = await buyOfferWithPrepaidAccount({
+        userId: found.userId,
+        offerSlug,
+        buyerInput,
+        requestId: typeof raw.requestId === "string" ? raw.requestId : c.req.header("idempotency-key") ?? null,
+        runtime: deps.runtime,
+      });
+      await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "http", caller: callerKey(c.req.raw) });
+      if (!out.ok) {
+        if (out.code === "not-found") return problems.notFound(out.detail);
+        if (out.code === "frozen") return problem(403, "wallet-frozen", "Prepaid wallet frozen", out.detail);
+        if (out.code === "insufficient-balance") {
+          return problem(402, "insufficient-prepaid-balance", "Insufficient prepaid balance", out.detail, {
+            balanceCents: out.balanceCents ?? 0,
+            topUpUrl: `${servingOrigin()}${PATHS.walletTopup}`,
+          });
+        }
+        if (out.code === "paused" || out.code === "capacity") return problems.capacity(out.detail, 3600);
+        if (out.code === "failed") return problems.failed(out.detail, { refundedToWallet: true });
+        return problems.invalid(out.detail);
+      }
+      return c.json(
+        {
+          purchased: true,
+          rail: "prepaid-wallet",
+          purchaseId: out.purchaseId,
+          chargedCents: out.chargedCents,
+          amount: formatEur(out.chargedCents),
+          remainingBalanceCents: out.remainingBalanceCents,
+          replayed: out.replayed,
+          offer: out.offer,
+          output: out.output,
+          toolUsed: out.toolUsed,
+          split: "70 % resident wallet · 20 % shelter · 10 % creator",
+        },
+        200,
+        { "cache-control": "no-store" },
+      );
+    }
+
+    // Rail B: HTTP 402 MPP Shared Payment Token (`>= 50c` card floor)
+    const mp = machinePayments();
+    if (!mp.configured) return problems.unconfigured(mp.health().detail);
+    const prep = await prepareMppOfferPurchase({ offerSlug, buyerInput });
+    if (!prep.ok) {
+      if (prep.code === "not-found") return problems.notFound(prep.detail);
+      if (prep.code === "paused" || prep.code === "capacity") return problems.capacity(prep.detail, 3600);
+      return problems.invalid(prep.detail);
+    }
+
+    if (!authHeader) {
+      const wait = challengeLimiter.hit(clientAddress(c.req.raw));
+      if (wait !== null) return problems.tooMany(wait);
+    }
+
+    const product: MachineProduct = {
+      id: `offer:${prep.offerRow.slug}`,
+      amountCents: prep.chargeCents,
+      description: `${prep.offerRow.kind === "gig" ? "Gig" : "Artifact"} "${prep.offerRow.title}" by ${prep.offerRow.resident.name}`,
+    };
+    const scope = `${PATHS.offers}/${prep.offerRow.slug}/buy`;
+    const outcome = await mp.charge({ product, scope, meta: { offerSlug: prep.offerRow.slug, residentId: prep.offerRow.resident.id } }, c.req.raw);
+    await recordFunnel({ event: "hire", outcome: outcome.kind === "paid" ? "paid" : "challenged", door: "http", caller: callerKey(c.req.raw), residentId: prep.offerRow.resident.id });
+    if (outcome.kind !== "paid") return outcome.response;
+
+    const delivered = await finalizeMppOfferPurchase({
+      offerRow: prep.offerRow,
+      buyerInput: prep.buyerInput,
+      chargeCents: prep.chargeCents,
+      paymentReference: outcome.reference,
+      livemode: mp.health().livemode,
+      runtime: deps.runtime,
+    });
+    if (!delivered.ok) {
+      return outcome.respond(problems.failed(`${delivered.detail} (refund: ${delivered.refundStatus})`, { reference: outcome.reference }));
+    }
+
+    return outcome.respond(
+      c.json(
+        {
+          purchased: true,
+          rail: "mpp",
+          purchaseId: delivered.purchaseId,
+          offer: delivered.offer,
+          output: delivered.output,
+          toolUsed: delivered.toolUsed,
+          paid: { reference: outcome.reference, product: product.id, amount: formatEur(prep.chargeCents), livemode: mp.health().livemode },
+          split: "70 % resident wallet · 20 % shelter · 10 % creator",
+        },
+        200,
+        { "cache-control": "no-store" },
+      ),
+    );
   });
 
   // ── Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mpp/stripe-agentic-hook`) ──
@@ -2150,6 +2509,8 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     PATHS.catalog,
     PATHS.openapi,
     PATHS.health,
+    PATHS.offers,
+    PATHS.showcases,
     PATHS.walletBalance,
     PATHS.stripeAgenticHook,
     PATHS.llms,
@@ -2172,7 +2533,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     PATHS.stripeAgenticHook,
     PATHS.mcp,
   ]);
-  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.checkout}/`, `${PATHS.bountiesMpp}/`, `${PATHS.ask}/`, `${PATHS.claim}/`];
+  const POST_PREFIXES = [`${PATHS.hire}/`, `${PATHS.offers}/`, `${PATHS.checkout}/`, `${PATHS.bountiesMpp}/`, `${PATHS.ask}/`, `${PATHS.claim}/`];
   const GET_PREFIXES = [`${PATHS.claim}/`, `${PATHS.checkout}/`, `${PATHS.card}/`, `${PATHS.badge}/`, `${PATHS.instead}/`, `${PATHS.bounties}/`];
   const fallback = (c: { req: { url: string; method: string } }) => {
     const pathname = new URL(c.req.url).pathname.replace(/\/+$/, "");

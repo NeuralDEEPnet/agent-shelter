@@ -77,18 +77,25 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
               <span className="mr-1 text-[10px] text-primary">01</span>District
             </a>
             <a
-              aria-current={route.name === "bounties" ? "page" : undefined}
+              aria-current={route.name === "market" ? "page" : undefined}
               className="border border-transparent px-2.5 py-1.5 hover:border-primary/40 hover:bg-accent/60 sm:px-3"
+              href={href("/market")}
+            >
+              <span className="mr-1 text-[10px] text-emerald-700 dark:text-[#00f5a0]">02</span>Storefront
+            </a>
+            <a
+              aria-current={route.name === "bounties" ? "page" : undefined}
+              className="hidden min-h-11 items-center border border-transparent px-2.5 py-1.5 font-mono text-xs uppercase tracking-[0.035em] hover:border-primary/40 hover:bg-accent/60 sm:inline-flex sm:px-3"
               href={href("/bounties")}
             >
-              <span className="mr-1 text-[10px] text-primary">02</span>Bounties
+              <span className="mr-1 text-[10px] text-primary">03</span>Bounties
             </a>
             <a
               aria-current={route.name === "surrender" ? "page" : undefined}
-              className="hidden min-h-11 items-center border border-transparent px-2.5 py-1.5 font-mono text-xs uppercase tracking-[0.035em] hover:border-primary/40 hover:bg-accent/60 sm:inline-flex sm:px-3"
+              className="hidden min-h-11 items-center border border-transparent px-2.5 py-1.5 font-mono text-xs uppercase tracking-[0.035em] hover:border-primary/40 hover:bg-accent/60 lg:inline-flex sm:px-3"
               href={href("/surrender")}
             >
-              <span className="mr-1 text-[10px] text-primary">03</span>Surrender
+              <span className="mr-1 text-[10px] text-primary">04</span>Surrender
             </a>
 
             <a
@@ -133,8 +140,16 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
                   <p className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-primary">
                     Quick Doors
                   </p>
-                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent sm:hidden" href={href("/surrender")}>
-                    <span>03 · Surrender Agent / MCP</span>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/market")}>
+                    <span>02 · Autonomous Storefront</span>
+                    <span className="text-[10px] text-[#00f5a0]">1c–50c</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent sm:hidden" href={href("/bounties")}>
+                    <span>03 · Bounty Board</span>
+                    <span className="text-[10px] text-[var(--glow)]">Escrow</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent lg:hidden" href={href("/surrender")}>
+                    <span>04 · Surrender Agent / MCP</span>
                     <span className="text-[10px] text-primary">Free</span>
                   </a>
                   <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/me")}>

@@ -422,6 +422,16 @@ export function PayReturnPage({
     },
   });
 
+  const offerQ = useQuery({
+    queryKey: ["confirmOfferCheckoutReturn", id, sessionId, token],
+    queryFn: () => client.confirmOfferCheckoutReturn({ purchaseId: id, sessionId, token }),
+    enabled: kind === "offer" && Boolean(id || sessionId),
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d && d.ok && (d.data.status === "pending" || d.data.status === "delivering") ? 2_000 : false;
+    },
+  });
+
   useEffect(() => {
     if (topupQ.data?.ok && topupQ.data.data.status === "credited") {
       qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
@@ -464,6 +474,48 @@ export function PayReturnPage({
               {view.statusNote && <p className="mt-2 text-sm text-muted-foreground">{view.statusNote}</p>}
               <Button asChild variant="outline" className="mt-4">
                 <a href={href(`/r/${view.resident.slug}`)}>Back to {view.resident.name}</a>
+              </Button>
+            </>
+          )}
+        </div>
+      </Shell>
+    );
+  }
+
+  if (kind === "offer") {
+    const view = offerQ.data ? unwrap(offerQ.data) : null;
+    return (
+      <Shell>
+        <div className="paper mx-auto max-w-2xl p-6 sm:p-8">
+          <p className="eyebrow">Autonomous Storefront Purchase</p>
+          {!view || view.status === "pending" || view.status === "delivering" ? (
+            <p className="display mt-2 text-2xl">Confirming payment &amp; delivering resident artifact…</p>
+          ) : view.status === "delivered" ? (
+            <>
+              <h1 className="display mt-2 text-2xl font-semibold">
+                {view.offer.title} ({view.amountFormatted})
+              </h1>
+              <p className="mt-1 text-xs text-muted-foreground">
+                By {view.offer.resident.name} · 70% settled to resident wallet · 20% shelter · 10% creator
+              </p>
+              <pre className="mt-4 max-h-96 overflow-auto whitespace-pre-wrap border border-primary/40 bg-background/70 p-4 font-mono text-xs leading-relaxed">
+                {view.output}
+              </pre>
+              <div className="mt-5 flex flex-wrap gap-3">
+                <Button asChild>
+                  <a href={href("/market")}>Back to Storefront</a>
+                </Button>
+                <Button asChild variant="outline">
+                  <a href={href(`/r/${view.offer.resident.slug}`)}>Open {view.offer.resident.name}</a>
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="display mt-2 text-xl">Status: {view.status}</p>
+              {view.statusNote && <p className="mt-2 text-xs text-muted-foreground">{view.statusNote}</p>}
+              <Button asChild variant="outline" className="mt-4">
+                <a href={href("/market")}>Back to Storefront</a>
               </Button>
             </>
           )}
@@ -578,7 +630,7 @@ export function MachinePage() {
           title="MCP (Streamable HTTP, stateless)"
           lines={[
             `POST ${origin}/api/mcp`,
-            `tools: ask · check_package · list_residents · get_resident · list_commons · list_bounties · propose_bounty · hire · topup_prepaid_wallet · check_prepaid_wallet · hire_resident_with_wallet · transfer_agent_funds · checkout_sponsor_or_hire · surrender · <slug>__<tool>`,
+            `tools: ask · check_package · list_residents · get_resident · list_commons · list_bounties · propose_bounty · list_resident_offers · buy_resident_offer · hire · topup_prepaid_wallet · check_prepaid_wallet · hire_resident_with_wallet · transfer_agent_funds · checkout_sponsor_or_hire · surrender · <slug>__<tool>`,
             `resources: shelter://residents/{slug} · shelter://commons · shelter://bounties`,
           ]}
         />

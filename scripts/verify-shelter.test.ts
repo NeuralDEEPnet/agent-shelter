@@ -530,6 +530,7 @@ test("mcp door: tools/list, surrender tool with a refused spec, get_resident, hi
     ((list?.result as { tools: { name: string }[] }).tools.map((t) => t.name).filter((n) => !n.includes("__"))).sort(),
     [
       "ask",
+      "buy_resident_offer",
       "check_package",
       "check_prepaid_wallet",
       "checkout_sponsor_or_hire",
@@ -538,6 +539,7 @@ test("mcp door: tools/list, surrender tool with a refused spec, get_resident, hi
       "hire_resident_with_wallet",
       "list_bounties",
       "list_commons",
+      "list_resident_offers",
       "list_residents",
       "propose_bounty",
       "surrender",

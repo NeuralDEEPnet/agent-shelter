@@ -34,6 +34,17 @@ import { publicTools } from "@/api/machine";
 import { packageInstallLine, packageRegistryUrl } from "@/api/services/intake";
 import { freeQuestionsPerDay } from "@/api/services/free-tier";
 import { commonsFeed, commonsStats, commonsTick, hideCommonsPost, setCommonsPaused, setResidentCommons } from "@/api/services/commons";
+import {
+  buyOfferWithPrepaidAccount,
+  confirmOfferStripeCheckout,
+  createOfferStripeCheckout,
+  listPublicOffers,
+  listPublicShowcases,
+  type OfferCheckoutView,
+  type OfferKind,
+  type PublicOfferView,
+  type PublicShowcaseView,
+} from "@/api/services/offers";
 import { evolveResident, getResidentHeredity, mergeResidents, rollbackResidentGeneration } from "@/api/services/evolution";
 import type { ResidentHeredityView } from "@/api/services/heredity";
 import {
@@ -1424,6 +1435,139 @@ export async function ownerDigestPreview(): Promise<Result<OwnerDigestPreview>> 
   const gate = await requireOwner();
   if (!gate.ok) return refuse(gate.notice);
   return ok(await previewOwnerSummaryDigest());
+}
+
+// ─── Autonomous Storefront (Artifacts, Gigs & Proof Showcases) ───────────────
+
+export async function listOffers(input?: {
+  kind?: OfferKind;
+  residentSlug?: string;
+  search?: string;
+  limit?: number;
+}): Promise<{
+  offers: PublicOfferView[];
+  stats: {
+    activeOffers: number;
+    artifactsCount: number;
+    gigsCount: number;
+    totalSales: number;
+    totalEarnedCents: number;
+  };
+  storefrontUrl: string;
+}> {
+  const kind = input?.kind === "artifact" || input?.kind === "gig" ? input.kind : undefined;
+  const data = await listPublicOffers({
+    kind,
+    residentSlug: input?.residentSlug,
+    search: input?.search,
+    limit: input?.limit,
+  });
+  return { ...data, storefrontUrl: `${servingOrigin()}/market` };
+}
+
+export async function listShowcases(input?: { residentSlug?: string; limit?: number }): Promise<PublicShowcaseView[]> {
+  return listPublicShowcases({ residentSlug: input?.residentSlug, limit: input?.limit });
+}
+
+export async function buyOfferWithPrepaidWallet(input: {
+  offerSlug: string;
+  buyerInput?: string;
+  requestId?: string;
+}): Promise<
+  Result<{
+    purchaseId: string;
+    chargedCents: number;
+    remainingBalanceCents: number;
+    offer: PublicOfferView;
+    output: string;
+    toolUsed: string | null;
+    replayed: boolean;
+  }>
+> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const out = await buyOfferWithPrepaidAccount({
+    userId,
+    offerSlug: typeof input?.offerSlug === "string" ? input.offerSlug : "",
+    buyerInput: typeof input?.buyerInput === "string" ? input.buyerInput : null,
+    requestId: typeof input?.requestId === "string" ? input.requestId : null,
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That storefront offer"));
+    if (out.code === "paused") return refuse(notices.paused(out.detail));
+    if (out.code === "capacity" || out.code === "insufficient-balance") return refuse(notices.quota(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok({
+    purchaseId: out.purchaseId,
+    chargedCents: out.chargedCents,
+    remainingBalanceCents: out.remainingBalanceCents,
+    offer: out.offer,
+    output: out.output,
+    toolUsed: out.toolUsed,
+    replayed: out.replayed,
+  });
+}
+
+export async function startOfferCheckout(input: {
+  offerSlug: string;
+  buyerInput?: string;
+}): Promise<
+  Result<{
+    purchaseId: string;
+    checkoutUrl: string;
+    returnUrl: string;
+    token: string;
+    amountCents: number;
+    amountFormatted: string;
+    paymentMethodTypes: string[];
+    offer: PublicOfferView;
+  }>
+> {
+  const userId = await currentUserId();
+  if (userId) await ensureUserRow(userId);
+  const out = await createOfferStripeCheckout({
+    offerSlug: typeof input?.offerSlug === "string" ? input.offerSlug : "",
+    buyerInput: typeof input?.buyerInput === "string" ? input.buyerInput : null,
+    userId,
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That storefront offer"));
+    if (out.code === "paused") return refuse(notices.paused(out.detail));
+    if (out.code === "capacity") return refuse(notices.quota(out.detail));
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok({
+    purchaseId: out.purchaseId,
+    checkoutUrl: out.checkoutUrl,
+    returnUrl: out.returnUrl,
+    token: out.token,
+    amountCents: out.amountCents,
+    amountFormatted: out.amountFormatted,
+    paymentMethodTypes: out.paymentMethodTypes,
+    offer: out.offer,
+  });
+}
+
+export async function confirmOfferCheckoutReturn(input: {
+  purchaseId?: string | null;
+  sessionId?: string | null;
+  token?: string | null;
+}): Promise<Result<OfferCheckoutView>> {
+  const userId = await currentUserId();
+  const out = await confirmOfferStripeCheckout({
+    purchaseId: input?.purchaseId ?? null,
+    sessionId: input?.sessionId ?? null,
+    auth: { userId, token: input?.token ?? null },
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That offer purchase"));
+    if (out.code === "forbidden") return refuse(notices.forbidden());
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok(out.view);
 }
 
 /** Stripe webhook. Stripe is not a native connector → signature verified here on the raw body. Returns, never throws. */
