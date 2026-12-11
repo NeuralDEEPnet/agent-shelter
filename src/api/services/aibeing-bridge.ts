@@ -164,6 +164,13 @@ async function loadCatalog(deps: AiBeingBridgeDeps): Promise<PreloadedCatalog> {
  * routing it through the normal static gate and 12-probe behavioural screening.
  * Private or trashed AiBeings (such as Drift) are strictly refused.
  */
+const EXCLUDED_AIBEING_SLUGS = new Set(["cora-care"]);
+
+function isExcludedAiBeingName(name: string): boolean {
+  const s = slugify(name);
+  return EXCLUDED_AIBEING_SLUGS.has(s) || name.trim().toLowerCase() === "cora.care";
+}
+
 export async function importPublicAiBeing(
   input: {
     beingIdOrName: string;
@@ -177,6 +184,9 @@ export async function importPublicAiBeing(
   const deps: AiBeingBridgeDeps = { ...defaultDeps, ...(depsOverride ?? {}) };
   const target = input.beingIdOrName.trim();
   if (!target) return { ok: false, nameOrId: target, reason: "invalid", detail: "AiBeing name or id is required." };
+  if (isExcludedAiBeingName(target)) {
+    return { ok: false, nameOrId: target, reason: "refused", detail: `"${target}" is excluded from the public shelter directory.` };
+  }
 
   const catalog = preloaded ?? (await loadCatalog(deps));
   const ownMatch = catalog.myBeings.find((b) => b.id === target || b.name.toLowerCase() === target.toLowerCase());
@@ -207,6 +217,10 @@ export async function importPublicAiBeing(
       mind: pubMatch.mindGeneration ? { generation: pubMatch.mindGeneration } : null,
       skills: (pubMatch.skills ?? []).map((s) => ({ name: s })),
     };
+  }
+
+  if (isExcludedAiBeingName(full.name)) {
+    return { ok: false, nameOrId: full.name, reason: "refused", detail: `"${full.name}" is excluded from the public shelter directory.` };
   }
 
   const existing = await db.resident.findFirst({
@@ -361,13 +375,13 @@ export async function importPublicAiBeingsBatch(
   if (targets.length === 0) {
     const seen = new Set<string>();
     for (const b of catalog.myBeings) {
-      if (b.isPublic && !b.trashedAt && !seen.has(b.name.toLowerCase())) {
+      if (b.isPublic && !b.trashedAt && !isExcludedAiBeingName(b.name) && !seen.has(b.name.toLowerCase())) {
         seen.add(b.name.toLowerCase());
         targets.push(b.name);
       }
     }
     for (const b of catalog.publicBeings) {
-      if (!seen.has(b.name.toLowerCase())) {
+      if (!isExcludedAiBeingName(b.name) && !seen.has(b.name.toLowerCase())) {
         seen.add(b.name.toLowerCase());
         targets.push(b.name);
       }
