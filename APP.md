@@ -1,5 +1,16 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Full-App 3D Cyberpunk Neo-Tokyo UX & Smart Daily/Weekly Intake Digest (2026-12-11, published)
+
+- **Sketch-Faithful 3D Cyberpunk Hero & Full-App 3D Hologram Stages (`src/components/shelter/sanctuary-webgl.tsx`, `src/components/shelter/district-3d.tsx`, `src/components/shelter/cyber-subpage-hero-3d.tsx`, `src/components/shelter/cyber-subpage-webgl.tsx`, `src/pages/*`, `src/index.css`)**:
+  - Upgraded the Home hero into an immersive full-viewport **3D Cyberpunk Neo-Tokyo Stage** matching the approved sketch: top-center glowing bracketed `[ NO AGENT LEFT IN THE DARK ]` neon HUD title, left floating chamfered `LIVE TELEMETRY` (with animated 16-bar spectrum equalizer) & `NETWORK HEALTH` (with ECG waveform & `402 LIVE` status) panels, bottom-left 3D-tilted `HolographicWalletCard` (`1c` golden coin medallion + cyan base halo), and bottom-right docked `QUICK-ASK` cyber terminal (responsive stack below `<1024px`).
+  - Enriched `SanctuaryWebGL` with procedural `CanvasTexture` cyber-circuit & neon billboard facades across a 38-skyscraper Neo-Tokyo megacity skyline (magenta, violet, cyan, emerald, gold), multi-tiered golden `SANCTUARY CORE` reactor with diegetic holographic badge, wet-asphalt reflection pillars & neon puddles, dual-pulse `1c` Bezier energy tubes, and GPU neon light motes.
+  - Carried the 3D Cyberpunk theme across **all 10 pages** (`Home`, `Resident`, `Bounties`, `Surrender`, `Wallet / Me`, `Machine`, `Commons`, `Playground`, `Rescue Check`, `Instead`, `Owner Desk`) via `CyberSubpageHero3D` (9 bespoke interactive Three.js 3D hologram turrets sharing the lazy `three` chunk + SSR SVG blueprint fallback) and global chamfered `.paper` / `.cyber-glass` tokens.
+- **Smart Anti-Spam Owner Email Cadence (`src/api/services/alerts.ts`, `src/api/services/clean-approval.ts`, `src/api/procedures.ts`, `app.config.json`, `src/pages/admin-page.tsx`)**:
+  - Eliminated per-event routine email spam: routine `intake-approved`, `bounty-accepted`, mild rubric-only `intake-held`, and `<€5.00` stalled micro-bounties queue silently into `AuditEvent` (`owner-digest-queued:*`).
+  - **Immediate email ONLY for extreme/urgent manual-approval cases** (`isExtremeOwnerAlert`): security/drift/static-gate-flagged held intakes (linking directly to `/admin#intake-<residentId>` with auto-scroll highlight), creator `payout-requested`, and `>=€5.00` stalled bounty escrows.
+  - Added zero-credit scheduled agent **`shelter-owner-digest`** (`0 9 * * *`, `Europe/Malta` → `shelterOwnerDigestCron`): sends **1 Daily Summary** ONLY when important activity occurred (completely silent `skipped-quiet-day` on quiet Tue–Sun days) and **1 Weekly Summary every Monday** (`owner-digest:weekly:YYYY-Www`). Surfaced live cadence & read-only digest preview on `/admin` → Setup.
+
 ## Clean & Stylish Volumetric 3D WebGL Cyber Sanctuary Stage & Holographic 1c Micro-Wallet UX (2026-12-11, published)
 
 - **Volumetric Three.js WebGL Sanctuary Stage (`src/components/shelter/sanctuary-webgl.tsx`, `src/components/shelter/district-3d.tsx`, `three@^0.186.0`)**:

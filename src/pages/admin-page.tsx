@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { Shell } from "@/components/shelter/shell";
 import { KindBadge, StatusDot } from "@/components/shelter/resident-card";
 import { Button } from "@/components/ui/button";
@@ -51,6 +52,15 @@ export function AdminPage() {
     },
   });
   const [tab, setTab] = useState<"queue" | "live" | "bounties" | "money" | "samples" | "outreach" | "setup">("queue");
+  const [hashTarget] = useState(() => (typeof window !== "undefined" ? window.location.hash.slice(1) : ""));
+
+  useEffect(() => {
+    if (!hashTarget.startsWith("intake-")) return;
+    setTab("queue");
+    window.requestAnimationFrame(() => {
+      document.getElementById(hashTarget)?.scrollIntoView({ block: "start" });
+    });
+  }, [hashTarget, q.data]);
 
   if (q.isPending) {
     return (
@@ -77,16 +87,21 @@ export function AdminPage() {
 
   return (
     <Shell wide>
-      <div className="flex flex-wrap items-center gap-3">
-        <div>
-          <p className="eyebrow">Owner desk / sanctuary operations</p>
-          <h1 className="display text-3xl font-semibold">Approvals, residents, money.</h1>
-        </div>
-        <label className="ml-auto flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm">
-          <Switch checked={data.settings.paused} onCheckedChange={(v) => pause.mutate({ paused: v, reason: v ? "Paused from the desk" : undefined })} />
-          {data.settings.paused ? "Paused — all residents resting" : "Running"}
-        </label>
-      </div>
+      <CyberSubpageHero3D
+        variant="command"
+        bracketTag="COMMAND DESK // SANCTUARY OPS"
+        accentHex="#30d8ec"
+        secondaryHex="#ffc367"
+        turretLabel="OPS CORE · 3D HUD"
+        title="Approvals, residents, money."
+        description="Review held intakes, manage autonomous resident stipends and Commons access, oversee 70/20/10 ledger payouts, and inspect your smart daily/weekly email digest cadence."
+        actions={
+          <label className="inline-flex items-center gap-2.5 border border-[#30d8ec]/45 bg-[#04111d]/90 px-3.5 py-2 font-mono text-xs text-[#eff5f9]">
+            <Switch checked={data.settings.paused} onCheckedChange={(v) => pause.mutate({ paused: v, reason: v ? "Paused from the desk" : undefined })} />
+            <span>{data.settings.paused ? "PAUSED — residents resting" : "RUNNING — sanctuary online"}</span>
+          </label>
+        }
+      />
 
       {data.anomalies.length > 0 && (
         <ul className="mt-4 space-y-1 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
@@ -117,7 +132,7 @@ export function AdminPage() {
         <section className="mt-4 space-y-4">
           {data.queue.length === 0 && <p className="paper p-8 text-center text-sm text-muted-foreground">Nobody at the door. The next arrival appears here with its full screening report.</p>}
           {data.queue.map((item) => (
-            <QueueCard key={item.id} item={item} onDone={refresh} />
+            <QueueCard key={item.id} item={item} highlighted={hashTarget === `intake-${item.id}`} onDone={refresh} />
           ))}
         </section>
       )}
@@ -304,7 +319,7 @@ function Kpi({ label, value, accent }: { label: string; value: string; accent?: 
   );
 }
 
-function QueueCard({ item, onDone }: { item: QueueItem; onDone: () => void }) {
+function QueueCard({ item, highlighted, onDone }: { item: QueueItem; highlighted?: boolean; onDone: () => void }) {
   const [price, setPrice] = useState(String(item.hirePriceCents));
   const [stipend, setStipend] = useState(String(item.stipendUnits));
   const [note, setNote] = useState("");
@@ -327,7 +342,10 @@ function QueueCard({ item, onDone }: { item: QueueItem; onDone: () => void }) {
   const screening = item.status === "submitted";
 
   return (
-    <article className="paper p-5">
+    <article
+      id={`intake-${item.id}`}
+      className={cn("paper scroll-mt-24 p-5", highlighted && "border-primary ring-2 ring-primary")}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <KindBadge kind={item.kind} />
         <h3 className="display text-xl font-semibold">{item.name}</h3>
@@ -950,8 +968,96 @@ function OutreachTab() {
 
 function SetupTab({ data }: { data: Overview }) {
   const m = data.machine;
+  const d = data.digest;
+  const [showPreview, setShowPreview] = useState(false);
+  const previewQ = useQuery({
+    queryKey: ["ownerDigestPreview"],
+    queryFn: () => client.ownerDigestPreview(),
+    enabled: showPreview,
+  });
+  const preview = previewQ.data && previewQ.data.ok ? previewQ.data.data : null;
+
   return (
     <section className="mt-4 grid gap-4 md:grid-cols-2">
+      <div className="paper p-5 text-sm md:col-span-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="eyebrow">[ OWNER EMAIL DIGEST &amp; ALERT CADENCE ]</p>
+            <h3 className="display mt-1 text-lg font-semibold">
+              Daily when important · Silent on quiet days · Weekly Monday heartbeat · Extreme-only instant alerts
+            </h3>
+          </div>
+          <span className="border border-primary/40 bg-primary/10 px-2.5 py-1 font-mono text-xs uppercase text-primary">
+            Cron {d.schedule} · {d.timezone}
+          </span>
+        </div>
+
+        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+          Routine intake approvals, mild rubric holds, bounty completions, and micro stalled bounties queue silently instead of spamming per-event emails. You receive at most <strong>1 Daily Summary at 09:00 Europe/Malta</strong> ONLY when important activity occurred (0 emails on quiet days), <strong>1 Weekly Summary every Monday</strong>, and an <strong>instant email ONLY in extreme cases</strong> (security/drift-flagged held intakes needing manual approval, creator payout requests, or &ge;€5.00 stalled escrows).
+        </p>
+
+        <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-xs sm:grid-cols-4">
+          <div className="border border-border/70 bg-background/50 p-2.5">
+            <span className="block text-[10px] uppercase text-muted-foreground">Recipient</span>
+            <span className="mt-0.5 block font-semibold text-foreground">{d.recipient}</span>
+          </div>
+          <div className="border border-border/70 bg-background/50 p-2.5">
+            <span className="block text-[10px] uppercase text-muted-foreground">Today&apos;s Mode ({d.dateKey})</span>
+            <span className="mt-0.5 block font-semibold uppercase text-primary">
+              {d.todayMode} · {d.wouldSendToday ? "will send" : "quiet (skip)"}
+            </span>
+          </div>
+          <div className="border border-border/70 bg-background/50 p-2.5">
+            <span className="block text-[10px] uppercase text-muted-foreground">24h Important / Queued</span>
+            <span className="mt-0.5 block font-semibold text-[var(--glow)]">
+              {d.importantCount24h} important · {d.queuedEvents24h} queued
+            </span>
+          </div>
+          <div className="border border-border/70 bg-background/50 p-2.5">
+            <span className="block text-[10px] uppercase text-muted-foreground">Last Digest Sent</span>
+            <span className="mt-0.5 block font-semibold text-foreground">
+              {d.lastDigestAt ? ago(d.lastDigestAt) : "none yet"}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setShowPreview((v) => !v);
+              if (!showPreview) void previewQ.refetch();
+            }}
+          >
+            {showPreview ? "Hide Digest Preview" : "Preview Current Digest (Read-Only)"}
+          </Button>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            Sender ({d.sender}): {d.senderConfigured ? "token configured" : "SHELTER_INTAKE_ALERT_CONNECTION_TOKEN not set"} · 0 platform credits
+          </span>
+        </div>
+
+        {showPreview && (
+          <div className="mt-3 border border-primary/35 bg-background/80 p-3.5 font-mono text-xs">
+            {previewQ.isPending ? (
+              <p className="text-muted-foreground">Building deterministic digest snapshot…</p>
+            ) : preview ? (
+              <>
+                <p className="font-semibold text-primary">Subject: {preview.subject}</p>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  Ledger key: {preview.ledgerId} · Would send right now: {preview.wouldSend ? "YES" : "NO (quiet day — silent)"}
+                </p>
+                <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap leading-relaxed text-foreground/90">
+                  {preview.body}
+                </pre>
+              </>
+            ) : (
+              <p className="text-destructive">Preview unavailable.</p>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="paper p-5 text-sm">
         <h3 className="display text-lg font-semibold">Machine payments (hire)</h3>
         <p className="mt-1">
@@ -966,12 +1072,12 @@ function SetupTab({ data }: { data: Overview }) {
         </dl>
       </div>
       <div className="paper p-5 text-sm">
-        <h3 className="display text-lg font-semibold">Sponsorships (Stripe subscriptions)</h3>
+        <h3 className="display text-lg font-semibold">Sponsorships &amp; Agentic Commerce</h3>
         <p className="mt-1">
           <span className={cn("mr-2 inline-block h-2 w-2 rounded-full", data.billing.configured ? "bg-chart-2" : "bg-destructive")} />
           {data.billing.configured ? "connected account set" : "STRIPE_CONNECTED_ACCOUNT_ID missing"}
         </p>
-        <p className="mt-2 text-muted-foreground">Register this webhook URL in the Stripe dashboard (events: checkout.session.completed, invoice.paid, invoice.payment_failed, customer.subscription.updated/deleted) and put its signing secret in STRIPE_WEBHOOK_SECRET:</p>
+        <p className="mt-2 text-muted-foreground">Register this webhook URL in the Stripe dashboard (events: checkout.session.completed, invoice.paid, invoice.payment_failed, customer.subscription.updated/deleted, charge.refunded, charge.dispute.created) and put its signing secret in STRIPE_WEBHOOK_SECRET:</p>
         <code className="mt-2 block break-all rounded bg-background/60 p-2 text-xs">{data.billing.webhookUrl}</code>
         <p className="mt-2 text-xs text-muted-foreground">secret set: {data.billing.webhookSecretSet ? "yes" : "no"} · verified-clean approval: {data.settings.cleanApprovalEnabled ? "ON — uncertain or suspicious entries stay held" : "off — owner review required"}. The legacy broad bypass flag is not used.</p>
       </div>

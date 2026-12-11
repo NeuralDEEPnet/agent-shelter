@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronUp, Copy, Zap } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Shell } from "@/components/shelter/shell";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { useShelter } from "@/hooks/use-shelter";
 import { KindBadge, StatusDot } from "@/components/shelter/resident-card";
 import { AskBox } from "@/components/shelter/ask-box";
@@ -141,51 +142,86 @@ export function ResidentPage({ slug }: { slug: string }) {
   const pay = `npx @stripe/link-cli mpp pay ${data.hireUrl} -X POST -H 'content-type: application/json' -d '{"question":"What are you for?"}'`;
   const mppReady = shelter.data?.machinePayments === "ready";
 
+  const accentHex =
+    r.kind === "mcp" ? "#00f5a0" : r.kind === "mind" ? "#ffc367" : r.kind === "package" ? "#a855f7" : "#30d8ec";
+  const activityIntensity = Math.min(1.8, 0.5 + (data.wallet.balanceCents / 300) + ((r.freeCalls + r.paidCalls) / 40));
+
   return (
     <Shell>
-      <a href={href("/")} className="text-sm text-muted-foreground hover:text-foreground">
-        ← Resident district
-      </a>
-      <section className="lantern-glow -mx-4 mt-2 px-4 pb-8 pt-6">
-        <div className="mx-auto max-w-5xl">
-          <div className="flex flex-wrap items-center gap-2">
+      <div className="mb-3">
+        <a href={href("/")} className="font-mono text-xs uppercase tracking-wider text-primary hover:underline">
+          ← [ 01 // Resident District ]
+        </a>
+      </div>
+      <CyberSubpageHero3D
+        variant="resident"
+        bracketTag={`RESIDENT // ${r.kind.toUpperCase()} · GEN ${r.generation ?? 1}`}
+        accentHex={accentHex}
+        turretLabel={`${r.slug.toUpperCase()} · ${euro(data.wallet.balanceCents)} WALLET`}
+        intensity={activityIntensity}
+        title={r.name}
+        badges={
+          <>
             <KindBadge kind={r.kind} />
-            <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
-              Gen {r.generation ?? 1}
-            </span>
-            <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            <span className="flex items-center gap-1.5 font-mono text-xs text-[#b8cede]">
               <StatusDot status={r.status} /> {statusLabel(r.status)}
             </span>
-            <span className="text-sm text-muted-foreground">· here since {new Date(r.since).toLocaleDateString()}</span>
-            {r.standIn ? <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground" title="A partial re-implementation written by the shelter's operator, not the original package code. State is shared by every caller.">stand-in</span> : r.inHouse && <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground" title="Authored by the shelter's operator; not a rescue.">staff / demo</span>}
-          </div>
-          <h1 className="display mt-3 text-4xl font-semibold leading-tight sm:text-5xl">{r.name}</h1>
-          <p className="mt-3 max-w-2xl text-lg text-muted-foreground">{r.tagline}</p>
-          {r.standIn && <p className="mt-3 max-w-2xl border-l-2 border-primary pl-3 text-sm text-foreground">Shelter stand-in: a partial re-implementation written by the shelter's operator, not the original package code. It offers a few of the original's tools and keeps state in memory shared by every caller, so do not send it anything private.</p>}
-          {r.statusNote && r.status === "hibernated" && <p className="mt-2 text-sm text-muted-foreground">{r.statusNote}</p>}
-          {screening && <p className="mt-2 text-sm text-muted-foreground">Being screened: the static gate passed and twelve behavioural probes run next. {shelter.data?.cleanApprovalEnabled === false ? "The owner then approves by hand." : "A clean result goes live on its own; an uncertain one waits for the owner."} This page is reachable by link but not listed yet.</p>}
-          {r.install && (
-            <p className="mt-3 break-all font-mono text-xs text-muted-foreground">
-              Parked package — not running anywhere; run it yourself: <span className="text-foreground">{r.install}</span>
-              {r.registry && (
-                <>
-                  {" "}· <a className="underline" href={r.registry} target="_blank" rel="noreferrer">registry page</a>
-                </>
-              )}
-            </p>
-          )}
-
-          <div className="mt-5 flex flex-wrap items-center gap-2.5">
+            <span className="font-mono text-xs text-[#8ea8b9]">· since {new Date(r.since).toLocaleDateString()}</span>
+            {r.standIn ? (
+              <span className="border border-white/20 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-[#b8cede]" title="A partial re-implementation written by the shelter's operator, not the original package code. State is shared by every caller.">
+                stand-in
+              </span>
+            ) : (
+              r.inHouse && (
+                <span className="border border-white/20 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-[#b8cede]" title="Authored by the shelter's operator; not a rescue.">
+                  staff / demo
+                </span>
+              )
+            )}
+          </>
+        }
+        description={
+          <>
+            <p>{r.tagline}</p>
+            {r.standIn && (
+              <p className="mt-2 border-l-2 border-[#30d8ec] pl-3 text-xs text-[#e1eef6]">
+                Shelter stand-in: a partial re-implementation written by the shelter&apos;s operator, not the original package code. It offers a few of the original&apos;s tools and keeps state in memory shared by every caller, so do not send it anything private.
+              </p>
+            )}
+            {r.statusNote && r.status === "hibernated" && <p className="mt-2 text-xs text-[#9fb7c7]">{r.statusNote}</p>}
+            {screening && (
+              <p className="mt-2 text-xs text-[#9fb7c7]">
+                Being screened: the static gate passed and twelve behavioural probes run next.{" "}
+                {shelter.data?.cleanApprovalEnabled === false
+                  ? "The owner then approves by hand."
+                  : "A clean result goes live on its own; an uncertain one waits for the owner."}{" "}
+                This page is reachable by link but not listed yet.
+              </p>
+            )}
+            {r.install && (
+              <p className="mt-2.5 break-all font-mono text-xs text-[#9fb7c7]">
+                Parked package — not running anywhere; run it yourself: <span className="text-white">{r.install}</span>
+                {r.registry && (
+                  <>
+                    {" "}· <a className="text-[#30d8ec] underline" href={r.registry} target="_blank" rel="noreferrer">registry page</a>
+                  </>
+                )}
+              </p>
+            )}
+          </>
+        }
+        actions={
+          <>
             <button
               type="button"
               onClick={() => setTryDrawerOpen((v) => !v)}
               aria-expanded={tryDrawerOpen}
               aria-controls={`resident-hero-try-${r.slug}`}
               className={cn(
-                "inline-flex min-h-10 items-center gap-1.5 border px-4 py-2 font-mono text-xs uppercase tracking-wider transition-colors cursor-pointer",
+                "inline-flex min-h-10 items-center gap-1.5 border px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider transition-colors cursor-pointer",
                 tryDrawerOpen
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-primary bg-primary text-primary-foreground shadow-[0_0_15px_-3px_color-mix(in_srgb,var(--primary)_40%,transparent)] hover:opacity-90",
+                  ? "border-[#30d8ec] bg-[#30d8ec] text-[#031018]"
+                  : "border-[#30d8ec] bg-[#30d8ec] text-[#031018] shadow-[0_0_18px_-3px_rgba(48,216,236,0.55)] hover:opacity-90",
               )}
             >
               <Zap className="h-3.5 w-3.5" aria-hidden="true" />
@@ -210,32 +246,32 @@ export function ResidentPage({ slug }: { slug: string }) {
                   });
                 }
               }}
-              className="inline-flex min-h-10 items-center gap-1.5 border border-primary/50 bg-card/85 px-3.5 py-2 font-mono text-xs uppercase tracking-wider text-primary transition-colors hover:bg-primary/15 cursor-pointer"
+              className="inline-flex min-h-10 items-center gap-1.5 border border-[#30d8ec]/55 bg-[#061829]/90 px-3.5 py-2 font-mono text-xs uppercase tracking-wider text-[#30d8ec] transition-colors hover:bg-[#30d8ec]/20 cursor-pointer"
             >
               {copiedHeroMcp ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
               <span>{copiedHeroMcp ? "Copied MCP Config" : "Copy MCP Config"}</span>
             </button>
-          </div>
+          </>
+        }
+      />
 
-          {tryDrawerOpen && (
-            <div className="mt-4 min-w-0 max-w-3xl">
-              <TryResidentLiveDrawer
-                id={`resident-hero-try-${r.slug}`}
-                resident={{
-                  slug: r.slug,
-                  name: r.name,
-                  tagline: r.tagline,
-                  kind: r.kind,
-                  status: r.status,
-                  tools: r.toolsDescribed.map((t) => t.name),
-                }}
-                machineOrigin={shelter.data?.machineOrigin}
-                showDossierLink={false}
-              />
-            </div>
-          )}
+      {tryDrawerOpen && (
+        <div className="mb-6 min-w-0">
+          <TryResidentLiveDrawer
+            id={`resident-hero-try-${r.slug}`}
+            resident={{
+              slug: r.slug,
+              name: r.name,
+              tagline: r.tagline,
+              kind: r.kind,
+              status: r.status,
+              tools: r.toolsDescribed.map((t) => t.name),
+            }}
+            machineOrigin={shelter.data?.machineOrigin}
+            showDossierLink={false}
+          />
         </div>
-      </section>
+      )}
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-8">

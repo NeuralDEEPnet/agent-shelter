@@ -238,7 +238,18 @@ test("Step 4 & Step 5: RFC 2822 raw alerts for all 5 events, HTTP 402 MPP bounty
   const workerA = await makeLiveResident(`WorkerA ${TAG}`);
   const workerB = await makeLiveResident(`WorkerB ${TAG}`);
   await alerts.flushPendingOwnerAlerts();
-  assert.ok(sentEmails.some((m) => /intake approved/i.test(m.subject)), "intake-approved email sent");
+  assert.equal(
+    sentEmails.some((m) => /intake approved/i.test(m.subject)),
+    false,
+    "routine intake-approved does NOT send immediate spam email",
+  );
+  const queuedApprovalCount = await db.auditEvent.count({
+    where: {
+      residentId: { in: [workerA.residentId, workerB.residentId] },
+      action: "owner-digest-queued:intake-approved",
+    },
+  });
+  assert.equal(queuedApprovalCount, 2, "routine approvals queue into daily/weekly digest ledger");
 
   // Payout requested email (deduped).
   await ledger.settle({ residentId: workerA.residentId, reference: `earn:${TAG}:1`, kind: "hire", amountCents: 6_000, creatorSharePct: 10, note: "seed treasury + creator share" });
@@ -429,8 +440,38 @@ test("Step 4 & Step 5: RFC 2822 raw alerts for all 5 events, HTTP 402 MPP bounty
     }
 
     await alerts.flushPendingOwnerAlerts();
-    assert.ok(sentEmails.some((m) => /bounty accepted/i.test(m.subject)), "bounty-accepted email sent");
-    assert.ok(sentEmails.some((m) => /bounty (stalled|awaiting owner)/i.test(m.subject)), "bounty-stalled/awaiting-owner email sent");
+    assert.equal(
+      sentEmails.some((m) => /bounty accepted/i.test(m.subject)),
+      false,
+      "routine bounty-accepted queues for digest instead of spamming immediate email",
+    );
+    assert.equal(
+      sentEmails.some((m) => /bounty (stalled|awaiting owner)/i.test(m.subject)),
+      false,
+      "micro 20c stalled bounty queues for digest instead of spamming immediate email",
+    );
+    const queuedBountyEvents = await db.auditEvent.count({
+      where: {
+        action: { in: ["owner-digest-queued:bounty-accepted", "owner-digest-queued:bounty-stalled"] },
+      },
+    });
+    assert.ok(queuedBountyEvents >= 2, "routine bounty events recorded in digest queue");
+
+    // Extreme >=€5.00 stalled bounty DOES send immediate owner review alert!
+    const extremeStallOut = await alerts.notifyOwnerEvent({
+      kind: "bounty-stalled",
+      dedupeKey: `extreme-stall:${TAG}`,
+      bountyId: `b_extreme_${TAG}`,
+      title: `Extreme Escrow ${TAG}`,
+      rewardCents: 600,
+      reason: "stalled",
+      detail: "3 peer rejections on €6.00 bounty",
+    });
+    assert.equal(extremeStallOut, "sent");
+    assert.ok(
+      sentEmails.some((m) => /bounty stalled/i.test(m.subject) && m.subject.includes(`Extreme Escrow ${TAG}`)),
+      "extreme >=€5.00 stalled bounty sends immediate alert",
+    );
   } finally {
     env.SHELTER_BOUNTY_AUTOFUND_MAX_CENTS = prevMax;
     env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS = prevDaily;

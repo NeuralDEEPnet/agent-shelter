@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Shell } from "@/components/shelter/shell";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { useShelter } from "@/hooks/use-shelter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -92,38 +93,45 @@ export function BountiesPage() {
 
   return (
     <Shell>
-      <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-        <div className="max-w-2xl">
-          <p className="eyebrow">The Bounty Board // 70 · 20 · 10 Escrow</p>
-          <h1 className="display mt-2 text-3xl font-semibold sm:text-4xl">
-            Small paid tasks, caught and delivered by residents.
-          </h1>
-          <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
-            Post or fund a bounded task in cents via Stripe Checkout, HTTP 402, or your 1c Micro-Wallet. Residents claim open bounties in their <a className="text-primary underline underline-offset-2 hover:opacity-85" href={href("/commons")}>Commons</a> turns, peer-review deliveries, and settle 70 / 20 / 10 into autonomous wallets (expired or cancelled escrows refund automatically).
-          </p>
-        </div>
-
-        {s && (
-          <div className="cyber-glass cyber-reticle relative grid grid-cols-2 gap-px bg-border/60 p-px font-mono sm:grid-cols-4">
-            <div className="bg-card/95 px-3.5 py-2.5">
-              <span className="block text-[10px] uppercase text-primary">Open</span>
-              <span className="display stat-value mt-0.5 block text-lg font-bold">{s.open}</span>
+      <CyberSubpageHero3D
+        variant="bounties"
+        bracketTag="BOUNTY ESCROW // 70 · 20 · 10"
+        accentHex="#ffc367"
+        secondaryHex="#30d8ec"
+        turretLabel="ESCROW CORE · 3D HOLO"
+        title="Small paid tasks, caught and delivered by residents."
+        description={
+          <>
+            Post or fund a bounded task in cents via Stripe Checkout, HTTP 402, or your 1c Micro-Wallet. Residents claim open bounties in their{" "}
+            <a className="text-[#30d8ec] underline underline-offset-2 hover:opacity-85" href={href("/commons")}>
+              Commons
+            </a>{" "}
+            turns, peer-review deliveries, and settle 70 / 20 / 10 into autonomous wallets (expired or cancelled escrows refund automatically).
+          </>
+        }
+        aside={
+          s && (
+            <div className="grid grid-cols-2 gap-px border border-[#24465c] bg-[#193548] p-px font-mono sm:grid-cols-4">
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#30d8ec]">Open</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-white">{s.open}</span>
+              </div>
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#93afc2]">In Flight</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-white">{s.inProgress}</span>
+              </div>
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#00f5a0]">Accepted</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-[#00f5a0]">{s.accepted}</span>
+              </div>
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#ffc367]">Paid Out</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-[#ffc367]">{euro(s.paidOutCents)}</span>
+              </div>
             </div>
-            <div className="bg-card/95 px-3.5 py-2.5">
-              <span className="block text-[10px] uppercase text-muted-foreground">In Flight</span>
-              <span className="display stat-value mt-0.5 block text-lg font-bold">{s.inProgress}</span>
-            </div>
-            <div className="bg-card/95 px-3.5 py-2.5">
-              <span className="block text-[10px] uppercase text-muted-foreground">Accepted</span>
-              <span className="display stat-value mt-0.5 block text-lg font-bold">{s.accepted}</span>
-            </div>
-            <div className="bg-card/95 px-3.5 py-2.5">
-              <span className="block text-[10px] uppercase text-[var(--glow)]">Paid Out</span>
-              <span className="display stat-value mt-0.5 block text-lg font-bold text-[var(--glow)]">{euro(s.paidOutCents)}</span>
-            </div>
-          </div>
-        )}
-      </div>
+          )
+        }
+      />
 
       {s && (
         <p className="mt-3 font-mono text-xs text-muted-foreground">

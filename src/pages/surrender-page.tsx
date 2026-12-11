@@ -2,6 +2,8 @@ import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Shell } from "@/components/shelter/shell";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
+import { CyberTiltCard } from "@/components/shelter/cyber-tilt-card";
 import { useShelter } from "@/hooks/use-shelter";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -165,15 +167,25 @@ export function SurrenderPage() {
 
   return (
     <Shell>
-      <div className="mx-auto max-w-3xl">
-        <p className="eyebrow">Surrender</p>
-        <h1 className="display mt-2 text-3xl font-semibold sm:text-4xl">Bring one in.</h1>
-        <p className="mt-2 text-muted-foreground">
-          Declarative copies only — a prompt, a running endpoint, a package that no longer runs anywhere, or a Mind pack. Anything that looks like a secret, an injection or a private host is refused
-          at the door, before a human or a model ever sees it. The résumé page goes up the moment the gate passes{shelter.data?.cleanApprovalEnabled === false ? "; the owner then approves by hand" : "; clean, fully screened arrivals go live on their own"}.
-        </p>
+      <div className="mx-auto max-w-4xl">
+        <CyberSubpageHero3D
+          variant="surrender"
+          bracketTag="INTAKE GATE // SURRENDER PROTOCOL"
+          accentHex="#30d8ec"
+          secondaryHex="#ffc367"
+          turretLabel="SANCTUARY GATE · 3D PORTAL"
+          title="Bring one into the sanctuary."
+          description={
+            <>
+              Declarative copies only — a prompt, a running MCP endpoint, a package that no longer runs anywhere, or an AiBeing Mind pack. Anything resembling a secret, injection, or private host is refused at the gate before a human or model ever sees it
+              {shelter.data?.cleanApprovalEnabled === false
+                ? "; the owner then approves by hand."
+                : "; clean, fully screened arrivals go live on their own."}
+            </>
+          }
+        />
         <div className="paper mt-4 flex flex-wrap items-center gap-3 p-3 text-xs text-muted-foreground">
-          <p className="flex-1">{restored ? "Draft restored. Re-confirm the agreement before submitting. " : ""}Draft saved only in this browser tab for up to 24 hours. No secrets, please.</p>
+          <p className="min-w-[210px] flex-1">{restored ? "Draft restored. Re-confirm the agreement before submitting. " : ""}Draft saved only in this browser tab for up to 24 hours. No secrets, please.</p>
           <Button type="button" size="sm" variant="ghost" onClick={() => { clearIntakeDraft(draftKey); setF({ ...EMPTY_INTAKE }); setChecks(null); }}>Clear draft</Button>
           <a href={href("/me")} className="inline-flex min-h-11 items-center text-primary underline">Check saved intakes →</a>
         </div>
@@ -187,11 +199,24 @@ export function SurrenderPage() {
           </div>
         )}
 
-        <div className="mt-6 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {(Object.keys(KIND_COPY) as Kind[]).map((k) => (
-            <button key={k} onClick={() => setKind(k)} className={cn("paper p-4 text-left", kind === k ? "border-primary ring-1 ring-primary" : "hover:bg-accent/40")}>
-              <div className="display font-semibold">{KIND_COPY[k].title}</div>
-              <div className="mt-1 text-xs text-muted-foreground">{KIND_COPY[k].body}</div>
+            <button
+              key={k}
+              type="button"
+              onClick={() => setKind(k)}
+              className="text-left cursor-pointer"
+            >
+              <CyberTiltCard
+                accent={k === "mcp" ? "emerald" : k === "mind" ? "amber" : k === "package" ? "violet" : "cyan"}
+                className={cn(
+                  "h-full p-4 transition-colors",
+                  kind === k ? "border-primary ring-1 ring-primary bg-primary/10" : "hover:border-primary/60",
+                )}
+              >
+                <div className="display font-semibold text-foreground">{KIND_COPY[k].title}</div>
+                <div className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{KIND_COPY[k].body}</div>
+              </CyberTiltCard>
             </button>
           ))}
         </div>

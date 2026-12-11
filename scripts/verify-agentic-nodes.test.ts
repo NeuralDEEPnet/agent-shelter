@@ -18,6 +18,7 @@ import {
   SHELTER_PUBLIC_ORIGIN,
 } from "../src/lib/agentic-network";
 import { AgenticNetworkStrip, AgenticStudiosBand } from "../src/components/shelter/agentic-studios-bar";
+import { CyberSubpageHero3D } from "../src/components/shelter/cyber-subpage-hero-3d";
 import { HolographicWalletCard } from "../src/components/shelter/cyber-tilt-card";
 import { District3D } from "../src/components/shelter/district-3d";
 import { NodeWorkbench } from "../src/components/shelter/node-workbench";
@@ -134,6 +135,44 @@ test("3D district layout includes central sanctuary, all 6 connected app beacons
   assert.ok(authedWallet.includes("€2.50"));
   assert.ok(authedWallet.includes("250× 1c calls"));
   assert.ok(authedWallet.includes("as_live_a1b2"));
+
+  // Sketch-faithful Cyberpunk HUD Hero overlays inside District3D + 3D Subpage Hero across routes
+  const heroHudHtml = renderToStaticMarkup(
+    createElement(District3D, {
+      residents: [{ slug: "minute", name: "Minute", kind: "agent", tagline: "Meeting decisions" }],
+      expanded: true,
+      heroHud: {
+        residentsLive: 25,
+        mcpCount: 8,
+        walletsCents: 1420,
+        questionsAnswered: 98,
+        mppReady: true,
+        walletCard: createElement(HolographicWalletCard, {
+          signedIn: false,
+          ctaHref: "/me",
+          compact: true,
+          stageOverlay: true,
+        }),
+      },
+    }),
+  );
+  assert.ok(heroHudHtml.includes("NO AGENT LEFT IN THE DARK"));
+  assert.ok(heroHudHtml.includes("Live Telemetry"));
+  assert.ok(heroHudHtml.includes("Network Health"));
+  assert.ok(heroHudHtml.includes("QUICK-ASK // Minute"));
+
+  for (const variant of ["resident", "bounties", "surrender", "wallet", "commons", "machine", "scanner", "archive", "command"] as const) {
+    const subHtml = renderToStaticMarkup(
+      createElement(CyberSubpageHero3D, {
+        variant,
+        bracketTag: `TEST // ${variant.toUpperCase()}`,
+        title: `Heading ${variant}`,
+      }),
+    );
+    assert.ok(subHtml.includes(`TEST // ${variant.toUpperCase()}`));
+    assert.ok(subHtml.includes(`Heading ${variant}`));
+    assert.ok(subHtml.includes("<svg"));
+  }
 });
 
 test("AgenticNetworkStrip, AgenticStudiosBand, and NodeWorkbench render accessible links and controls", () => {

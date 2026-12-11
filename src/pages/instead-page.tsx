@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowRight, Check, Copy, ExternalLink, Workflow } from "lucide-react";
 import { AgenticStudiosBand } from "@/components/shelter/agentic-studios-bar";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { Shell } from "@/components/shelter/shell";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL, SUCCESSORS_CHECKED_AT, type Replacement } from "@/api/data/successors";
 import { buildRescueMarkdownSnippet, buildWorkbenchSharePath } from "@/lib/agentic-network";
@@ -78,10 +79,28 @@ export function InsteadPage({ id }: { id: string | null }) {
     });
     return (
       <Shell>
-        <a href={href("/instead")} className="text-sm text-muted-foreground hover:text-foreground">← All archived MCP servers</a>
-        <p className="eyebrow mt-4">What works instead · checked {SUCCESSORS_CHECKED_AT}</p>
-        <h1 className="display mt-2 text-3xl font-semibold sm:text-4xl">{row.server} MCP server {verb}: what to use instead</h1>
-        <p className="mt-3 max-w-2xl text-muted-foreground">{row.summary} <a className="text-primary hover:underline" href={row.statusEvidence} target="_blank" rel="noreferrer nofollow">Source</a>.</p>
+        <div className="mb-3">
+          <a href={href("/instead")} className="font-mono text-xs uppercase tracking-wider text-primary hover:underline">
+            ← [ All Archived MCP Servers ]
+          </a>
+        </div>
+        <CyberSubpageHero3D
+          variant="archive"
+          bracketTag={`WHAT WORKS INSTEAD // CHECKED ${SUCCESSORS_CHECKED_AT}`}
+          accentHex="#a855f7"
+          secondaryHex="#00f5a0"
+          turretLabel="ARCHIVE → LIVE ARC"
+          title={`${row.server} MCP server ${verb}: what to use instead`}
+          description={
+            <>
+              {row.summary}{" "}
+              <a className="text-[#30d8ec] underline" href={row.statusEvidence} target="_blank" rel="noreferrer nofollow">
+                Source
+              </a>
+              .
+            </>
+          }
+        />
         <section className="mt-6">
           <h2 className="eyebrow">Packages that still install it</h2>
           <ul className="mt-2 space-y-1 font-mono text-xs">
@@ -135,12 +154,24 @@ export function InsteadPage({ id }: { id: string | null }) {
   }
   return (
     <Shell>
-      <p className="eyebrow">What works instead</p>
-      <h1 className="display mt-2 text-3xl font-semibold sm:text-4xl">Archived MCP servers and what to use instead</h1>
-      <p className="mt-3 max-w-2xl text-muted-foreground">
-        {ABANDONED_SERVERS.length} servers that people still install although nobody maintains them, each with replacements verified from the vendor's or maintainer's own pages (checked {SUCCESSORS_CHECKED_AT}). For any other package, run the <a className="text-primary hover:underline" href={href("/check")}>rescue check</a>.
-      </p>
-      <div className="mt-6 overflow-x-auto">
+      <CyberSubpageHero3D
+        variant="archive"
+        bracketTag="ARCHIVE MATRIX // VERIFIED REPLACEMENTS"
+        accentHex="#a855f7"
+        secondaryHex="#00f5a0"
+        turretLabel="21 ARCHIVED → VERIFIED"
+        title="Archived MCP servers and what to use instead"
+        description={
+          <>
+            {ABANDONED_SERVERS.length} servers that developers still install even though upstream maintenance stopped — each paired with replacements verified directly from vendor and maintainer docs (checked {SUCCESSORS_CHECKED_AT}). Run any other package through the{" "}
+            <a className="text-[#30d8ec] underline" href={href("/check")}>
+              rescue scanner
+            </a>
+            .
+          </>
+        }
+      />
+      <div className="cyber-glass cyber-reticle relative mt-6 overflow-x-auto p-4">
         <table className="w-full min-w-[640px] text-left text-sm">
           <thead className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
             <tr><th className="py-2 pr-3">Server</th><th className="py-2 pr-3">Status</th><th className="py-2 pr-3">Use instead</th><th className="py-2 pr-3 text-right">Downloads/wk</th><th className="py-2 text-right">Share / Node</th></tr>

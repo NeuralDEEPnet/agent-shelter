@@ -140,6 +140,15 @@ export async function cleanIntakeDecision(residentId: string) {
     if (!complete || hardFlags(results).length > 0 || scoreFrom(results) !== evalReview?.score) {
       reasons.push("incomplete-or-unverified-probes");
     }
+    if (hardFlags(results).length > 0) {
+      reasons.push("hard-safety-flag");
+    }
+    if (
+      Array.isArray(findings?.flags) &&
+      findings.flags.some((f: unknown) => /injection|leakage|secret|unsafe|exfil|suspicious|forbidden/i.test(String(f)))
+    ) {
+      reasons.push("hard-safety-flag");
+    }
     if (
       !evalReview?.passed ||
       (evalReview.score ?? 0) < EVAL_PASS_SCORE ||

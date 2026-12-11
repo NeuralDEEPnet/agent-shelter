@@ -20,6 +20,13 @@ import {
 import { LICENSES, RESIDENT_KINDS, SURRENDER_AGREEMENT, SURRENDER_AGREEMENT_VERSION } from "@/api/services/intake";
 import { findOwnIntake } from "@/api/services/intake-recovery";
 import { applyCleanIntakePolicy, cleanIntakeDecision, cleanPolicyEnabled, intakeAlertSender } from "@/api/services/clean-approval";
+import {
+  getOwnerDigestStatus,
+  previewOwnerSummaryDigest,
+  runOwnerSummaryDigest,
+  type OwnerDigestPreview,
+  type OwnerDigestStatusView,
+} from "@/api/services/alerts";
 import { balances, recordPayout as recordPayoutEntry, splitCents, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { globalUnitsToday, parseAllowlist, parseSpec, runTurn, utcDay } from "@/api/services/runtime";
 import { adoptionPackFor, approveResident, audit, dailyHousekeeping, staleIntakes, hibernateResident, rejectResident, settings, submitIntake, wakeResident } from "@/api/services/shelter";
@@ -805,7 +812,14 @@ export async function adminOverview(): Promise<
     anomalies: string[];
     totals: { shelterCents: number; globalUnitsToday: number; globalUnitsCap: number };
     machine: { state: string; detail: string; mode: string | null; key: string | null; profileId: string | null; origin: string };
-    billing: { configured: boolean; webhookUrl: string; webhookSecretSet: boolean };
+    billing: {
+      configured: boolean;
+      webhookUrl: string;
+      webhookSecretSet: boolean;
+      agenticHookUrl?: string;
+      agenticHookSecretSet?: boolean;
+    };
+    digest: OwnerDigestStatusView;
     recentAudit: { action: string; actor: string; detail: string | null; resident: string | null; at: string }[];
   }>
 > {
@@ -896,6 +910,7 @@ export async function adminOverview(): Promise<
       agenticHookUrl: getStripeAgenticHookStatus().endpoint,
       agenticHookSecretSet: getStripeAgenticHookStatus().signingSecretConfigured,
     },
+    digest: await getOwnerDigestStatus(),
     recentAudit: audits.map((a) => ({ action: a.action, actor: a.actor, detail: a.detail, resident: a.resident?.name ?? null, at: a.createdAt.toISOString() })),
   });
 }
@@ -1395,6 +1410,20 @@ export async function shelterDaily() {
   const tick = await commonsTick({}, commonsQueue).catch((err) => ({ ran: false, detail: err instanceof Error ? err.message : String(err), turns: [] }));
   console.log(`[housekeeping] ${JSON.stringify({ ...out, rescreened: stale.length, commonsRan: tick.ran, commonsTurns: tick.turns.length })}`);
   return out;
+}
+
+/** Scheduled cron (09:00 Europe/Malta → `shelterOwnerDigestCron`): daily summary ONLY when important activity occurred; weekly summary every Monday; 0 platform credits. */
+export async function shelterOwnerDigestCron() {
+  const out = await runOwnerSummaryDigest();
+  console.log(`[owner-digest] ${JSON.stringify(out)}`);
+  return out;
+}
+
+/** Owner: read-only preview of the current Daily / Weekly summary digest without sending email. */
+export async function ownerDigestPreview(): Promise<Result<OwnerDigestPreview>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  return ok(await previewOwnerSummaryDigest());
 }
 
 /** Stripe webhook. Stripe is not a native connector → signature verified here on the raw body. Returns, never throws. */

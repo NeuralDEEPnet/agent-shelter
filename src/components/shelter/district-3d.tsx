@@ -1,8 +1,10 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  Activity,
   ArrowDown,
   ArrowUpRight,
   Box,
+  CheckCircle2,
   Layers,
   Loader2,
   Maximize2,
@@ -70,15 +72,27 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+export type DistrictHeroHud = {
+  residentsLive?: number | null;
+  mcpCount?: number | null;
+  walletsCents?: number | null;
+  treasuryCents?: number | null;
+  questionsAnswered?: number | null;
+  mppReady?: boolean;
+  walletCard?: ReactNode;
+};
+
 export function District3D({
   residents,
   expanded = false,
+  heroHud,
   onToggleExpanded,
   onSelectResident,
   onSelectChain,
 }: {
   residents: readonly AskTarget[];
   expanded?: boolean;
+  heroHud?: DistrictHeroHud;
   onToggleExpanded?: () => void;
   onSelectResident?: (slug: string) => void;
   onSelectChain?: (
@@ -888,7 +902,13 @@ export function District3D({
         aria-label="Interactive 3D Sanctuary stage"
         className={cn(
           "relative w-full select-none transition-[height] duration-200",
-          expanded ? "h-[460px] sm:h-[540px] lg:h-[600px]" : "h-[400px] sm:h-[470px] lg:h-[510px]",
+          heroHud
+            ? expanded
+              ? "h-[430px] sm:h-[520px] lg:h-[660px]"
+              : "h-[400px] sm:h-[490px] lg:h-[580px]"
+            : expanded
+              ? "h-[460px] sm:h-[540px] lg:h-[600px]"
+              : "h-[400px] sm:h-[470px] lg:h-[510px]",
         )}
       >
         <canvas
@@ -945,8 +965,8 @@ export function District3D({
         {webglActive && (
           <Suspense
             fallback={
-              <div className="flex h-full w-full items-center justify-center bg-[#030811] font-mono text-xs uppercase tracking-widest text-[#30d8ec]">
-                Initializing 3D Sanctuary Grid…
+              <div className="flex h-full w-full items-center justify-center bg-[#020610] font-mono text-xs uppercase tracking-widest text-[#30d8ec]">
+                Initializing 3D Cyberpunk Grid…
               </div>
             }
           >
@@ -969,20 +989,221 @@ export function District3D({
           </Suspense>
         )}
 
-        {/* Top-left Status Hint (clean glass pill) */}
-        <div className="pointer-events-none absolute left-3 top-3 z-20 inline-flex max-w-[68%] items-center gap-1.5 border border-white/15 bg-[#040d17]/82 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[#c5d7e3] backdrop-blur-md">
-          <Orbit className="h-3 w-3 shrink-0 text-[#30d8ec]" aria-hidden="true" />
-          <span className="truncate">
-            {interactionMode === "chain"
-              ? "Chain Mode · Tap 1–2 towers + 1 Studio"
-              : hoveredId
-                ? `${activeNode.label} · Click to inspect`
-                : "Drag to orbit · Click any 3D monolith"}
-          </span>
-        </div>
+        {/* Sketch-faithful Top-Center Neon Bracket Banner: [ NO AGENT LEFT IN THE DARK ] */}
+        {heroHud && (
+          <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex justify-center px-2.5 sm:top-3">
+            <div className="relative flex items-center gap-2 bg-[#030a15]/82 px-3 py-1.5 backdrop-blur-md sm:gap-4 sm:px-7 sm:py-2.5">
+              {/* Glowing left reticle bracket */}
+              <span
+                aria-hidden="true"
+                className="h-5 w-2 border-b-2 border-l-2 border-t-2 border-[#30d8ec] shadow-[-3px_0_12px_rgba(48,216,236,0.55)] sm:h-7 sm:w-3"
+              />
+              <span className="cyber-neon-text display text-center text-[11px] font-bold uppercase tracking-[0.14em] text-[#4ce5f7] sm:text-base sm:tracking-[0.22em] lg:text-lg">
+                NO AGENT LEFT IN THE DARK
+              </span>
+              {/* Glowing right reticle bracket */}
+              <span
+                aria-hidden="true"
+                className="h-5 w-2 border-b-2 border-r-2 border-t-2 border-[#30d8ec] shadow-[3px_0_12px_rgba(48,216,236,0.55)] sm:h-7 sm:w-3"
+              />
+            </div>
+          </div>
+        )}
 
-        {/* Top-right Camera Controls (Zoom +/-, Auto-Orbit Pause, Reset) */}
-        <div className="absolute right-3 top-3 z-20 flex items-center gap-1 font-mono text-[10px]">
+        {/* Top-left Status Hint (shown when heroHud is NOT occupying the left HUD rail) */}
+        {!heroHud && (
+          <div className="pointer-events-none absolute left-3 top-3 z-20 inline-flex max-w-[68%] items-center gap-1.5 border border-white/15 bg-[#040d17]/82 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[#c5d7e3] backdrop-blur-md">
+            <Orbit className="h-3 w-3 shrink-0 text-[#30d8ec]" aria-hidden="true" />
+            <span className="truncate">
+              {interactionMode === "chain"
+                ? "Chain Mode · Tap 1–2 towers + 1 Studio"
+                : hoveredId
+                  ? `${activeNode.label} · Click to inspect`
+                  : "Drag to orbit · Click any 3D monolith"}
+            </span>
+          </div>
+        )}
+
+        {/* Sketch-faithful Left Floating Chamfered Cyber-Glass Telemetry Stack (Desktop lg+) */}
+        {heroHud && (
+          <div className="pointer-events-none absolute left-3.5 top-14 z-20 hidden w-[224px] flex-col gap-2.5 lg:flex">
+            <div className="cyber-hud-overlay cyber-chamfer p-3 font-mono text-[11px]">
+              <div className="flex items-center justify-between border-b border-[#30d8ec]/25 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8bcbe0]">
+                <span>Live Telemetry</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-[#00f5a0] animate-pulse" />
+              </div>
+              <dl className="mt-2 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <dt className="text-[#9cb5c6]">Active Agents</dt>
+                  <dd className="stat-value font-bold text-[#00f5a0]">
+                    {heroHud.residentsLive != null ? String(heroHud.residentsLive) : "—"}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between">
+                  <dt className="text-[#9cb5c6]">MCP Servers</dt>
+                  <dd className="stat-value font-semibold text-white">
+                    {heroHud.mcpCount != null ? String(heroHud.mcpCount) : "—"}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between">
+                  <dt className="text-[#9cb5c6]">Agent Wallets</dt>
+                  <dd className="stat-value font-semibold text-[#ffc367]">
+                    {heroHud.walletsCents != null ? euro(heroHud.walletsCents) : "—"}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between">
+                  <dt className="text-[#9cb5c6]">Calls Answered</dt>
+                  <dd className="stat-value font-semibold text-[#30d8ec]">
+                    {heroHud.questionsAnswered != null ? String(heroHud.questionsAnswered) : "—"}
+                  </dd>
+                </div>
+              </dl>
+              {/* Animated 16-bar emerald/cyan spectrum equalizer */}
+              <div className="mt-2.5 flex h-5 items-end gap-[3px] border-t border-[#1e3d52]/70 pt-1.5" aria-hidden="true">
+                {[55, 82, 42, 94, 65, 78, 50, 96, 68, 86, 48, 90, 62, 84, 72, 58].map((pct, i) => (
+                  <span
+                    key={i}
+                    style={{
+                      height: `${pct}%`,
+                      animationDelay: `${(i % 6) * 160}ms`,
+                    }}
+                    className={cn(
+                      "cyber-bar-anim flex-1",
+                      i % 3 === 0 ? "bg-[#00f5a0]" : "bg-[#30d8ec]/85",
+                    )}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="cyber-hud-overlay cyber-chamfer p-3 font-mono text-[11px]">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8bcbe0]">
+                <span>Network Health</span>
+                <Activity className="h-3.5 w-3.5 text-[#00f5a0]" aria-hidden="true" />
+              </div>
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <svg viewBox="0 0 110 24" className="h-5 w-24 shrink-0 text-[#00f5a0]" aria-hidden="true">
+                  <path
+                    d="M0 13 L22 13 L28 4 L34 21 L40 7 L46 16 L52 13 L74 13 L79 8 L84 17 L89 13 L110 13"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="font-bold text-[#00f5a0]">
+                  {heroHud.mppReady ? "402 LIVE" : "ONLINE"}
+                </span>
+              </div>
+              <div className="mt-2 flex items-center justify-between border-t border-[#1e3d52]/70 pt-1.5 text-[10px] text-[#9cb5c6]">
+                <span>MICRO-RAIL</span>
+                <span className="font-semibold text-[#ffc367]">1c · 5 FREE/DAY</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Sketch-faithful Bottom-Left 3D Holographic Wallet Smart Card Overlay (Desktop lg+) */}
+        {heroHud?.walletCard && (
+          <div className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 hidden w-[292px] lg:block">
+            {heroHud.walletCard}
+          </div>
+        )}
+
+        {/* Sketch-faithful Bottom-Right Docked QUICK-ASK Cyber Terminal Overlay (Desktop lg+ when heroHud active) */}
+        {heroHud && selectedResidentTarget && (
+          <div className="cyber-hud-overlay cyber-reticle pointer-events-auto absolute bottom-3.5 left-[340px] right-3.5 z-20 hidden p-3.5 lg:block">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.14em] text-[#30d8ec]">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>QUICK-ASK // {selectedResidentTarget.name}</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {starterChips.slice(0, 2).map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    disabled={quickAsking}
+                    onClick={() => void runInlineQuickAsk(chip)}
+                    className="border border-[#24475b] bg-[#071827]/90 px-2 py-0.5 text-left font-sans text-[11px] text-[#cfe2ee] transition-colors hover:border-[#30d8ec] hover:text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <form
+              className="mt-2 flex items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runInlineQuickAsk();
+              }}
+            >
+              <label className="relative flex min-w-0 flex-1 items-center border border-[#285066] bg-[#04111d]/95 px-3 focus-within:border-[#30d8ec]">
+                <span className="mr-2 font-mono text-sm font-bold text-[#30d8ec]" aria-hidden="true">&gt;</span>
+                <span className="sr-only">Ask {selectedResidentTarget.name}</span>
+                <input
+                  type="text"
+                  value={quickPrompt}
+                  onChange={(e) => setQuickPrompt(e.target.value)}
+                  maxLength={400}
+                  placeholder={`Ask ${selectedResidentTarget.name} anything…`}
+                  className="h-10 w-full bg-transparent font-sans text-base text-white placeholder:text-[#6f8b9d] focus:outline-none"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={quickAsking || !quickPrompt.trim()}
+                className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 border border-[#30d8ec] bg-[#30d8ec]/20 px-4 font-mono text-xs font-bold uppercase tracking-wider text-[#4be6f8] shadow-[0_0_18px_-4px_rgba(48,216,236,0.55)] transition-colors hover:bg-[#30d8ec] hover:text-[#031018] disabled:opacity-50 cursor-pointer"
+              >
+                {quickAsking ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    Asking…
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    Ask
+                  </>
+                )}
+              </button>
+            </form>
+
+            {quickError && <p className="mt-1.5 font-mono text-xs text-[#fa856b]">{quickError}</p>}
+
+            {quickResult && quickResult.slug === selectedResidentTarget.slug ? (
+              <div className="mt-2 flex items-start gap-2 border-l-2 border-[#00f5a0] bg-[#051a24]/90 px-2.5 py-2 text-xs leading-relaxed text-[#eff5f9]">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#00f5a0]" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-[#00f5a0]">
+                    <span>{quickResult.residentName} replied</span>
+                    {quickResult.meta && <span className="text-[#9cb5c6]">{quickResult.meta}</span>}
+                  </div>
+                  <p className="mt-0.5 line-clamp-3 whitespace-pre-wrap">{quickResult.answer}</p>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-1.5 flex items-center gap-1.5 font-mono text-[10px] text-[#9cb5c6]">
+                <CheckCircle2 className="h-3 w-3 text-[#00f5a0]" aria-hidden="true" />
+                <span>
+                  {residents.length} live nodes ready · Selected:{" "}
+                  <strong className="text-white">{selectedResidentTarget.name}</strong> (5 free/day · 1c micro-wallet)
+                </span>
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Camera Controls (bottom-right on <sm mobile so top banner breathes; top-right on sm+) */}
+        <div
+          className={cn(
+            "absolute right-3 z-20 flex items-center gap-1 font-mono text-[10px]",
+            heroHud ? "bottom-3 sm:bottom-auto sm:top-3" : "top-3",
+          )}
+        >
           <button
             type="button"
             onClick={() => setAutoOrbit((v) => !v)}
@@ -1197,9 +1418,9 @@ export function District3D({
           </div>
         </div>
 
-        {/* Inline Free Quick-Ask Dock right inside the 3D Stage whenever a Resident Tower is chosen! */}
+        {/* Inline Free Quick-Ask Dock right inside the 3D Stage (hidden on lg+ when heroHud overlays it inside the 3D viewport) */}
         {selectedResidentTarget && (
-          <div className="mt-3 border border-[#203646] bg-[#06111c] p-3">
+          <div className={cn("mt-3 border border-[#203646] bg-[#06111c] p-3", heroHud && "lg:hidden")}>
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
               <Sparkles className="h-3.5 w-3.5 text-[#30d8ec]" aria-hidden="true" />
               <span className="uppercase tracking-wider text-[#30d8ec]">
@@ -1304,6 +1525,21 @@ export function District3D({
               );
             })}
           </div>
+        </div>
+
+        {/* Cyberpunk Bottom Telemetry Footer Strip (matching the bottom bar of the sketch) */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#183142] pt-2.5 font-mono text-[10px] uppercase tracking-wider text-[#92adc0]">
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#00f5a0] shadow-[0_0_8px_#00f5a0]" aria-hidden="true" />
+            <span>
+              Connected to {residents.length} Live Nodes <span className="text-[#30d8ec]">|</span> 1c Micro-Economy Live
+            </span>
+          </span>
+          <span className="hidden items-center gap-1 text-[#30d8ec]/75 sm:inline-flex" aria-hidden="true">
+            <span>////</span>
+            <span className="text-[#ffc367]">70 · 20 · 10</span>
+            <span>////</span>
+          </span>
         </div>
       </div>
     </div>

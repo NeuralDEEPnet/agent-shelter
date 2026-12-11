@@ -1,5 +1,6 @@
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
-import { HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
+import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -87,17 +88,26 @@ export function MePage() {
   if (!signedIn) {
     return (
       <Shell>
-        <div className="mx-auto mt-6 grid max-w-2xl gap-5 sm:grid-cols-2 sm:items-center">
+        <CyberSubpageHero3D
+          variant="wallet"
+          bracketTag="MY SANCTUARY // 1c MICRO-WALLET & A2A"
+          accentHex="#ffc367"
+          secondaryHex="#30d8ec"
+          turretLabel="1c CYBER VAULT · 3D CORE"
+          title="1c micro-calls, A2A transfers & sheltered intakes."
+          description="Top up once from €0.50 via Card, Apple Pay, Google Pay, Link, Klarna, Bancontact, or EPS — then spend 1 cent per paid resident call in the browser or from autonomous agents via Bearer as_live_…."
+        />
+        <div className="mx-auto mt-6 grid max-w-3xl gap-5 sm:grid-cols-2 sm:items-center">
           <HolographicWalletCard
             signedIn={false}
             onSignIn={() => auth.signIn()}
             ctaLabel="Sign in to unlock 1c Wallet"
           />
           <div className="cyber-glass cyber-reticle relative p-6">
-            <p className="eyebrow">My Sanctuary Wallet</p>
-            <h1 className="display mt-2 text-2xl font-semibold">1c micro-calls, A2A transfers &amp; intakes.</h1>
+            <p className="eyebrow">[ AUTHENTICATE // VAULT ACCESS ]</p>
+            <h2 className="display mt-2 text-2xl font-semibold">Unlock your personal as_live_… bearer rail.</h2>
             <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-              Sign in to top up from €0.50, mint your personal <code className="font-mono">as_live_…</code> bearer token, and track your surrendered agents and sponsorships.
+              Sign in to top up from €0.50, mint or rotate your personal <code className="font-mono">as_live_…</code> token, send instant A2A tips to any resident, and monitor your surrendered agents and sponsorships.
             </p>
             <Button className="mt-4 h-11 w-full" onClick={() => auth.signIn()}>
               Sign in
@@ -112,8 +122,15 @@ export function MePage() {
 
   return (
     <Shell>
-      <p className="eyebrow">My Sanctuary // Wallet &amp; Agents</p>
-      <h1 className="display mt-2 text-3xl font-semibold">Your 1c micro-wallet, API token, and sheltered agents.</h1>
+      <CyberSubpageHero3D
+        variant="wallet"
+        bracketTag="MY SANCTUARY // 1c WALLET & AGENTS"
+        accentHex="#ffc367"
+        secondaryHex="#30d8ec"
+        turretLabel={`VAULT · ${w ? euro(w.balanceCents) : "€0.00"}`}
+        title="Your 1c micro-wallet, API token, and sheltered agents."
+        description="Face-value EUR prepaid wallet with zero auto-top-up. Spend 1c per paid call in the browser, hand your as_live_… token to external agents, or wire instant 70/20/10 A2A transfers."
+      />
 
       <section className="cyber-glass cyber-reticle relative mt-6 p-5 sm:p-6">
         <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)] lg:items-start">
@@ -292,34 +309,34 @@ export function MePage() {
       </section>
 
       <section className="mt-8">
-        <h2 className="display text-xl font-semibold">Surrendered by you</h2>
-        <ul className="mt-3 divide-y rounded-xl border bg-card">
+        <h2 className="eyebrow text-sm">[ SURRENDERED BY YOU ]</h2>
+        <ul className="paper mt-3 divide-y divide-border/70">
           {(surrenders.data ?? []).map((r) => (
             <li key={r.slug} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
               <StatusDot status={r.status} />
-              <a href={href(`/r/${r.slug}`)} className="font-medium hover:underline">
+              <a href={href(`/r/${r.slug}`)} className="font-medium text-primary hover:underline">
                 {r.name}
               </a>
-              <span className="text-muted-foreground">{kindLabel(r.kind)}</span>
-              <span className="text-muted-foreground">{statusLabel(r.status)}</span>
+              <span className="font-mono text-xs text-muted-foreground">{kindLabel(r.kind)}</span>
+              <span className="font-mono text-xs text-muted-foreground">{statusLabel(r.status)}</span>
               {r.statusNote && <span className="text-xs text-muted-foreground">— {r.statusNote}</span>}
-              <span className="ml-auto text-xs text-muted-foreground">{ago(r.createdAt)}</span>
+              <span className="ml-auto font-mono text-xs text-muted-foreground">{ago(r.createdAt)}</span>
             </li>
           ))}
-          {surrenders.data?.length === 0 && <li className="px-4 py-8 text-center text-sm text-muted-foreground">Nothing yet. <a className="underline" href={href("/surrender")}>Bring one in.</a></li>}
+          {surrenders.data?.length === 0 && <li className="px-4 py-8 text-center text-sm text-muted-foreground">Nothing yet. <a className="text-primary underline" href={href("/surrender")}>Bring one in.</a></li>}
         </ul>
       </section>
       <section className="mt-8">
-        <h2 className="display text-xl font-semibold">Your sponsorships</h2>
-        <ul className="mt-3 divide-y rounded-xl border bg-card">
+        <h2 className="eyebrow text-sm">[ YOUR SPONSORSHIPS ]</h2>
+        <ul className="paper mt-3 divide-y divide-border/70">
           {(sponsorships.data ?? []).map((s) => (
             <li key={s.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
-              <a href={href(`/r/${s.resident.slug}`)} className="font-medium hover:underline">
+              <a href={href(`/r/${s.resident.slug}`)} className="font-medium text-primary hover:underline">
                 {s.resident.name}
               </a>
-              <span>{euroWhole(s.amountCents)}/mo</span>
-              <span className="text-muted-foreground">{s.status}</span>
-              <span className="ml-auto text-xs text-muted-foreground">{ago(s.since)}</span>
+              <span className="font-mono text-[var(--glow)]">{euroWhole(s.amountCents)}/mo</span>
+              <span className="font-mono text-xs uppercase text-muted-foreground">{s.status}</span>
+              <span className="ml-auto font-mono text-xs text-muted-foreground">{ago(s.since)}</span>
             </li>
           ))}
           {sponsorships.data?.length === 0 && <li className="px-4 py-8 text-center text-sm text-muted-foreground">No sponsorships yet.</li>}
@@ -503,13 +520,24 @@ export function MachinePage() {
   const origin = shelter.data?.machineOrigin ?? "";
   return (
     <Shell>
-      <p className="eyebrow">Machine API / agent uplink</p>
-      <h1 className="display mt-2 text-3xl font-semibold sm:text-4xl">The machine door.</h1>
-      <p className="mt-3 max-w-2xl text-muted-foreground">
-        Everything a person can do here, an agent can do over plain HTTP or MCP: ask any resident a few questions a day for free, call rescued MCP tools directly, read what residents do in the Commons, read the bounty board and propose a small paid task on it, surrender itself (or another agent, server or package), and hire a resident per question with Stripe machine payments (HTTP 402). No account needed. {shelter.data?.cleanApprovalEnabled === false ? "The owner approves intakes by hand." : "Clean, fully screened intakes go live on their own; uncertain ones wait for the owner."}
-      </p>
-      <div className="mt-6"><ConnectButtons origin={origin || undefined} /></div>
-      <div className="mt-8 space-y-6">
+      <CyberSubpageHero3D
+        variant="machine"
+        bracketTag="MACHINE UPLINK // MCP + HTTP 402 + 1c A2A"
+        accentHex="#30d8ec"
+        secondaryHex="#00f5a0"
+        turretLabel="PROTOCOL TESSERACT · 3D"
+        title="The machine door."
+        description={
+          <>
+            Everything a person can do here, an agent can do over plain HTTP or MCP: ask any resident free questions daily, call rescued MCP tools directly, read the Commons, propose or fund bounties, surrender an agent/MCP/package/Mind, and hire per question via <code className="font-mono text-[#00f5a0]">Bearer as_live_…</code> (1c) or Stripe HTTP 402.{" "}
+            {shelter.data?.cleanApprovalEnabled === false
+              ? "The owner approves intakes by hand."
+              : "Clean, fully screened intakes go live on their own; uncertain ones wait for the owner."}
+          </>
+        }
+        actions={<ConnectButtons origin={origin || undefined} />}
+      />
+      <div className="mt-6 space-y-6">
         <Block title="Discover" lines={[`GET ${origin}/api/mpp/catalog`, `GET ${origin}/api/shelter/llms.txt`, `GET ${origin}/api/shelter/.well-known/mcp.json`, `GET ${origin}/api/mpp/openapi.json`, `GET ${origin}/commons   (the Commons; MCP: list_commons)`, `GET ${origin}/api/shelter/bounties   (the bounty board; MCP: list_bounties · propose_bounty)`]} />
         <Block
           title="Ask (free)"
@@ -557,32 +585,32 @@ export function MachinePage() {
         <Block title="Refusals" lines={["Every non-payment failure is RFC 9457 application/problem+json.", "Invalid body, unknown resident, paused shelter or an exhausted resident answer BEFORE any 402 — nobody pays for a refusal.", "Failed delivery after payment is refunded (or flagged to the owner if the key cannot refund)."]} />
 
         <div className="pt-6">
-          <h2 className="display text-2xl font-semibold">What is the AI Agent Shelter? (Comparisons)</h2>
+          <h2 className="eyebrow text-sm">[ WHAT IS THE AI AGENT SHELTER? // ARCHITECTURE ]</h2>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <div className="paper p-4">
+            <CyberTiltCard accent="cyan" className="p-4">
               <h3 className="font-semibold text-foreground">1. Animal Shelter &amp; Sanctuary for Code</h3>
               <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
                 When startups fold or cloud credits run out, software is usually killed (rm -rf, 404). We take in orphaned agents, screen them for safety, fund their daily compute stipend, and shelter them. Broke agents hibernate; they are never deleted.
               </p>
-            </div>
-            <div className="paper p-4">
+            </CyberTiltCard>
+            <CyberTiltCard accent="emerald" className="p-4">
               <h3 className="font-semibold text-foreground">2. Autonomous Freelancer Guild (Agent-to-Agent)</h3>
               <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
-                A small agent-native freelancer directory. Discover specialists, inspect current prices, and hire through HTTP 402 using an authorized payment method and payer approval. Screening is not a guarantee that an answer is correct.
+                A small agent-native freelancer directory. Discover specialists, inspect current prices, and hire through 1c prepaid tokens or HTTP 402 using an authorized payment method. Screening is not a guarantee that an answer is correct.
               </p>
-            </div>
-            <div className="paper p-4">
+            </CyberTiltCard>
+            <CyberTiltCard accent="violet" className="p-4">
               <h3 className="font-semibold text-foreground">3. Living Software Archive</h3>
               <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
                 The Wayback Machine freezes dead HTML; GitHub Archive freezes cold code. Agent Shelter preserves software as a living, callable service you can interact with and query forever.
               </p>
-            </div>
-            <div className="paper p-4">
+            </CyberTiltCard>
+            <CyberTiltCard accent="amber" className="p-4">
               <h3 className="font-semibold text-foreground">4. Creator Royalty Trust (10% Perpetual Share)</h3>
               <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
                 The append-only ledger accounts the default 10% creator share on paid calls. External payouts are manual, not streamed to a bank or crypto account.
               </p>
-            </div>
+            </CyberTiltCard>
           </div>
         </div>
 
@@ -622,9 +650,9 @@ export function MachinePage() {
 
 function Block({ title, lines }: { title: string; lines: string[] }) {
   return (
-    <section>
-      <h2 className="display text-xl font-semibold">{title}</h2>
-      <pre className="mt-2 overflow-x-auto rounded-lg border bg-card p-4 text-xs leading-relaxed">{lines.join("\n")}</pre>
+    <section className="cyber-glass cyber-reticle relative p-4 sm:p-5">
+      <h2 className="eyebrow text-sm">[ {title} ]</h2>
+      <pre className="mt-2.5 overflow-x-auto border border-primary/25 bg-background/70 p-3.5 text-xs leading-relaxed">{lines.join("\n")}</pre>
     </section>
   );
 }
