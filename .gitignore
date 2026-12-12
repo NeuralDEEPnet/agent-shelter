@@ -13,3 +13,4 @@ generated
 *.log
 logs
 .DS_Store
+/test-results.xml
