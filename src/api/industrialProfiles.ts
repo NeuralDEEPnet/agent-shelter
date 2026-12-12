@@ -71,3 +71,20 @@ export function fitReport(data: z.infer<typeof fitInput>, requestKey: string) {
     testOnly: true,
   };
 }
+
+// These are the dimensions before the CAD kernel adds the shell.
+export const enclosureInput = z
+  .object({
+    profile,
+    coreMm: z.tuple([
+      z.number().min(30).max(300),
+      z.number().min(30).max(300),
+      z.number().min(12).max(200),
+    ]),
+    printerMm: box,
+    bayMm: box.optional(),
+    marginPerSideMm: z.tuple([margin, margin, margin]).optional(),
+    preset: z.enum(["ren", "maya", "kai", "nova", "zola"]).optional(),
+  })
+  .strict()
+  .refine((v) => !v.marginPerSideMm || !!v.bayMm);

@@ -19,7 +19,7 @@ const handle = industrialMcp(async (request) => {
     headers: request.headers,
     body: request.method === "POST" ? await request.text() : undefined,
     redirect: "error",
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(75000),
   });
 }, process.env.INDUSTRIAL_AGENT_TOKEN ?? "");
 for await (const line of createInterface({ input: process.stdin })) {

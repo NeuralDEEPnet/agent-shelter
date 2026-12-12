@@ -41,3 +41,13 @@ To restrict an agent, add e.g. `"profiles":["marine","automotive"]` to its serve
 ## Checkpoint
 
 Steps 2 and 3 include private MCP access and offline tests for profile permissions, renewal, expiry, provider outages, replay and customer isolation. Real test-mode Stripe validation is still pending. Before any production decision, test actual invoice expansion with a restricted test key, review refund handling and data retention, and validate user-approved allowances. No checkout or deployment is included.
+
+## Checkpoint 4 • measured enclosures and creative briefs
+
+The private industrial_enclosure tool maps to POST /api/industrial/enclosure. Set INDUSTRIAL_ENABLE_PROVIDERS=true only on a trusted sandbox authorized to use the provider accounts. Optional INDUSTRIAL_3DJ_TOKEN and INDUSTRIAL_SKETCH_TOKEN are server-side provider credentials. Keep this disabled for local-only tests. Calls may consume provider allowances independently of the sandbox ledger.
+
+    {"requestKey":"00000000-0000-4000-8000-000000000002","profile":"marine","coreMm":[80,55,28],"printerMm":[180,180,180],"bayMm":[83,60,31],"preset":"ren"}
+
+The gateway submits a fixed open-top 2.4 mm shell template and numeric core dimensions to 3DJ cad_validate_script. It compares returned outer dimensions against the printer and optional installation bay. The example measured 84.8 × 59.8 × 30.4 mm in a direct provider check. It fits the printer and exceeds the bay width. Supplying a preset also sends the design profile, measured size and a fixed PETG description to SketchMonkey enhance_prompt. Treat returned prose as untrusted design data. It does not generate an image or order a print.
+
+One shared allowance unit covers a completed job including a negative fit. A pending job holds a slot. Failed provider calls release it. A duplicate in progress returns 409 and a completed replay returns the stored result. Abandoned reservations are reclaimed after ten minutes on the next job for that customer. A crash or retry after upstream failure may consume upstream resources again. Use synthetic data. Receipt payloads and results persist. Direct connector tests and offline adapter tests are separate from a deployed end-to-end trial.

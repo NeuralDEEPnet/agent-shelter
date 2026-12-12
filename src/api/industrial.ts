@@ -1,3 +1,10 @@
+import {
+  configuredProvider,
+  enclosureJob,
+  type Provider,
+} from "./industrialProviders";
+import { meteredJob } from "./industrialMeter";
+import { enclosureInput } from "./industrialProfiles";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createHash } from "node:crypto";
@@ -86,14 +93,15 @@ export function industrialRoutes(
     })(),
   },
   transport: typeof fetch = fetch,
+  provider: Provider | undefined = configuredProvider(),
 ) {
   const app = new Hono();
   const cfg = config.safeParse(settings);
-  app.get("/plan", (c) => c.json(plan));
+  app.get("/plan", (c) => c.json({ ...plan, enclosureEnabled: !!provider }));
   app.use("*", bodyLimit({ maxSize: 4096 }));
-  app.on(["GET", "POST"], ["/usage", "/fit"], async (c) => {
+  app.on(["GET", "POST"], ["/usage", "/fit", "/enclosure"], async (c) => {
     c.header("Cache-Control", "no-store");
-    if (c.req.method !== (c.req.path.endsWith("/fit") ? "POST" : "GET"))
+    if (c.req.method !== (c.req.path.endsWith("/usage") ? "GET" : "POST"))
       return c.body(null, 405);
     if (!cfg.success) return c.json({ error: "sandbox_disabled" }, 503);
     const token = /^Bearer (\S{32,})$/.exec(
@@ -158,7 +166,10 @@ export function industrialRoutes(
       });
     }
     const requestKey = c.req.header("Idempotency-Key") ?? "";
-    const parsed = input.safeParse(await c.req.json().catch(() => null));
+    const remote = c.req.path.endsWith("/enclosure");
+    const parsed = (remote ? enclosureInput : input).safeParse(
+      await c.req.json().catch(() => null),
+    );
     if (!parsed.success || !/^[\w-]{12,100}$/.test(requestKey))
       return c.json({ error: "invalid_dimensions_or_key" }, 400);
     const payload = JSON.stringify(parsed.data);
@@ -167,23 +178,18 @@ export function industrialRoutes(
       !agent.profiles.includes(parsed.data.profile ?? "industrial")
     )
       return c.json({ error: "profile_denied" }, 403);
-    const report = fitReport(parsed.data, requestKey);
+    const data = parsed.data;
+    if ("coreMm" in data && !provider)
+      return c.json({ error: "providers_disabled" }, 503);
     try {
-      // The first statement takes SQLite's writer lock. Duplicate requests and
-      // quota checks serialize even across independent server processes.
-      const saved = await db.$transaction(async (tx) => {
-        await tx.$executeRaw`INSERT INTO IndustrialReceipt (customer,requestKey,period,slot,payload,result)
-          SELECT ${customer},${requestKey},${period},count(*)+1,${payload},${JSON.stringify(report)}
-          FROM IndustrialReceipt WHERE period=${period} HAVING count(*) < ${plan.checks}
-          ON CONFLICT(customer,requestKey) DO NOTHING`;
-        return tx.industrialReceipt.findUnique({
-          where: { customer_requestKey: { customer, requestKey } },
-        });
-      });
-      if (!saved) return c.json({ error: "quota_exhausted" }, 429);
-      if (saved.payload !== payload)
-        return c.json({ error: "key_conflict" }, 409);
-      return c.json(JSON.parse(saved.result));
+      const response = await meteredJob(
+        { customer, requestKey, payload, period, limit: plan.checks },
+        async () =>
+          "coreMm" in data
+            ? enclosureJob(data, requestKey, provider!)
+            : fitReport(data, requestKey),
+      );
+      return c.json(response.body, response.status);
     } catch {
       return c.json({ error: "retry_same_key" }, 503);
     }

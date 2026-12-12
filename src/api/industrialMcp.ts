@@ -1,11 +1,20 @@
 import { z } from "zod";
-import { fitInput } from "./industrialProfiles";
+import { enclosureInput, fitInput } from "./industrialProfiles";
 
 const fit = fitInput.safeExtend({
   requestKey: z.string().regex(/^[\w-]{12,100}$/),
 });
+const enclosure = enclosureInput.safeExtend({
+  requestKey: fit.shape.requestKey,
+});
 const empty = z.object({}).strict();
 const tools = [
+  {
+    name: "industrial_enclosure",
+    description:
+      "One sandbox unit. With operator permission, send coreMm XYZ dimensions to 3DJ to validate an open tray with 2.4 mm walls. Optional preset sends measured size and profile to SketchMonkey for a design brief. No image, export or safety approval. Use a unique UUID requestKey per job and reuse on retry.",
+    inputSchema: z.toJSONSchema(enclosure),
+  },
   {
     name: "industrial_plan",
     description: "List sandbox profiles and shared monthly check cap.",
@@ -58,14 +67,19 @@ export function industrialMcp(
       return ok({
         protocolVersion: "2025-11-25",
         capabilities: { tools: {} },
-        serverInfo: { name: "industrial-pass-sandbox", version: "0.2.0" },
+        serverInfo: { name: "industrial-pass-sandbox", version: "0.3.0" },
       });
     if (method === "ping") return ok({});
     if (method === "tools/list") return ok({ tools });
     if (method !== "tools/call") return error(-32601, "Unknown method");
     const call = z
       .object({
-        name: z.enum(["industrial_plan", "industrial_usage", "industrial_fit"]),
+        name: z.enum([
+          "industrial_plan",
+          "industrial_usage",
+          "industrial_fit",
+          "industrial_enclosure",
+        ]),
         arguments: z.unknown().optional(),
       })
       .safeParse(params);
@@ -74,8 +88,10 @@ export function industrialMcp(
     const args = call.data.arguments ?? {};
     const headers = new Headers();
     let body;
-    if (name === "industrial_fit") {
-      const valid = fit.safeParse(args);
+    if (name === "industrial_fit" || name === "industrial_enclosure") {
+      const valid = (name === "industrial_fit" ? fit : enclosure).safeParse(
+        args,
+      );
       if (!valid.success) return error(-32602, "Invalid fit arguments");
       const { requestKey, ...dimensions } = valid.data;
       headers.set("Idempotency-Key", requestKey);
