@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { Lantern } from "@/components/shelter/lantern";
 import { matchesDistrictFilter, type DistrictFilter, type DistrictNode } from "@/lib/agentic-network";
@@ -50,14 +50,21 @@ type TowerRecord = {
 };
 
 function canCreateWebGL(): boolean {
-  if (typeof document === "undefined") return false;
-  try {
-    const c = document.createElement("canvas");
-    const gl = c.getContext("webgl2") || c.getContext("webgl");
-    return Boolean(gl);
-  } catch {
-    return false;
+  return typeof document !== "undefined" && typeof WebGLRenderingContext !== "undefined";
+}
+
+function sameAnchor(a: ProjectedAnchor | null, b: ProjectedAnchor | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.x === b.x && a.y === b.y && a.visible === b.visible;
+}
+
+function sameAnchorList(a: readonly ProjectedAnchor[], b: readonly ProjectedAnchor[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!sameAnchor(a[i]!, b[i]!)) return false;
   }
+  return true;
 }
 
 /** Procedural emissive cyber-circuit & illuminated window-grid texture for 3D monoliths. */
@@ -217,6 +224,22 @@ export default function SanctuaryWebGL({
   const callbacksRef = useRef({ onHoverNode, onSelectNode, onWebGLUnavailable });
   callbacksRef.current = { onHoverNode, onSelectNode, onWebGLUnavailable };
 
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const nodesGeometryKey = useMemo(
+    () =>
+      nodes
+        .map((n) => {
+          const extra =
+            n.nodeType === "resident"
+              ? `${n.walletCents ?? ""}:${n.linkedMcpSlug ?? ""}`
+              : "";
+          return `${n.id}:${n.nodeType}:${Number(n.x ?? 0).toFixed(3)}:${Number(n.z ?? 0).toFixed(3)}:${Number(n.w ?? 0).toFixed(3)}:${Number(n.d ?? 0).toFixed(3)}:${Number(n.h ?? 0).toFixed(3)}:${n.color}:${extra}`;
+        })
+        .join("|"),
+    [nodes],
+  );
+
   const orbitRef = useRef({
     yaw: 0.56,
     targetYaw: 0.56,
@@ -245,6 +268,7 @@ export default function SanctuaryWebGL({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const nodes = nodesRef.current;
 
     if (!canCreateWebGL()) {
       callbacksRef.current.onWebGLUnavailable?.();
@@ -960,33 +984,44 @@ export default function SanctuaryWebGL({
     canvasEl.addEventListener("pointerup", onPointerUp);
     canvasEl.addEventListener("pointerleave", onPointerLeave);
 
-    let width = Math.max(300, host.clientWidth);
-    let height = Math.max(280, host.clientHeight);
+    let width = 0;
+    let height = 0;
+    let resizeRaf = 0;
     const syncSize = () => {
-      width = Math.max(280, host.clientWidth);
-      height = Math.max(260, host.clientHeight);
+      const nextW = Math.max(280, Math.round(host.clientWidth));
+      const nextH = Math.max(260, Math.round(host.clientHeight));
+      if (nextW === width && nextH === height) return;
+      width = nextW;
+      height = nextH;
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height, false);
     };
     syncSize();
 
-    const ro = new ResizeObserver(() => syncSize());
+    const ro = new ResizeObserver(() => {
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        syncSize();
+      });
+    });
     ro.observe(host);
 
     const lookVec = new THREE.Vector3(0, 1.05, 0);
     const projVec = new THREE.Vector3();
     let raf = 0;
+    let inView = true;
     let lastNow = performance.now();
     let elapsed = 0;
     let lastOverlayTick = 0;
 
     const animate = (now: number) => {
-      raf = window.requestAnimationFrame(animate);
-      if (document.hidden) {
-        lastNow = now;
+      if (document.hidden || !inView) {
+        raf = 0;
         return;
       }
+      raf = window.requestAnimationFrame(animate);
 
       const dt = Math.min(0.05, (now - lastNow) / 1000);
       lastNow = now;
@@ -1065,7 +1100,7 @@ export default function SanctuaryWebGL({
 
       renderer.render(scene, camera);
 
-      if (now - lastOverlayTick > 32) {
+      if (now - lastOverlayTick > 48) {
         lastOverlayTick = now;
 
         // Sanctuary Core diegetic emblem projection
@@ -1076,7 +1111,8 @@ export default function SanctuaryWebGL({
           const cx = Math.round((projVec.x * 0.5 + 0.5) * width);
           const cy = Math.round((-projVec.y * 0.5 + 0.5) * height);
           const coreVis = projVec.z < 1 && cx > 80 && cx < width - 80 && cy > 70 && cy < height - 90;
-          setCoreAnchor({ id: coreRec.id, x: cx, y: cy, visible: coreVis });
+          const nextCore: ProjectedAnchor = { id: coreRec.id, x: cx, y: cy, visible: coreVis };
+          setCoreAnchor((prev) => (sameAnchor(prev, nextCore) ? prev : nextCore));
         }
 
         const activeRec = towers.find((t) => t.id === focusId && t.group.visible);
@@ -1085,13 +1121,19 @@ export default function SanctuaryWebGL({
           projVec.project(camera);
           const rawX = (projVec.x * 0.5 + 0.5) * width;
           const rawY = (-projVec.y * 0.5 + 0.5) * height;
-          const inView = projVec.z < 1 && rawX > 16 && rawX < width - 16 && rawY > 12 && rawY < height - 12;
+          const inViewProj = projVec.z < 1 && rawX > 16 && rawX < width - 16 && rawY > 12 && rawY < height - 12;
           const clampedX = Math.max(132, Math.min(width - 132, Math.round(rawX)));
           const minTopY = width < 640 ? 116 : 96;
           const clampedY = Math.max(minTopY, Math.min(height - 150, Math.round(rawY)));
-          setActiveAnchor({ id: activeRec.id, x: clampedX, y: clampedY, visible: inView });
+          const nextActive: ProjectedAnchor = {
+            id: activeRec.id,
+            x: clampedX,
+            y: clampedY,
+            visible: inViewProj,
+          };
+          setActiveAnchor((prev) => (sameAnchor(prev, nextActive) ? prev : nextActive));
         } else {
-          setActiveAnchor(null);
+          setActiveAnchor((prev) => (prev === null ? prev : null));
         }
 
         const extras: ProjectedAnchor[] = [];
@@ -1110,14 +1152,41 @@ export default function SanctuaryWebGL({
             extras.push({ id: t.id, x: sx, y: sy, visible: true });
           }
         }
-        setSecondaryAnchors(extras);
+        setSecondaryAnchors((prev) => (sameAnchorList(prev, extras) ? prev : extras));
       }
     };
 
-    raf = window.requestAnimationFrame(animate);
+    const syncLoop = () => {
+      if (!document.hidden && inView) {
+        if (!raf) {
+          lastNow = performance.now();
+          raf = window.requestAnimationFrame(animate);
+        }
+      } else if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+
+    const io =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              inView = entries[0]?.isIntersecting ?? true;
+              syncLoop();
+            },
+            { threshold: 0.02 },
+          )
+        : null;
+    io?.observe(host);
+    document.addEventListener("visibilitychange", syncLoop);
+    syncLoop();
 
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (raf) window.cancelAnimationFrame(raf);
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+      document.removeEventListener("visibilitychange", syncLoop);
+      io?.disconnect();
       ro.disconnect();
       canvasEl.removeEventListener("pointerenter", onPointerEnter);
       canvasEl.removeEventListener("pointerdown", onPointerDown);
@@ -1130,7 +1199,7 @@ export default function SanctuaryWebGL({
         host.removeChild(renderer.domElement);
       }
     };
-  }, [nodes]);
+  }, [nodesGeometryKey]);
 
   const focusId = hoveredId ?? selectedId;
   const focusNode = nodes.find((n) => n.id === focusId) ?? nodes[0];

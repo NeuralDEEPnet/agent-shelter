@@ -1,5 +1,15 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Lean Runtime Performance & ResizeObserver Loop Elimination (2026-12-12, published)
+
+- **ResizeObserver Loop Fix (`src/components/shelter/clip-model.tsx`, `src/components/shelter/sanctuary-webgl.tsx`, `src/components/shelter/cyber-subpage-webgl.tsx`, `src/lib/chunk-load.ts`, `src/main.tsx`, `src/index.css`)**:
+  - Switched `ClipModel` to observe its parent stage container instead of mutating the observed `<canvas>` synchronously inside its own `ResizeObserver` callback; coalesced `ResizeObserver` callbacks onto `requestAnimationFrame` with pixel-diff guards (`w !== lastW || h !== lastH`) across all Three.js stages and stabilized `.clip-views` `min-height: 42px`.
+  - Installed `installResizeObserverErrorGuard()` in capture phase before `initializeClientEnvironment()` so benign browser W3C `ResizeObserver loop completed with undelivered notifications` / `limit exceeded` notifications never trip `window.onerror`, while letting real JS errors propagate untouched (`190/190` offline tests passing).
+- **Lean & Fast Frontend, WebGL, Assets & RPCs (`src/pages/home-page.tsx`, `src/components/shelter/district-3d.tsx`, `src/components/shelter/sanctuary-webgl.tsx`, `src/components/shelter/resident-card.tsx`, `src/api/services/auth.ts`, `src/api/services/payments.ts`, `index.html`)**:
+  - Eliminated 7× WebGL scene teardowns during homepage hydration/search by memoizing `HomePage` resident slices and keying `SanctuaryWebGL` scene setup on a structural `nodesGeometryKey`, plus removed 3 leaked throwaway `getContext("webgl2")` probes.
+  - Added true-sleep `IntersectionObserver` + `visibilitychange` loop cancellation (`0` background `requestAnimationFrame` ticks when scrolled off-screen or tab-hidden) and `sameAnchor` React state bailouts in `SanctuaryWebGL`.
+  - Deferred `ClipModel` Three.js mount until viewport intersection, code-split `NodeWorkbench`, `AgenticStudiosBand`, and `TryResidentLiveDrawer` out of the eager entry bundle, switched `<link rel="icon">` to an `8.1 KB` `favicon-64.png` (preserving `1024×1024` `public/favicon.png` for `server.json`), eliminated duplicate `listResidents` category RPCs, and added local-first SQLite fast paths in `isOwner`, `ensureUserRow`, and `ensurePrepaidAccount` (`getMyPrepaidWallets` `372ms → 24ms`, `listResidents` `5–43ms`).
+
 ## Autonomous Agent Storefront, Proof Showcases & 5 Commercial Commons Acts (2026-12-12, published)
 
 - **Five Autonomous Commercial & Customer-Acquisition Acts (`src/api/services/offers.ts`, `src/api/services/commons.ts`, `20261212003000_autonomous_commerce`)**:

@@ -1,3 +1,4 @@
+import { deskClipBrief, parseDeskClipBrief } from "@/lib/desk-clip";
 import type { AskTarget } from "@/lib/ask-starters";
 
 export type StudioId = "3dj" | "sketchmonkey" | "aibeing" | "dreamscape";
@@ -221,7 +222,7 @@ export const NODE_CHAIN_PRESETS: readonly NodeChainPreset[] = [
     shortLabel: "Idea → 3DJ CAD",
     badge: "Free 2-agent chain → 3DJ",
     summary:
-      "Chains Forge (mechanical dimensions & features) into PrintReady (FDM wall/overhang inspection), then hands a print-ready brief straight to 3DJ Studio.",
+      "Forge drafts the dimensions. PrintReady reviews the brief for FDM printing. You can then copy both responses into 3DJ and check the actual geometry.",
     inputLabel: "Hardware or 3D part idea",
     inputPlaceholder: "e.g. Snap-fit PETG handlebar mount for a 25.4mm bike bar with M4 bolt boss",
     defaultInput: "Snap-fit PETG desk cable clamp for a 28mm table edge with two 6mm cord channels",
@@ -253,7 +254,7 @@ export const NODE_CHAIN_PRESETS: readonly NodeChainPreset[] = [
     terminal: {
       kind: "studio",
       studioId: "3dj",
-      actionLabel: "Copy Spec & Open 3DJ Studio",
+      actionLabel: "Open 3DJ Studio",
     },
   },
   {
@@ -294,7 +295,7 @@ export const NODE_CHAIN_PRESETS: readonly NodeChainPreset[] = [
     terminal: {
       kind: "studio",
       studioId: "sketchmonkey",
-      actionLabel: "Hydrate SketchMonkey Canvas",
+      actionLabel: "Open SketchMonkey",
     },
   },
   {
@@ -417,15 +418,42 @@ export function parsePackageSpec(raw: string): { registry: "npm" | "pypi"; name:
   return { registry: "npm", name: trimmed };
 }
 
-export function parseWorkbenchSearch(search: string): { chainId: ChainId | null; query: string | null } {
+export function parseWorkbenchSearch(search: string): {
+  chainId: ChainId | null;
+  query: string | null;
+  clip?: { desk: number; cord: number };
+} {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const rawChain = params.get("chain");
   const validChain = NODE_CHAIN_PRESETS.find((c) => c.id === rawChain)?.id ?? null;
+  if (validChain === "cad-to-3dj" && (params.has("desk") || params.has("cord"))) {
+    const desk = Number(params.get("desk"));
+    const cord = Number(params.get("cord"));
+    const query = deskClipBrief(desk, cord);
+    // Reject malformed or duplicate dimensions rather than falling back to untrusted q text.
+    if (!query || !["desk", "cord"].every((key) => params.getAll(key).length === 1)
+      || String(desk) !== params.get("desk") || String(cord) !== params.get("cord")) {
+      return { chainId: null, query: null };
+    }
+    return { chainId: validChain, query, clip: { desk, cord } };
+  }
   const q = params.get("q")?.trim().slice(0, 600) || null;
   return { chainId: validChain, query: q };
 }
 
-export function buildWorkbenchSharePath(chainId: ChainId, query: string, pathname = "/"): string {
+/** Public remix URLs deliberately exclude prompts, model output and account details. */
+export function workbenchRemix(chainId: ChainId, input: string) {
+  const clip = chainId === "cad-to-3dj" ? parseDeskClipBrief(input) : null;
+  const params = new URLSearchParams({ chain: chainId });
+  if (clip) {
+    params.set("desk", String(clip.desk));
+    params.set("cord", String(clip.cord));
+  }
+  return { clip, path: `/?${params.toString()}${clip ? "" : "#node-workbench"}` };
+}
+
+/** Package discovery pages link to a named public registry entry. Never use for free-text briefs. */
+export function buildWorkbenchSharePath(chainId: "mcp-rescue", query: string, pathname = "/"): string {
   const params = new URLSearchParams();
   params.set("chain", chainId);
   const clean = query.trim().slice(0, 500);

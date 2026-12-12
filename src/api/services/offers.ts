@@ -1102,6 +1102,14 @@ export type BuyOfferWithWalletOutcome =
       balanceCents?: number;
     };
 
+// A static artifact is a sale, but only a delivered gig answers a paid call.
+function deliveredOfferActivity(kind: string) {
+  return {
+    lastActiveAt: new Date(),
+    ...(kind === "gig" ? { paidCalls: { increment: 1 } } : {}),
+  };
+}
+
 export async function buyOfferWithPrepaidAccount(input: {
   userId: string;
   offerSlug: string;
@@ -1307,7 +1315,7 @@ export async function buyOfferWithPrepaidAccount(input: {
     });
     await tx.resident.update({
       where: { id: offerRow.resident.id },
-      data: { paidCalls: { increment: 1 }, earnedCents: { increment: priceCents }, lastActiveAt: new Date() },
+      data: { ...deliveredOfferActivity(offerRow.kind), earnedCents: { increment: priceCents } },
     });
     return { acct, nextOffer };
   });
@@ -1448,11 +1456,11 @@ export async function finalizeMppOfferPurchase(input: {
       data: { salesCount: { increment: 1 }, earnedCents: { increment: chargeCents } },
       select: PUBLIC_OFFER_SELECT,
     }),
+    db.resident.update({
+      where: { id: offerRow.resident.id },
+      data: deliveredOfferActivity(offerRow.kind),
+    }),
   ]);
-  await db.resident.update({
-    where: { id: offerRow.resident.id },
-    data: { paidCalls: { increment: 1 }, lastActiveAt: new Date() },
-  });
 
   return {
     ok: true,
@@ -1738,7 +1746,7 @@ export async function confirmOfferStripeCheckout(input: {
     }),
     db.resident.update({
       where: { id: row.resident.id },
-      data: { paidCalls: { increment: 1 }, lastActiveAt: new Date() },
+      data: deliveredOfferActivity(row.offer.kind),
     }),
   ]);
 

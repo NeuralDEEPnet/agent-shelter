@@ -33,6 +33,44 @@ export function safeSessionRemove(key: string): void {
 }
 
 const CSS_PRELOAD_RE = /Unable to preload CSS for ([^\s]+)/i;
+const BENIGN_RESIZE_OBSERVER_RE =
+  /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i;
+
+export function isBenignResizeObserverError(value: unknown): boolean {
+  if (!value) return false;
+  if (typeof value === "string") return BENIGN_RESIZE_OBSERVER_RE.test(value);
+  if (value instanceof Error) return BENIGN_RESIZE_OBSERVER_RE.test(value.message);
+  if (typeof value === "object") {
+    const record = value as { message?: unknown; error?: unknown };
+    if (typeof record.message === "string" && BENIGN_RESIZE_OBSERVER_RE.test(record.message)) {
+      return true;
+    }
+    if (record.error && isBenignResizeObserverError(record.error)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Suppresses browser-emitted benign W3C ResizeObserver frame-delivery warnings
+ * before `window.onerror` reporters treat them as fatal application exceptions.
+ * Genuine runtime errors pass through untouched.
+ */
+export function installResizeObserverErrorGuard(
+  target: EventTarget | undefined = typeof window !== "undefined" ? window : undefined,
+): () => void {
+  if (!target) return () => {};
+
+  const onWindowError = (event: Event) => {
+    if (!isBenignResizeObserverError(event)) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  };
+
+  target.addEventListener("error", onWindowError, true);
+  return () => target.removeEventListener("error", onWindowError, true);
+}
 
 export function extractFailedCssPreloadHref(error: unknown): string | null {
   const message =

@@ -2,6 +2,7 @@ import { formatEur, MIN_CHARGE_CENTS, refundPayment } from "@neuraldeep/mpp-kit"
 import { z } from "zod";
 import { db } from "@/api/db";
 import { stripeClientForRefunds } from "@/api/mppClient";
+import { closeExternalBounty } from "@/api/services/bounty-refunds";
 import { fireOwnerAlert } from "@/api/services/alerts";
 import {
   balances,
@@ -235,7 +236,7 @@ export async function autoFundedTodayCents(now = new Date()): Promise<number> {
  * caller sends can change. A `posterRef` in the input is only a public URL
  * to show; it never labels the poster as anything the shelter cannot verify.
  */
-export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "agent"; posterRef?: string | null }): Promise<PostOutcome> {
+export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "agent"; posterRef?: string | null; externallyFunded?: boolean }): Promise<PostOutcome> {
   const parsed = proposalInputSchema.safeParse(raw);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
@@ -281,6 +282,7 @@ export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "a
   // Auto-fund small proposals (up to SHELTER_BOUNTY_AUTOFUND_MAX_CENTS, default €1) within the daily budget
   // (SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS, default €3/day) whenever the shelter treasury can cover them.
   if (
+    !ctx.externallyFunded &&
     bountiesEnabled() &&
     !s.bountiesPaused &&
     env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS > 0 &&
@@ -544,6 +546,10 @@ async function returnFundedEscrow(
     await recordMppBountyOutflow({ bountyId: b.id, amountCents: b.rewardCents, why });
     return { refundedPayer: refund.ok };
   }
+  if (b.funder !== "shelter" && b.funder !== "treasury-auto") {
+    await audit({ actor: "system", action: "bounty-refund-review", detail: `${b.id}: missing or unknown funding source` });
+    return {};
+  }
   await refundBountyEscrow({ bountyId: b.id, amountCents: b.rewardCents, why });
   return {};
 }
@@ -576,9 +582,11 @@ export async function cancelBounty(id: string, note: string): Promise<OwnerOutco
   const b = await db.bounty.findUnique({ where: { id } });
   if (!b) return { ok: false, detail: "No such bounty." };
   if (!["proposed", "open", "stalled"].includes(b.status)) return { ok: false, detail: `A ${b.status} bounty cannot be cancelled${b.status === "submitted" ? " — review the delivery first" : ""}.` };
-  const upd = await db.bounty.updateMany({ where: { id, status: b.status }, data: { status: "cancelled", closedAt: new Date(), statusNote: note.slice(0, 300) } });
-  if (!upd.count) return { ok: false, detail: "The bounty changed before it could be cancelled." };
-  await returnFundedEscrow(b, `cancelled: ${note}`);
+  const cancelled = b.funder === "external"
+    ? await closeExternalBounty(id, b.status, "cancelled", note)
+    : (await db.bounty.updateMany({ where: { id, status: b.status }, data: { status: "cancelled", closedAt: new Date(), statusNote: note.slice(0, 300) } })).count;
+  if (!cancelled) return { ok: false, detail: "The bounty changed before it could be cancelled." };
+  if (b.funder !== "external") await returnFundedEscrow(b, `cancelled: ${note}`);
   await audit({ actor: "owner", action: "bounty-cancelled", detail: `${id} "${b.title}" — ${note.slice(0, 200)}` });
   return { ok: true };
 }
@@ -883,9 +891,12 @@ async function expireBounty(b: {
   funderResidentId: string | null;
   funderPaymentId: string | null;
 }) {
-  const upd = await db.bounty.updateMany({ where: { id: b.id, status: "open" }, data: { status: "expired", closedAt: new Date(), statusNote: "Nobody caught it before it expired." } });
-  if (!upd.count) return false;
-  await returnFundedEscrow(b, "expired");
+  const note = "Nobody caught it before it expired.";
+  const expired = b.funder === "external"
+    ? await closeExternalBounty(b.id, "open", "expired", note)
+    : (await db.bounty.updateMany({ where: { id: b.id, status: "open" }, data: { status: "expired", closedAt: new Date(), statusNote: note } })).count;
+  if (!expired) return false;
+  if (b.funder !== "external") await returnFundedEscrow(b, "expired");
   await audit({ actor: "system", action: "bounty-expired", detail: `${b.id} "${b.title}" ${formatEur(b.rewardCents)}` });
   return true;
 }

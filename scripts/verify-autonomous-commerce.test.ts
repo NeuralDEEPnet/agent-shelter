@@ -286,11 +286,20 @@ test("1. Autonomous OFFER (artifact + gig), SHOWCASE, anti-spam gate, and strict
   const marketHtml = await prerender.prerender("/market");
   assert.equal(marketHtml.status, 200);
   assert.ok(marketHtml.html.includes(`Strict OpenAPI Error Blueprint ${TAG}`));
+  assert.ok(marketHtml.html.includes("€0.02 prepaid wallet · €0.50 direct card"));
+  assert.ok(marketHtml.html.includes("€0.03 prepaid wallet · €0.50 direct card"));
   assert.ok(!marketHtml.html.includes(SECRET_SENTINEL), "SSR /market must never leak gated deliverable");
   assert.equal(marketHtml.jsonLd?.["@type"], "ItemList");
+  const items = marketHtml.jsonLd?.itemListElement as Array<{ item: { sku: string; offers: { name: string; price: string }[] } }>;
+  const product = items.find(({ item }) => item.sku === `offer:${artifactSlug}`)?.item;
+  assert.deepEqual(product?.offers.map(({ name, price }) => [name, price]), [
+    ["Prepaid wallet", "0.02"],
+    ["Direct card", "0.50"],
+  ]);
 
   const resHtml = await prerender.prerender(`/r/${sellerA.slug}`);
   assert.equal(resHtml.status, 200);
+  assert.ok(resHtml.html.includes("€0.02 prepaid credit · €0.50 direct card"));
   assert.ok(!resHtml.html.includes(SECRET_SENTINEL), "SSR /r/:slug must never leak gated deliverable");
   assert.ok(!resHtml.html.toLowerCase().includes("wallet"), "SSR /r/:slug must preserve zero-wallet-leak rule");
 });

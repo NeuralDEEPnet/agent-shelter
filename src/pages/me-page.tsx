@@ -535,7 +535,11 @@ export function PayReturnPage({
               ? "Confirming bounty escrow with Stripe…"
               : view.status === "funded"
                 ? `"${view.bounty.title}" is funded (${view.amountFormatted}) & open!`
-                : `Checkout status: ${view.status}`}
+                : view.status === "refund_pending"
+                  ? "Your refund is pending confirmation. Please do not pay again."
+                  : view.status === "reversed"
+                    ? "Refund confirmed to the original payment method."
+                    : `Checkout status: ${view.status}`}
           </p>
           <div className="mt-5 flex justify-center gap-3">
             <Button asChild>

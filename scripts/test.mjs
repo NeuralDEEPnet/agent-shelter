@@ -8,7 +8,7 @@
  *   npm test                      # all suites
  *   npm test -- scripts/verify-shelter.test.ts   # one suite
  */
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = join(root, "node_modules", ".cache", "agent-shelter-test");
 rmSync(scratch, { recursive: true, force: true });
 mkdirSync(scratch, { recursive: true });
+// Pre-create only our fresh SQLite file. Some Prisma engines cannot initialize an absent file.
+writeFileSync(join(scratch, "shelter.db"), "", { flag: "wx" });
 
 // Defaults only — anything already in the environment wins, so the workspace
 // can point the suites at its own .env.development.
@@ -61,7 +63,6 @@ const suites = explicit.length
     ].sort();
 
 console.log(`[test] ${suites.length} suite(s):\n  ${suites.join("\n  ")}`);
-const tsx = join(root, "node_modules", ".bin", process.platform === "win32" ? "tsx.cmd" : "tsx");
 // One suite at a time: they share the throwaway database and the global daily compute ceiling.
-const status = run(tsx, ["--test", "--test-concurrency=1", ...suites]);
+const status = run(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", ...suites]);
 process.exit(status);

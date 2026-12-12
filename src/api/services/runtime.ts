@@ -312,7 +312,12 @@ export async function runTurn(
     const latencyMs = Date.now() - started;
     await Promise.all([
       bumpUsage(resident.id, { calls: 1, unitsSpent }),
-      db.resident.update({ where: { id: resident.id }, data: { lastActiveAt: new Date(), ...(input.source === "hire" ? { paidCalls: { increment: 1 } } : { freeCalls: { increment: 1 } }) } }),
+      // Paid turns can still fail settlement. Each payment path counts its own
+      // delivered calls in the transaction that finalizes the work.
+      input.source !== "hire" && db.resident.update({
+        where: { id: resident.id },
+        data: { lastActiveAt: new Date(), freeCalls: { increment: 1 } },
+      }),
       db.residentTurn.createMany({
         data: [
           { residentId: resident.id, source: input.source, role: "user", content: scrubKey(question, input.byoGeminiKey) },

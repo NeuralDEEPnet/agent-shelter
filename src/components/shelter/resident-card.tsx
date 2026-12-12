@@ -1,12 +1,17 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Check, Coins, Copy, Wrench, Zap, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
-import { TryResidentLiveDrawer } from "@/components/shelter/try-resident-drawer";
 import { euro, kindLabel, statusLabel } from "@/lib/format";
 import { buildResidentMcpConfig, DEFAULT_SERVING_ORIGIN, sanitizeMcpOrigin } from "@/lib/mcp-config";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
+
+const TryResidentLiveDrawer = lazy(() =>
+  import("@/components/shelter/try-resident-drawer").then((m) => ({
+    default: m.TryResidentLiveDrawer,
+  })),
+);
 
 export type ResidentSummary = {
   slug: string;
@@ -167,20 +172,28 @@ export function ResidentCard({ r, machineOrigin }: { r: ResidentSummary; machine
       </div>
 
       {drawerOpen && (
-        <TryResidentLiveDrawer
-          id={drawerId}
-          resident={{
-            slug: r.slug,
-            name: r.name,
-            tagline: r.tagline,
-            kind: r.kind,
-            status: r.status,
-            tools: r.tools,
-          }}
-          machineOrigin={origin}
-          compact
-          showDossierLink
-        />
+        <Suspense
+          fallback={
+            <p className="border border-border/70 bg-background/60 px-3 py-2 font-mono text-[11px] text-muted-foreground">
+              Opening live terminal…
+            </p>
+          }
+        >
+          <TryResidentLiveDrawer
+            id={drawerId}
+            resident={{
+              slug: r.slug,
+              name: r.name,
+              tagline: r.tagline,
+              kind: r.kind,
+              status: r.status,
+              tools: r.tools,
+            }}
+            machineOrigin={origin}
+            compact
+            showDossierLink
+          />
+        </Suspense>
       )}
     </article>
   );

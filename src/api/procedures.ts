@@ -865,6 +865,15 @@ export async function adminOverview(): Promise<
   if (globalUnits >= env.SHELTER_GLOBAL_DAILY_UNITS * 0.8) anomalies.push(`Shelter-wide compute at ${globalUnits}/${env.SHELTER_GLOBAL_DAILY_UNITS} units today`);
   const pendingRefunds = await db.machinePayment.count({ where: { status: "refund_pending" } });
   if (pendingRefunds) anomalies.push(`${pendingRefunds} refund(s) pending your hand (restricted key lacks Refunds: write?)`);
+  const pendingCards = await db.bountyCheckout.findMany({
+    where: { status: "refund_pending" }, select: { id: true, amountCents: true }, orderBy: { createdAt: "asc" }, take: 20,
+  });
+  for (const card of pendingCards) anomalies.push(`Bounty checkout ${card.id} • ${card.amountCents} cents awaiting refund confirmation. Check Stripe before retrying.`);
+  const ambiguous = await db.bounty.findMany({
+    where: { funder: "external", status: { in: ["expired", "cancelled"] }, statusNote: { endsWith: "Refund pending owner review." } },
+    select: { id: true }, take: 20,
+  });
+  for (const bounty of ambiguous) anomalies.push(`Verify the original payer for bounty ${bounty.id} before refunding.`);
   const mpp = machinePayments().health();
   return ok({
     settings: { paused: s.paused, pauseReason: s.pauseReason, autoApprove: s.autoApprove, cleanApprovalEnabled: cleanPolicyEnabled() },
