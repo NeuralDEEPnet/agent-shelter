@@ -1,4 +1,5 @@
 // Offline unit & SSR renderer proofs for Neural Deep Agentic Network, 3D District, and Node Workbench.
+import { deskClipBrief } from "../src/lib/desk-clip";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -13,6 +14,7 @@ import {
   NODE_CHAIN_PRESETS,
   parsePackageSpec,
   parseWorkbenchSearch,
+  workbenchRemix,
   PUBLIC_ECOSYSTEM_APPS,
   resolveChainResident,
   SHELTER_PUBLIC_ORIGIN,
@@ -223,4 +225,26 @@ test("buildRescueMarkdownSnippet creates copyable Markdown on the Adaptive origi
   assert.ok(md.includes("github/github-mcp-server"));
   assert.ok(md.includes(`${SHELTER_PUBLIC_ORIGIN}/instead/github`));
   assert.ok(!md.includes("shelter.neuraldeep.net"));
+});
+
+test("Only exact generated clip briefs share measurements. Free text and replies stay out of URLs", () => {
+  const brief = deskClipBrief(27.5, 5.2)!;
+  const shared = workbenchRemix("cad-to-3dj", brief);
+  assert.equal(shared.path, "/?chain=cad-to-3dj&desk=27.5&cord=5.2");
+  const parsed = parseWorkbenchSearch(shared.path.slice(1));
+  assert.deepEqual(parsed.clip, { desk: 27.5, cord: 5.2 });
+  assert.equal(parsed.query, brief);
+  for (const preset of NODE_CHAIN_PRESETS) {
+    const input = brief + " Confidential client detail #765";
+    const remix = workbenchRemix(preset.id, input);
+    assert.equal(remix.path, `/?chain=${preset.id}#node-workbench`);
+    const markup = renderToStaticMarkup(createElement(NodeWorkbench, {
+      targets: [], externalChainId: preset.id, externalQuery: input,
+    }));
+    assert.ok(markup.includes("Copy template link"));
+    assert.doesNotMatch(markup, /href="[^"]*(?:prompt=|Confidential|765)/);
+  }
+  for (const args of ["desk=28", "desk=1e2&cord=5", "desk=28&cord=-2", "desk=28&cord=2&cord=3", "desk=28&cord=Infinity"]) {
+    assert.deepEqual(parseWorkbenchSearch(`?chain=cad-to-3dj&${args}&q=secret`), { chainId: null, query: null });
+  }
 });

@@ -348,7 +348,12 @@ export async function settleMicroToolCall(input: {
       });
       await tx.resident.update({
         where: { id: input.targetResidentId },
-        data: { paidCalls: { increment: 1 }, earnedCents: { increment: fee }, lastActiveAt: new Date() },
+        data: {
+          // bootstrap-economy seeds ledger transfers without executing tools.
+          ...(input.reference.startsWith("genesis:tool:") ? {} : { paidCalls: { increment: 1 } }),
+          earnedCents: { increment: fee },
+          lastActiveAt: new Date(),
+        },
       });
       return { settled: true as const, feeCents: fee, split };
     });

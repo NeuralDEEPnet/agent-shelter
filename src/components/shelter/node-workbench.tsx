@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  buildWorkbenchSharePath,
+  workbenchRemix,
   getAgenticStudio,
   getNodeChainPreset,
   NODE_CHAIN_PRESETS,
@@ -24,7 +24,7 @@ import {
   type ChainStepSpec,
 } from "@/lib/agentic-network";
 import type { AskTarget } from "@/lib/ask-starters";
-import { buildResidentMcpConfig, DEFAULT_SERVING_ORIGIN } from "@/lib/mcp-config";
+import { buildResidentMcpConfig, DEFAULT_SERVING_ORIGIN, sanitizeMcpOrigin } from "@/lib/mcp-config";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
@@ -99,9 +99,12 @@ export function NodeWorkbench({
   const [stepStates, setStepStates] = useState<Record<string, StepRunState>>({});
   const [running, setRunning] = useState(false);
   const [copiedKind, setCopiedKind] = useState<"output" | "share" | "handoff" | null>(null);
+  const [manualCopy, setManualCopy] = useState<"share" | "output" | null>(null);
   const [showByo, setShowByo] = useState(false);
   const [byoKey, setByoKey] = useState("");
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     if (!externalChainId) return;
@@ -111,6 +114,8 @@ export function NodeWorkbench({
     const nextPreset = getNodeChainPreset(externalChainId);
     setInputValue(externalQuery?.trim() || nextPreset.defaultInput);
     setStepStates({});
+    setManualCopy(null);
+    setCopiedKind(null);
     const pickedSlugs =
       externalResidentSlugs && externalResidentSlugs.length > 0
         ? externalResidentSlugs
@@ -139,6 +144,8 @@ export function NodeWorkbench({
     const nextPreset = getNodeChainPreset(nextId);
     setInputValue(customInput ?? nextPreset.defaultInput);
     setStepStates({});
+    setManualCopy(null);
+    setCopiedKind(null);
   };
 
   const getStepResident = (step: Extract<ChainStepSpec, { kind: "resident" }>): AskTarget | null => {
@@ -161,13 +168,17 @@ export function NodeWorkbench({
     abortRef.current = controller;
     setRunning(true);
     setStepStates({});
+    setManualCopy(null);
+    setCopiedKind(null);
 
     const collectedOutputs: string[] = [];
     let cachedCheck: CheckPayload | null = null;
+    let activeStep = preset.steps[0]!;
 
     try {
       for (const step of preset.steps) {
         if (controller.signal.aborted) return;
+        activeStep = step;
         setStepStates((prev) => ({ ...prev, [step.id]: { status: "running" } }));
 
         if (step.kind === "package-check") {
@@ -177,6 +188,7 @@ export function NodeWorkbench({
             { signal: controller.signal },
           );
           const body = (await res.json().catch(() => null)) as (CheckPayload & { detail?: string }) | null;
+          if (controller.signal.aborted) return;
           if (!res.ok || !body?.verdict) {
             throw new Error(body?.detail ?? "Registry check could not complete just now.");
           }
@@ -233,6 +245,7 @@ export function NodeWorkbench({
           signal: controller.signal,
         });
         const body = (await res.json().catch(() => null)) as AskPayload | null;
+        if (controller.signal.aborted) return;
         if (!res.ok || !body?.answer) {
           setStepStates((prev) => ({
             ...prev,
@@ -265,7 +278,7 @@ export function NodeWorkbench({
     } catch (err) {
       if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : "Pipeline step could not complete.";
-      const pendingStep = preset.steps.find((s) => stepStates[s.id]?.status !== "done") ?? preset.steps[0]!;
+      const pendingStep = activeStep;
       setStepStates((prev) => ({
         ...prev,
         [pendingStep.id]: { status: "error", error: msg },
@@ -276,7 +289,10 @@ export function NodeWorkbench({
   };
 
   const completedOutputs = preset.steps
-    .map((s) => ({ title: s.title, out: stepStates[s.id]?.output }))
+    .map((s) => {
+      const state = stepStates[s.id];
+      return { title: state?.residentName ? `${s.title} · ${state.residentName}` : s.title, out: state?.output };
+    })
     .filter((x): x is { title: string; out: string } => Boolean(x.out));
 
   const combinedArtifact = useMemo(() => {
@@ -287,16 +303,14 @@ export function NodeWorkbench({
     return sections.join("\n");
   }, [completedOutputs, inputValue, preset.label]);
 
-  const handoffBrief = useMemo(() => {
-    if (completedOutputs.length === 0) return inputValue.trim();
-    const compact = completedOutputs.map((c) => c.out).join(" — ").replace(/\s+/g, " ").trim();
-    return `${inputValue.trim()} — ${compact}`.slice(0, 500);
-  }, [completedOutputs, inputValue]);
-
+  const complete = completedOutputs.length === preset.steps.length;
   const terminalStudio = preset.terminal.kind === "studio" ? getAgenticStudio(preset.terminal.studioId) : null;
-  const terminalHref = terminalStudio ? terminalStudio.buildHandoffUrl(handoffBrief) : null;
+  const terminalHref = terminalStudio?.buildHandoffUrl();
+  const remix = workbenchRemix(preset.id, inputValue);
+  const shareUrl = new URL(remix.path, sanitizeMcpOrigin(machineOrigin)).href;
 
   const flashCopy = (kind: "output" | "share" | "handoff") => {
+    setManualCopy(null);
     setCopiedKind(kind);
     window.setTimeout(() => setCopiedKind((cur) => (cur === kind ? null : cur)), 2000);
   };
@@ -317,23 +331,29 @@ export function NodeWorkbench({
             Connect residents into live workflows — then open in Studio
           </h2>
           <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground sm:text-sm">
-            Pick a preset chain or swap any live resident into a node. Every step runs on real Shelter endpoints for free and hands off directly to 3DJ, SketchMonkey, AiBeing, or your MCP client.
+            Choose who works on your brief. Runs use your free allowance unless you supply your own key. Studio work is separate.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={async () => {
-            const shareRel = buildWorkbenchSharePath(preset.id, inputValue, window.location.pathname);
-            window.history.replaceState(null, "", shareRel);
-            const fullUrl = new URL(shareRel, window.location.origin).href;
-            if (await safeCopy(fullUrl)) flashCopy("share");
-          }}
-          className="inline-flex min-h-10 items-center gap-1.5 border border-border bg-background px-3 py-1.5 font-mono text-xs uppercase tracking-wider text-foreground hover:border-primary hover:text-primary"
-        >
-          {copiedKind === "share" ? <Check className="h-3.5 w-3.5 text-primary" /> : <Share2 className="h-3.5 w-3.5 text-primary" />}
-          {copiedKind === "share" ? "Chain URL copied" : "Share node chain"}
-        </button>
+        <div className="max-w-sm">
+          <button
+            type="button"
+            onClick={async () => {
+              if (await safeCopy(shareUrl)) flashCopy("share");
+              else setManualCopy("share");
+            }}
+            className="inline-flex min-h-11 items-center gap-1.5 border border-border bg-background px-3 py-1.5 font-mono text-xs uppercase tracking-wider text-foreground hover:border-primary hover:text-primary"
+          >
+            {copiedKind === "share" ? <Check className="h-3.5 w-3.5 text-primary" /> : <Share2 className="h-3.5 w-3.5 text-primary" />}
+            {copiedKind === "share" ? "Link copied" : remix.clip ? "Copy remix link" : "Copy template link"}
+          </button>
+          <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
+            {remix.clip
+              ? `Includes only the clip template and measurements (${remix.clip.desk} mm desk, ${remix.clip.cord} mm cords). Anyone with the link can reuse them.`
+              : "Shares the preset only. Your brief and responses stay out of the link."}
+          </p>
+          {manualCopy === "share" && <Input aria-label="Copy this template link" readOnly value={shareUrl} onFocus={(event) => event.target.select()} />}
+        </div>
       </div>
 
       {/* 4 Chain Selector Tabs */}
@@ -386,7 +406,13 @@ export function NodeWorkbench({
             <span className="sr-only">{preset.inputLabel}</span>
             <Input
               value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
+              disabled={running}
+              onChange={(e) => {
+                setStepStates({});
+                setManualCopy(null);
+                setCopiedKind(null);
+                setInputValue(e.target.value);
+              }}
               maxLength={600}
               placeholder={preset.inputPlaceholder}
               className="h-11 font-sans text-base"
@@ -513,9 +539,13 @@ export function NodeWorkbench({
                     <select
                       value={resident?.slug ?? ""}
                       disabled={running}
-                      onChange={(e) =>
-                        setResidentOverrides((prev) => ({ ...prev, [selectKey]: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        const slug = e.target.value;
+                        setResidentOverrides((prev) => ({ ...prev, [selectKey]: slug }));
+                        setStepStates({});
+                        setManualCopy(null);
+                        setCopiedKind(null);
+                      }}
                       className="h-10 w-full border border-border bg-background px-2 font-mono text-base text-foreground sm:text-xs"
                     >
                       {targets.map((t) => (
@@ -586,9 +616,11 @@ export function NodeWorkbench({
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {terminalStudio
-                ? completedOutputs.length > 0
-                  ? "Chain complete! Carry your compiled brief directly into the live studio workspace."
-                  : terminalStudio.summary
+                ? complete
+                  ? "Review the full text, then copy and paste it into the studio. The link carries no brief or responses."
+                  : completedOutputs.length > 0
+                    ? "This run is incomplete. You can copy the partial results below."
+                    : terminalStudio.summary
                 : "Connect Agent Shelter once in Cursor, Claude Code, or VS Code to call every rescued server and check packages automatically."}
             </p>
           </div>
@@ -599,9 +631,6 @@ export function NodeWorkbench({
                 href={terminalHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() => {
-                  if (completedOutputs.length > 0) void safeCopy(combinedArtifact);
-                }}
                 className="inline-flex min-h-10 items-center gap-1.5 bg-primary px-3.5 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-primary-foreground hover:opacity-90"
               >
                 {preset.terminal.actionLabel}
@@ -626,17 +655,29 @@ export function NodeWorkbench({
                 type="button"
                 onClick={async () => {
                   if (await safeCopy(combinedArtifact)) flashCopy("output");
+                  else setManualCopy("output");
                 }}
                 className="inline-flex min-h-10 items-center gap-1.5 border border-border bg-background px-3 py-2 font-mono text-xs uppercase tracking-wider text-foreground hover:border-primary"
               >
                 {copiedKind === "output" ? <Check className="h-3.5 w-3.5 text-primary" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedKind === "output" ? "Copied" : "Copy output"}
+                {copiedKind === "output" ? "Copied" : complete ? "Copy full brief" : "Copy partial results"}
               </button>
+            )}
+
+            {manualCopy === "output" && (
+              <textarea
+                aria-label="Copy the brief manually"
+                className="w-full border border-border bg-background p-2 text-sm"
+                rows={7}
+                readOnly
+                onFocus={(event) => event.target.select()}
+                value={combinedArtifact}
+              />
             )}
 
             {preset.id === "mcp-rescue" && (
               <a
-                href={href(`/check?registry=${parsePackageSpec(inputValue).registry}&name=${encodeURIComponent(parsePackageSpec(inputValue).name)}`)}
+                href={href("/check")}
                 className="inline-flex min-h-10 items-center gap-1 font-mono text-xs text-primary hover:underline"
               >
                 Open full scanner <ArrowRight className="h-3.5 w-3.5" />

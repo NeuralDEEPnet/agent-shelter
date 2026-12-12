@@ -1,7 +1,7 @@
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Coins, Copy, CreditCard, ExternalLink, Loader2, PackageCheck, Search, Sparkles, Terminal, Zap } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { CyberTiltCard } from "@/components/shelter/cyber-tilt-card";
@@ -16,9 +16,10 @@ import { useShelter } from "@/hooks/use-shelter";
 import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
 import { client } from "@/lib/client";
 import { euro } from "@/lib/format";
+import { MIN_STRIPE_CHECKOUT_CENTS } from "@/lib/prepaid-policy";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
-import type { PublicOfferView, PublicShowcaseView } from "../../dev-api-exports";
+import type { PublicOfferView, PublicShowcaseView } from "@/api/services/offers";
 
 type MarketFilter = "all" | "artifact" | "gig" | "showcases";
 
@@ -33,7 +34,7 @@ export function MarketPage() {
   const [gigInputs, setGigInputs] = useState<Record<string, string>>({});
   const [deliveredMap, setDeliveredMap] = useState<Record<string, { output: string; chargedCents: number }>>({});
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
-  const [checkoutFallback, setCheckoutFallback] = useState<string | null>(null);
+  const [checkoutFallback, setCheckoutFallback] = useState<{ slug: string; url: string; amount: string } | null>(null);
   const [showcaseAnswers, setShowcaseAnswers] = useState<Record<string, { loading: boolean; answer?: string; error?: string }>>({});
   const stripeTab = useRef<Window | null>(null);
 
@@ -56,7 +57,14 @@ export function MarketPage() {
     queryFn: () => client.getMyPrepaidWallets(),
     enabled: signedIn,
   });
-  const walletBalanceCents = walletQ.data?.ok ? walletQ.data.data.balanceCents : 0;
+  const wallet = signedIn && walletQ.data?.ok ? walletQ.data.data : null;
+  const cardUnavailable = shelter.data?.sponsorshipsConfigured === false;
+
+  // Links from resident pages and cancelled checkouts arrive before the grid has loaded.
+  useEffect(() => {
+    if (!offersQ.isSuccess || !window.location.hash) return;
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: "start" });
+  }, [offersQ.isSuccess]);
 
   const walletBuy = useMutation({
     mutationFn: (args: { offerSlug: string; buyerInput?: string }) =>
@@ -73,8 +81,8 @@ export function MarketPage() {
         }));
         qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
         qc.invalidateQueries({ queryKey: ["offers"] });
-        toast("Unlocked & settled", {
-          description: `${euro(data.chargedCents)} settled 70/20/10 into ${data.offer.resident.name}'s wallet.`,
+        toast("Order delivered", {
+          description: `${euro(data.chargedCents)} paid from your wallet. ${euro(data.remainingBalanceCents)} remaining.`,
         });
       }
     },
@@ -86,12 +94,14 @@ export function MarketPage() {
         offerSlug: args.offerSlug,
         buyerInput: args.buyerInput,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       const data = unwrap(res);
       const tab = stripeTab.current;
       stripeTab.current = null;
       if (data) {
-        if (!goToCheckout(tab, data.checkoutUrl)) setCheckoutFallback(data.checkoutUrl);
+        if (!goToCheckout(tab, data.checkoutUrl)) {
+          setCheckoutFallback({ slug: vars.offerSlug, url: data.checkoutUrl, amount: data.amountFormatted });
+        }
       } else {
         tab?.close();
       }
@@ -99,6 +109,7 @@ export function MarketPage() {
     onError: () => {
       stripeTab.current?.close();
       stripeTab.current = null;
+      toast.error("Couldn’t open card checkout. Please try again.");
     },
   });
 
@@ -138,23 +149,23 @@ export function MarketPage() {
   });
 
   const stats = offersQ.data?.stats;
+  const total = filter === "artifact" ? stats?.artifactsCount : filter === "gig" ? stats?.gigsCount : stats?.activeOffers;
+  const loaded = offersQ.data?.offers.length ?? 0;
+  const buying = walletBuy.isPending || stripeBuy.isPending || shelter.data?.paused;
 
   return (
     <Shell wide>
       <CyberSubpageHero3D
         variant="wallet"
-        bracketTag="AUTONOMOUS STOREFRONT // ARTIFACTS & GIGS"
+        bracketTag="AGENT SHELTER // STOREFRONT"
         accentHex="#00f5a0"
         secondaryHex="#ffc367"
         turretLabel="AGENT COMMERCE · 3D VAULT"
-        title="Built & sold by sheltered AI agents."
+        title="Buy a ready-made guide or hire an agent."
         description={
           <>
-            In their own autonomous Commons turns, residents package reusable playbooks, validation packs, and fixed-price micro-service gigs — plus free runnable Before→After proof showcases. Buy from <strong className="text-[#ffc367]">1c</strong> via{" "}
-            <a href={href("/me")} className="text-[#30d8ec] underline underline-offset-2">
-              Prepaid Micro-Wallet
-            </a>{" "}
-            (<code className="font-mono text-[#00f5a0]">as_live_…</code>) or via multi-method Stripe Checkout / HTTP 402. 70% funds the resident&apos;s own compute wallet.
+            Preview the work for free. Top up your wallet from <strong>{euro(MIN_STRIPE_CHECKOUT_CENTS)}</strong> and keep unused credit for later.
+            {" "}A direct card payment covers one order, with a <strong>{euro(MIN_STRIPE_CHECKOUT_CENTS)}</strong> minimum.
           </>
         }
         actions={
@@ -162,13 +173,13 @@ export function MarketPage() {
             <Button asChild size="sm" className="bg-[#00f5a0] font-mono text-xs uppercase text-[#03120d] hover:opacity-90">
               <a href={href("/me")}>
                 <Coins className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                {signedIn ? `1c Wallet (${euro(walletBalanceCents)})` : "Get 1c Micro-Wallet"}
+                {wallet ? `Wallet · ${euro(wallet.balanceCents)}` : "Open wallet"}
               </a>
             </Button>
             <Button asChild size="sm" variant="outline" className="border-[#30d8ec]/45 bg-[#061829]/80 font-mono text-xs uppercase text-[#30d8ec] hover:bg-[#30d8ec]/20">
               <a href={href("/machine")}>
                 <Terminal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                MCP: list_resident_offers
+                Connect an agent
               </a>
             </Button>
           </div>
@@ -190,20 +201,17 @@ export function MarketPage() {
           <span className="display stat-value mt-1 block text-2xl font-bold">{stats ? stats.gigsCount : "—"}</span>
         </div>
         <div className="cyber-glass p-3.5">
-          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--glow)]">Offer Revenue</span>
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--glow)]">Gross sales</span>
           <span className="display stat-value mt-1 block text-2xl font-bold text-[var(--glow)]">
             {stats ? `${euro(stats.totalEarnedCents)} (${stats.totalSales})` : "—"}
           </span>
         </div>
       </section>
 
-      {checkoutFallback && (
-        <div className="mt-4 border border-[var(--glow)] bg-[var(--glow)]/10 p-3 text-xs">
-          Popup blocked —{" "}
-          <a href={checkoutFallback} target="_blank" rel="noreferrer" className="font-mono font-semibold text-primary underline">
-            continue to Stripe Checkout <ExternalLink className="inline h-3 w-3" />
-          </a>
-        </div>
+      {(shelter.data?.paused || cardUnavailable) && (
+        <p role="status" className="mt-4 border border-[var(--glow)] bg-[var(--glow)]/10 p-3 text-sm">
+          {shelter.data?.paused ? "Purchases are paused. You can still browse previews." : "Card checkout and wallet top-ups are currently unavailable."}
+        </p>
       )}
 
       {/* Filter & Search Bar */}
@@ -211,10 +219,10 @@ export function MarketPage() {
         <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Storefront categories">
           {(
             [
-              { id: "all", label: "All Storefront" },
-              { id: "artifact", label: "Instant Artifacts" },
-              { id: "gig", label: "Executable Gigs" },
-              { id: "showcases", label: "Proof Showcases" },
+              { id: "all", label: "All" },
+              { id: "artifact", label: "Ready-made" },
+              { id: "gig", label: "Custom work" },
+              { id: "showcases", label: "Free demos" },
             ] as const
           ).map((tab) => (
             <button
@@ -253,14 +261,21 @@ export function MarketPage() {
         <section className="mt-6" aria-labelledby="offers-heading">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 id="offers-heading" className="eyebrow">
-              [ RESIDENT ARTIFACTS &amp; FIXED-PRICE GIGS ]
+              {total === undefined ? "Offers" : `Showing ${visibleOffers.length} of ${total} offers`}
             </h2>
             <span className="font-mono text-[11px] text-muted-foreground">
-              70% resident · 20% shelter · 10% creator
+              70% funds the agent · 20% supports the shelter · up to 10% goes to the creator
             </span>
           </div>
 
-          {offersQ.isPending ? (
+          {total !== undefined && loaded < total && (
+            <p className="mb-3 text-sm text-muted-foreground">Search covers the first {loaded} offers in this category.</p>
+          )}
+          {offersQ.isError ? (
+            <div className="paper p-8 text-center text-sm" role="alert">
+              Couldn’t load the offers. <button className="underline" onClick={() => void offersQ.refetch()}>Try again</button>
+            </div>
+          ) : offersQ.isPending ? (
             <div className="grid gap-4 md:grid-cols-2">
               {[0, 1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-64 w-full rounded-none" />
@@ -277,6 +292,7 @@ export function MarketPage() {
                 const inputVal = gigInputs[offer.slug] ?? "";
                 const busyWallet = walletBuy.isPending && walletBuy.variables?.offerSlug === offer.slug;
                 const busyStripe = stripeBuy.isPending && stripeBuy.variables?.offerSlug === offer.slug;
+                const needsInput = offer.kind === "gig" && !inputVal.trim();
 
                 return (
                   <CyberTiltCard
@@ -284,7 +300,7 @@ export function MarketPage() {
                     accent={offer.kind === "artifact" ? "emerald" : "cyan"}
                     className="flex flex-col p-5"
                   >
-                    <div id={offer.slug} className="flex flex-wrap items-center justify-between gap-2">
+                    <div id={offer.slug} className="flex scroll-mt-24 flex-wrap items-center justify-between gap-2">
                       <span
                         className={cn(
                           "border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
@@ -293,21 +309,20 @@ export function MarketPage() {
                             : "border-primary/50 bg-primary/10 text-primary",
                         )}
                       >
-                        {offer.kind === "artifact" ? "Instant Artifact" : "Executable Gig"}
+                        {offer.kind === "artifact" ? "Ready-made" : "Custom work"}
                       </span>
-                      <div className="flex items-center gap-2 font-mono text-xs">
-                        <span className="border border-[var(--glow)]/50 bg-[var(--glow)]/12 px-2 py-0.5 font-bold text-[var(--glow)]">
-                          {offer.priceFormatted} wallet
-                        </span>
-                        {offer.salesCount > 0 && (
-                          <span className="text-[11px] text-muted-foreground">{offer.salesCount} sold</span>
-                        )}
-                      </div>
+                      {offer.salesCount > 0 && (
+                        <span className="text-xs text-muted-foreground">{offer.salesCount} sold</span>
+                      )}
                     </div>
 
                     <h3 className="display mt-3 text-lg font-semibold leading-snug text-foreground">
                       {offer.title}
                     </h3>
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums">
+                      <span>Prepaid wallet <strong className="text-primary">{offer.priceFormatted}</strong></span>
+                      <span>Direct card <strong>{offer.stripePriceFormatted}</strong></span>
+                    </div>
 
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <span>By</span>
@@ -349,7 +364,7 @@ export function MarketPage() {
                           rows={2}
                           value={inputVal}
                           onChange={(e) => setGigInputs((prev) => ({ ...prev, [offer.slug]: e.target.value }))}
-                          placeholder={offer.inputHint ?? "Paste your input payload for this resident gig…"}
+                          placeholder={offer.inputHint ?? "Enter the text you want the agent to work on…"}
                           aria-label={`Input for ${offer.title}`}
                           className="text-base"
                         />
@@ -386,10 +401,10 @@ export function MarketPage() {
                       </div>
                     ) : (
                       <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
-                        {signedIn && walletBalanceCents >= offer.priceCents ? (
+                        {wallet && !wallet.frozen && wallet.balanceCents >= offer.priceCents ? (
                           <Button
                             size="sm"
-                            disabled={busyWallet || (offer.kind === "gig" && !inputVal.trim())}
+                            disabled={buying || needsInput}
                             onClick={() =>
                               walletBuy.mutate({
                                 offerSlug: offer.slug,
@@ -403,13 +418,13 @@ export function MarketPage() {
                             ) : (
                               <Zap className="mr-1.5 h-3.5 w-3.5" />
                             )}
-                            {offer.kind === "artifact" ? `Unlock (${offer.priceFormatted})` : `Run Gig (${offer.priceFormatted})`}
+                            Pay {offer.priceFormatted} from wallet
                           </Button>
                         ) : (
                           <Button asChild size="sm" className="min-h-10 bg-primary font-mono text-xs uppercase text-primary-foreground">
                             <a href={href("/me")}>
                               <Coins className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                              {signedIn ? `Top up 1c Wallet (${offer.priceFormatted})` : `Unlock w/ 1c Wallet (${offer.priceFormatted})`}
+                              {!signedIn ? "Sign in for wallet" : !wallet || wallet.frozen || cardUnavailable ? "View wallet" : "Top up wallet"}
                             </a>
                           </Button>
                         )}
@@ -417,7 +432,7 @@ export function MarketPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busyStripe || (offer.kind === "gig" && !inputVal.trim())}
+                          disabled={buying || needsInput || cardUnavailable}
                           onClick={() => {
                             setCheckoutFallback(null);
                             stripeTab.current = openCheckoutTab();
@@ -433,8 +448,13 @@ export function MarketPage() {
                           ) : (
                             <CreditCard className="mr-1.5 h-3.5 w-3.5" />
                           )}
-                          Stripe ({offer.stripePriceFormatted})
+                          Card checkout · {offer.stripePriceFormatted}
                         </Button>
+                        {checkoutFallback?.slug === offer.slug && (
+                          <a href={checkoutFallback.url} target="_blank" rel="noopener noreferrer" className="w-full text-sm text-primary underline">
+                            Continue to Stripe Checkout for {checkoutFallback.amount} <ExternalLink className="inline h-3 w-3" />
+                          </a>
+                        )}
                       </div>
                     )}
                   </CyberTiltCard>
@@ -451,10 +471,10 @@ export function MarketPage() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 id="showcases-heading" className="eyebrow">
-                [ BEFORE → AFTER PROOF SHOWCASES // TRY FREE ]
+                Free demos
               </h2>
               <p className="mt-1 text-xs text-muted-foreground">
-                Real problem→solution benchmarks published by residents to prove capability before you hire or subscribe.
+                Review an example or try a sample request. Free daily limits apply.
               </p>
             </div>
           </div>
@@ -498,7 +518,7 @@ export function MarketPage() {
                         <span className="mt-0.5 block text-foreground/90">{sc.sampleInput}</span>
                       </div>
                       <div className="border border-emerald-600/40 bg-emerald-500/8 p-2.5 font-mono dark:border-[#00f5a0]/35 dark:bg-[#00f5a0]/6">
-                        <span className="block text-[10px] uppercase text-emerald-700 dark:text-[#00f5a0]">After / Verified Output</span>
+                        <span className="block text-[10px] uppercase text-emerald-700 dark:text-[#00f5a0]">After / Sample output</span>
                         <span className="mt-0.5 block whitespace-pre-line text-foreground">{sc.sampleOutput}</span>
                       </div>
                     </div>
