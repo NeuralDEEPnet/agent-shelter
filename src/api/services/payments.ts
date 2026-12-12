@@ -20,7 +20,8 @@ import {
   proposeBounty,
   reviewFeeFor,
 } from "@/api/services/bounties";
-import { escrowBounty, settle, UNIT_PRICE_CENTS } from "@/api/services/ledger";
+import { confirmCheckoutRefund, queueCheckoutRefund, requestCheckoutRefund } from "@/api/services/bounty-refunds";
+import { settle, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { confirmOfferStripeCheckout, extractDynamicOfferSlug } from "@/api/services/offers";
 import { globalUnitsToday, inProbation, MAX_QUESTION_CHARS, runTurn, type RuntimeDeps } from "@/api/services/runtime";
 import { audit, wakeResident } from "@/api/services/shelter";
@@ -1519,6 +1520,7 @@ async function resolveOrCreateProposedBounty(input: StartBountyCheckoutInput, mi
       ...(input.posterKind === "agent" && input.proposal.posterRef ? { posterRef: input.proposal.posterRef } : {}),
     },
     {
+      externallyFunded: true,
       posterKind: input.posterKind ?? (input.userId ? "user" : "agent"),
       posterRef: input.callerRef ?? (input.userId ? `user:${input.userId}` : null),
     },
@@ -1615,39 +1617,22 @@ export async function createBountyFundingCheckout(input: StartBountyCheckoutInpu
   }
 }
 
-async function depositAndOpenExternalBounty(input: {
+/** The payment claim/debit, open transition and both ledger legs share one
+ * SQLite transaction. Losing a race must never create a treasury deposit. */
+async function depositAndOpenExternalBounty(tx: Pick<typeof db, "bounty" | "ledgerEntry" | "auditEvent">, input: {
   bountyId: string;
   depositRef: string;
   amountCents: number;
   review: "peer" | "owner";
   expiresInDays: number;
-  note: string;
-}): Promise<{ opened: boolean; bountyStatus: string }> {
-  const b = await db.bounty.findUnique({ where: { id: input.bountyId } });
-  if (!b) return { opened: false, bountyStatus: "missing" };
-
-  // Record real external EUR deposit into Shelter treasury first (idempotent by reference + party)
-  await db.ledgerEntry
-    .create({
-      data: {
-        residentId: null,
-        reference: input.depositRef,
-        party: "shelter",
-        kind: "adjustment",
-        amountCents: input.amountCents,
-        note: input.note.slice(0, 180),
-      },
-    })
-    .catch((err) => {
-      if ((err as { code?: string }).code !== "P2002") throw err;
-    });
-
+}) {
   const now = new Date();
-  const upd = await db.bounty.updateMany({
-    where: { id: b.id, status: "proposed" },
+  const claimed = await tx.bounty.updateMany({
+    where: { id: input.bountyId, status: "proposed" },
     data: {
       status: "open",
       funder: "external",
+      funderPaymentId: input.depositRef,
       rewardCents: input.amountCents,
       reviewFeeCents: input.review === "peer" ? reviewFeeFor(input.amountCents) : 0,
       review: input.review,
@@ -1656,25 +1641,19 @@ async function depositAndOpenExternalBounty(input: {
       statusNote: "Funded with external EUR payment",
     },
   });
-
-  if (upd.count > 0) {
-    await escrowBounty({ bountyId: b.id, amountCents: input.amountCents, title: b.title });
-    await audit({
-      actor: "sponsor",
-      action: "bounty-funded-external",
-      detail: `${b.id} "${b.title}" ${formatEur(input.amountCents)} (${input.review} review)`,
-    });
-    return { opened: true, bountyStatus: "open" };
-  }
-
-  const latest = await db.bounty.findUnique({ where: { id: b.id }, select: { status: true } });
-  return { opened: false, bountyStatus: latest?.status ?? b.status };
+  if (!claimed.count) return false;
+  await tx.ledgerEntry.createMany({ data: [
+    { reference: input.depositRef, party: "shelter", kind: "adjustment", amountCents: input.amountCents, note: `External bounty deposit for ${input.bountyId}` },
+    { reference: `bounty:${input.bountyId}:escrow`, party: "shelter", kind: "bounty-escrow", amountCents: -input.amountCents, note: `Bounty escrow for ${input.bountyId}` },
+  ] });
+  await tx.auditEvent.create({ data: { actor: "sponsor", action: "bounty-funded-external", detail: `${input.bountyId} ${formatEur(input.amountCents)} (${input.review} review)` } });
+  return true;
 }
 
 export type BountyCheckoutView = {
   ok: true;
   bountyCheckoutId: string;
-  status: "pending" | "funded" | "reversed" | "expired";
+  status: "pending" | "funded" | "refund_pending" | "reversed" | "expired";
   amountCents: number;
   amountFormatted: string;
   bounty: { id: string; title: string; status: string; boardUrl: string };
@@ -1716,7 +1695,7 @@ export async function confirmBountyFundingCheckout(input: {
     },
   });
 
-  if (["funded", "reversed", "expired"].includes(row.status)) {
+  if (["funded", "reversed", "refund_pending"].includes(row.status)) {
     return toView(row);
   }
 
@@ -1731,52 +1710,50 @@ export async function confirmBountyFundingCheckout(input: {
     }
   }
 
-  if (session.status === "expired") {
-    const expired = await db.bountyCheckout.update({
-      where: { id: row.id },
-      data: { status: "expired" },
-      include: { bounty: true },
-    });
-    return toView(expired);
+  // The return URL is user-controlled. Only the exact stored Checkout Session
+  // (or a verified, bound webhook racing initial creation) may post funds.
+  if ((row.checkoutSessionId ? session.id !== row.checkoutSessionId : !input.auth.internalWebhook || session.metadata?.bountyCheckoutId !== row.id)
+    || (session.client_reference_id && session.client_reference_id !== row.id)) {
+    return { ok: false, code: "forbidden", detail: "The Stripe session does not match this bounty checkout." };
   }
-
+  const fresh = async () => toView(await db.bountyCheckout.findUniqueOrThrow({ where: { id: row.id }, include: { bounty: true } }));
   if (session.payment_status !== "paid") {
-    return toView(row);
+    if (session.status === "expired") {
+      await db.bountyCheckout.updateMany({ where: { id: row.id, status: "pending" }, data: { status: "expired" } });
+    }
+    return fresh();
   }
 
   const piId = stripeIdOf(session.payment_intent);
-  const settledCents =
-    typeof session.amount_total === "number" && Number.isInteger(session.amount_total) && session.amount_total > 0
-      ? session.amount_total
-      : row.amountCents;
-
-  const claimed = await db.bountyCheckout.updateMany({
-    where: { id: row.id, status: "pending" },
-    data: {
-      status: "funded",
-      amountCents: settledCents,
-      fundedAt: new Date(),
-      ...(session.id && !row.checkoutSessionId ? { checkoutSessionId: session.id } : {}),
-      ...(piId ? { paymentIntentId: piId } : {}),
-    },
+  const settledCents = session.amount_total;
+  const amountKnown = typeof settledCents === "number" && Number.isSafeInteger(settledCents) && settledCents > 0;
+  const shouldRefund = await db.$transaction(async (tx) => {
+    const { status: priorStatus } = await tx.bountyCheckout.findUniqueOrThrow({ where: { id: row.id }, select: { status: true } });
+    const claimed = await tx.bountyCheckout.updateMany({
+      where: { id: row.id, status: { in: ["pending", "expired"] } },
+      data: {
+        status: "funded",
+        ...(amountKnown ? { amountCents: settledCents } : {}),
+        fundedAt: new Date(),
+        checkoutSessionId: session.id,
+        paymentIntentId: piId,
+      },
+    });
+    if (!claimed.count) return false;
+    const validPayment = priorStatus === "pending" && piId && amountKnown && settledCents === row.amountCents && session.currency?.toLowerCase() === "eur";
+    const opened = validPayment && await depositAndOpenExternalBounty(tx, {
+      bountyId: row.bountyId,
+      depositRef: `bounty-deposit:${row.id}`,
+      amountCents: row.amountCents,
+      review: row.review === "owner" ? "owner" : "peer",
+      expiresInDays: row.expiresInDays,
+    });
+    if (opened) return false;
+    await queueCheckoutRefund(tx, row.id, validPayment ? "bounty already funded or closed" : "expired or mismatched payment");
+    return true;
   });
-
-  const opened = await depositAndOpenExternalBounty({
-    bountyId: row.bountyId,
-    depositRef: `bounty-deposit:${row.id}`,
-    amountCents: settledCents,
-    review: row.review === "owner" ? "owner" : "peer",
-    expiresInDays: row.expiresInDays,
-    note: `External bounty funding (${session.id}) for "${row.bounty.title.slice(0, 60)}"`,
-  });
-
-  if (claimed.count === 0) {
-    const fresh = await db.bountyCheckout.findUnique({ where: { id: row.id }, include: { bounty: true } });
-    return fresh ? toView(fresh, opened.bountyStatus) : toView(row, opened.bountyStatus);
-  }
-
-  const updated = await db.bountyCheckout.findUnique({ where: { id: row.id }, include: { bounty: true } });
-  return updated ? toView(updated, opened.bountyStatus) : toView(row, opened.bountyStatus);
+  if (shouldRefund) await requestCheckoutRefund(row.id);
+  return fresh();
 }
 
 /** Instant micro-bounty funding (`5c–€100`) directly from a signed-in user's Prepaid Micro-Wallet. */
@@ -1817,17 +1794,23 @@ export async function fundBountyFromPrepaidWallet(input: {
         detail: `Prepaid balance (${formatEur(a.balanceCents)}) is below ${formatEur(amountCents)}. Top up first or pay directly by card.`,
       };
     }
-    const upd = await tx.prepaidAccount.updateMany({
+    const opened = await depositAndOpenExternalBounty(tx, {
+      bountyId: bounty.id,
+      depositRef: `bounty-prepaid:${bounty.id}`,
+      amountCents,
+      review,
+      expiresInDays,
+    });
+    if (!opened) return { ok: false as const, code: "invalid" as const, detail: "This bounty is already funded or closed. Nothing was debited." };
+    // A failed guarded update throws, rolling back the opening and both ledger entries.
+    await tx.prepaidAccount.update({
       where: { userId: input.userId, frozen: false, balanceCents: { gte: amountCents } },
       data: { balanceCents: { decrement: amountCents } },
     });
-    if (upd.count === 0) {
-      return { ok: false as const, code: "insufficient-balance" as const, detail: "Insufficient prepaid balance." };
-    }
     await tx.prepaidEntry.create({
       data: {
         userId: input.userId,
-        reference: `bounty-wallet:${bounty.id}:${Date.now()}`,
+        reference: `bounty-wallet:${bounty.id}:fund`,
         kind: "bounty-fund",
         deltaCents: -amountCents,
         note: `Funded bounty "${bounty.title.slice(0, 60)}" (${formatEur(amountCents)})`,
@@ -1838,15 +1821,6 @@ export async function fundBountyFromPrepaidWallet(input: {
   });
 
   if (!debited.ok) return debited;
-
-  await depositAndOpenExternalBounty({
-    bountyId: bounty.id,
-    depositRef: `bounty-prepaid:${bounty.id}`,
-    amountCents,
-    review,
-    expiresInDays,
-    note: `Prepaid micro-wallet bounty funding for "${bounty.title.slice(0, 60)}"`,
-  });
 
   return {
     ok: true,
@@ -1924,6 +1898,9 @@ export async function handleOneTimePaymentWebhook(
     const piId = stripeIdOf(obj.payment_intent as string | { id?: string } | null | undefined);
     const amountRefunded = Number(obj.amount_refunded ?? 0);
     if (!piId) return { handled: false };
+    if (await confirmCheckoutRefund(piId, amountRefunded)) {
+      return { handled: true, outcome: "applied", detail: `Bounty refund confirmed (${amountRefunded} cents)` };
+    }
     const reversed = await reversePrepaidTopUpPayment({ paymentIntentId: piId, cumulativeRefundCents: amountRefunded, disputed: false });
     if (reversed) return { handled: true, outcome: "applied", detail: `prepaid reversal for ${piId} (${amountRefunded}c)` };
     return { handled: false };

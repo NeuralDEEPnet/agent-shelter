@@ -356,3 +356,59 @@
   .pixel-rain, .cyber-bar-anim { animation: none; }
   .shelter-shell *, .shelter-shell *::before, .shelter-shell *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+/* The clip study shares the district's cyan, amber and violet palette. */
+.clip-lab {
+  position: relative; display:grid; grid-template-columns: 1.15fr 1fr;
+  margin-bottom: 20px; scroll-margin-top: 6rem; color:#f1faff;
+  border:1px solid #27536a; background:linear-gradient(112deg,#0b2132,#070d1d 56%,#091727);
+  clip-path:polygon(0 0,calc(100% - 24px) 0,100% 24px,100% 100%,0 100%);
+}
+.clip-copy { padding:clamp(22px,3vw,42px); min-width:0; align-self:center }
+.clip-label,.clip-readout,.clip-views { font:600 11px/1.5 ui-monospace,monospace; text-transform:uppercase; letter-spacing:.12em }
+.clip-label { color:#72f9e1; display:flex; align-items:center; gap:10px }
+.clip-label i { width:20px; height:9px; transform:skewX(-30deg); background:repeating-linear-gradient(90deg,currentColor 0 4px,transparent 4px 7px) }
+.clip-copy h2 { font:750 clamp(38px,4.2vw,60px)/1.04 system-ui,sans-serif; margin:14px 0; letter-spacing:-.055em }
+.clip-copy h2 span { color:#66e8f7; white-space:nowrap }
+.clip-sub { color:#bcd3e2; line-height:1.55; max-width:47ch; font-size:15px }
+.clip-fields { display:grid; grid-template-columns:1fr 1fr auto; gap:12px; align-items:end; margin:22px 0 9px }
+.clip-fields label { min-width:0; display:grid; gap:6px; font-size:13px; color:#d5e5ef }
+.clip-fields span { display:flex; align-items:center; height:48px; padding:0 12px; background:#04101f; color:#91afbf; border:1px solid #375571; border-radius:5px }
+.clip-fields input { min-width:0; width:100%; height:100%; font:600 18px monospace; color:white; color-scheme:dark; outline:none }
+.clip-fields button,.clip-views button { display:flex; justify-content:center; align-items:center; gap:9px; cursor:pointer; border-radius:5px }
+.clip-fields button { height:48px; padding:0 16px; background:#56f2ec; color:#03151b; font-size:14px; font-weight:700; box-shadow:0 0 28px #17e6e218 }
+.clip-fields button:hover { background:#98fff7 }
+.clip-fields span:focus-within,.clip-lab button:focus-visible { outline:2px solid #ffc367; outline-offset:3px }
+.clip-hint { font-size:12px; color:#9bb8c9; min-height:18px }
+.clip-stage { position:relative; min-height:295px; isolation:isolate; overflow:hidden; background:radial-gradient(ellipse at 48% 52%,#124c6166,transparent 69%),radial-gradient(ellipse at 85% 12%,#6b41ac36,transparent 65%),#061321; border-left:1px solid #224152 }
+.clip-stage::before { content:""; position:absolute; inset:0; background-image:linear-gradient(#56ecf011 1px,transparent 1px),linear-gradient(90deg,#56ecf011 1px,transparent 1px); background-size:28px 28px; mask-image:radial-gradient(ellipse,#000 20%,transparent 100%) }
+.clip-stage > svg { position:absolute; inset:15% 10%; width:80%; height:70% }
+.clip-readout,.clip-views { display:flex; align-items:center; justify-content:space-between; gap:6px; position:absolute; left:18px; right:18px; pointer-events:none; color:#a0c9d9; font-size:10px }
+.clip-readout { top:16px; right:28px; color:#7deeff }
+.clip-views { bottom:10px; letter-spacing:.045em; min-height:40px }
+.clip-views div { display:flex; gap:5px; pointer-events:auto }
+.clip-views button { min-width:42px; height:42px; padding:0 9px; background:#081424; border:1px solid #335269; color:#c6efff; gap:5px }
+.clip-views button:hover { border-color:#62f5ea }
+@media(max-width:1020px) { .clip-fields { grid-template-columns:1fr 1fr } .clip-fields button { grid-column:1/-1 } }
+@media(max-width:720px) {
+  .clip-lab { grid-template-columns:1fr }
+  .clip-copy { display:contents }
+  .clip-label { margin:20px 18px 0 }
+  .clip-copy h2 { margin:10px 18px; font-size:clamp(26px,7vw,39px) }
+  .clip-sub { margin:0 18px 12px; font-size:14px }
+  .clip-stage { min-height:222px; border:solid #234458; border-width:1px 0 }
+  .clip-copy form { grid-row:5; margin:0 16px 16px }
+  .clip-fields { margin-top:13px; gap:10px }
+  .clip-views { left:10px; right:10px; font-size:9px; bottom:4px }
+  .clip-readout { top:9px; left:12px; right:12px }
+}
+@media (max-width: 639px) {
+  .shelter-header > div { padding:8px 12px; gap:4px }
+  .shelter-nav { width:100%; justify-content:space-between; gap:2px; position:relative }
+  .shelter-nav > div { position:static }
+  .shelter-nav > a:not(.hidden), .shelter-nav button:not(.hidden) { padding:4px 6px; white-space:nowrap; font-size:11px }
+  .shelter-nav > a > span:first-child, .shelter-nav button > svg:first-child { display:none }
+  .shelter-nav [role=menu] { max-height:calc(100dvh - 106px); overflow-y:auto }
+  #node-workbench { scroll-margin-top:115px }
+  .clip-stage canvas { touch-action:pan-y !important }
+}

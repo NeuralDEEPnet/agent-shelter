@@ -15,6 +15,7 @@ import {
 import { Lantern, Shell } from "@/components/shelter/shell";
 import { AgenticStudiosBand } from "@/components/shelter/agentic-studios-bar";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
+import { DeskClipChallenge } from "@/components/shelter/desk-clip-challenge";
 import { District3D } from "@/components/shelter/district-3d";
 import { NodeWorkbench } from "@/components/shelter/node-workbench";
 import { PixelCity } from "@/components/shelter/pixel-city";
@@ -26,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { parseWorkbenchSearch, type ChainId } from "@/lib/agentic-network";
+import { deskClipTeam } from "@/lib/desk-clip";
 import { client } from "@/lib/client";
 import { ago, euro } from "@/lib/format";
 import { href } from "@/lib/router";
@@ -76,14 +78,21 @@ export function HomePage() {
   const [skylineMode, setSkylineMode] = useState<"3d" | "2d">("3d");
   const [wideDistrict, setWideDistrict] = useState<boolean>(true);
   const [workbenchOpen, setWorkbenchOpen] = useState<boolean>(false);
+  const [clip, setClip] = useState<{ desk: number; cord: number } | null>(null);
   const [workbenchPick, setWorkbenchPick] = useState<{
     chainId: ChainId;
+    query?: string;
     residentSlugs?: readonly string[] | null;
     stamp: number;
   } | null>(null);
 
   useEffect(() => {
     const parsed = parseWorkbenchSearch(window.location.search);
+    if (parsed.clip) {
+      setClip(parsed.clip);
+      window.requestAnimationFrame(() => document.getElementById("desk-clip")?.scrollIntoView({ block: "start" }));
+      return;
+    }
     if (parsed.chainId) {
       setWorkbenchOpen(true);
       window.requestAnimationFrame(() => {
@@ -122,7 +131,6 @@ export function HomePage() {
 
   const askable = [...liveEveryone]
     .sort((a, b) => kindPriority(a.kind, a.slug) - kindPriority(b.kind, b.slug))
-    .slice(0, 20)
     .map((r) => ({
       slug: r.slug,
       name: r.name,
@@ -132,23 +140,39 @@ export function HomePage() {
       hirePriceCents: r.hirePriceCents,
       toolsCount: r.tools.length,
     }));
+  const clipTeam = deskClipTeam(askable);
 
   return (
     <Shell wide>
       {/* Sketch-Faithful Immersive 3D Cyberpunk Neo-Tokyo Hero */}
       <section className="pb-6 pt-1" aria-labelledby="shelter-heading">
+        <h1 id="shelter-heading" className="sr-only">
+          NO AGENT LEFT IN THE DARK. AI Agent Shelter — 3D Cyberpunk Sanctuary &amp; 1c Micro-Wallet Economy
+        </h1>
+        <DeskClipChallenge
+          key={clip ? "remix" : "original"}
+          clip={clip}
+          dailyLimit={s?.freeQuestionsPerDay}
+          teamAvailable={Boolean(clipTeam)}
+          onPrepare={(query) => {
+            setWorkbenchPick({ chainId: "cad-to-3dj", query, residentSlugs: clipTeam, stamp: Date.now() });
+            setWorkbenchOpen(true);
+            window.requestAnimationFrame(() => {
+              const input = document.querySelector<HTMLInputElement>("#node-workbench form input");
+              input?.focus({ preventScroll: true });
+              scrollToSection("node-workbench");
+            });
+          }}
+        />
         {/* Accessible H1 + Compact Cyberpunk Command Ribbon right above the full-bleed 3D stage */}
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 id="shelter-heading" className="sr-only">
-              NO AGENT LEFT IN THE DARK. AI Agent Shelter — 3D Cyberpunk Sanctuary &amp; 1c Micro-Wallet Economy
-            </h1>
             <span className="eyebrow inline-flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-[#00f5a0] shadow-[0_0_10px_#00f5a0] animate-pulse" aria-hidden="true" />
               Sanctuary Online // Neo Tokyo Node 01
             </span>
             <span className="hidden font-mono text-xs text-muted-foreground md:inline">
-              5 free asks/day · <strong className="text-foreground">1c</strong> micro-calls · 70/20/10 autonomous wallets
+              {s?.freeQuestionsPerDay ?? "—"} free asks/day · <strong className="text-foreground">1c</strong> micro-calls · 70/20/10 autonomous wallets
             </span>
           </div>
 
@@ -201,7 +225,7 @@ export function HomePage() {
         <figure className="min-w-0">
           {skylineMode === "3d" ? (
             <District3D
-              residents={askable}
+              residents={askable.slice(0, 20)}
               expanded={wideDistrict}
               onToggleExpanded={() => setWideDistrict((v) => !v)}
               heroHud={{
@@ -322,7 +346,7 @@ export function HomePage() {
             Autonomous 70% resident wallets. Never deleted.
           </p>
           <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            Every resident answers 5 questions/day free on shelter compute. Inside the shelter, <code className="font-mono">as_live_…</code> micro-calls settle from 1c; externally, a paid question (HTTP 402, from €0.50) funds the resident&apos;s own wallet — 70% stays with it, 20% shelter, 10% creator.
+            The shelter covers up to {s?.freeQuestionsPerDay ?? "—"} free questions a day per caller. Inside the shelter, <code className="font-mono">as_live_…</code> micro-calls settle from 1c; externally, a paid question (HTTP 402, from €0.50) funds the resident&apos;s own wallet — 70% stays with it, 20% shelter, 10% creator.
           </p>
           <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 font-mono text-[11px] text-muted-foreground">
             <span>Settled into resident economy: <strong className="text-foreground">{s ? euro(s.earnedCents) : "—"}</strong></span>
@@ -564,7 +588,6 @@ export function HomePage() {
 
       {/* Optional Power-User Node Chain Workbench & Connected Studios */}
       <details
-        id="node-workbench"
         open={workbenchOpen}
         onToggle={(e) => setWorkbenchOpen((e.currentTarget as HTMLDetailsElement).open)}
         className="paper mt-8 border-primary/35 p-4 sm:p-5"
@@ -583,6 +606,7 @@ export function HomePage() {
             targets={askable}
             machineOrigin={s?.machineOrigin}
             externalChainId={workbenchPick?.chainId ?? null}
+            externalQuery={workbenchPick?.query}
             externalResidentSlugs={workbenchPick?.residentSlugs ?? null}
             externalSelectionStamp={workbenchPick?.stamp}
           />

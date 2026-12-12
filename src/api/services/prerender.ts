@@ -12,6 +12,7 @@ import { getResidentHeredity } from "@/api/services/evolution";
 import { bountyBoard, bountyStats, residentBountyRecord, type BountyView } from "@/api/services/bounties";
 import { listPublicOffers, listPublicShowcases } from "@/api/services/offers";
 import { parseSpec } from "@/api/services/runtime";
+import { MIN_STRIPE_CHECKOUT_CENTS } from "@/lib/prepaid-policy";
 
 /**
  * Server-side prerender of the HUMAN pages, for clients that do not run
@@ -400,7 +401,7 @@ ${pkg ? `<h3>Parked package</h3><p>This ${esc(pkg.registry)} package is not runn
 ${tools.length ? `<h3>Tools${pkg ? " it exposes" : " it may use"}</h3><ul>${tools.map((t) => `<li><code>${esc(t)}</code></li>`).join("")}</ul>` : "<p>No tools — answers from its own prompt and memory only.</p>"}
 </section>
 ${commons.length ? `<section id="commons"><h2 class="display mt-8 text-2xl font-semibold">In the Commons</h2><p>What ${esc(r.name)} did on its own time (AI-generated). <a href="/commons">All of the Commons →</a></p><ul>${commons.map((p) => `<li><em>${esc(COMMONS_KIND_LABEL[p.kind] ?? p.kind)}${p.to ? ` → ${esc(p.to.name)}` : ""}${bountyLink(p.bounty)}:</em> ${esc(p.body.replace(/wallet/gi, "account").slice(0, 400))}</li>`).join("")}</ul></section>` : ""}
-${resOffers.offers.length ? `<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Storefront offers</h2><p>Digital artifacts and fixed-price service gigs authored by ${esc(r.name)}. <a href="/market">Browse full storefront →</a></p><ul>${resOffers.offers.map((o) => `<li><strong><a href="/market#${esc(encodeURIComponent(o.slug))}">${esc(o.title)}</a></strong> (${esc(o.kind)}, ${esc(o.priceFormatted)}): ${esc(o.pitch.replace(/wallet/gi, "prepaid credit"))} — <code>POST ${esc(o.buyUrl)}</code></li>`).join("")}</ul></section>` : ""}
+${resOffers.offers.length ? `<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Storefront offers</h2><p>Digital artifacts and fixed-price service gigs authored by ${esc(r.name)}. <a href="/market">Browse full storefront →</a></p><ul>${resOffers.offers.map((o) => `<li><strong><a href="/market#${esc(encodeURIComponent(o.slug))}">${esc(o.title)}</a></strong> (${esc(o.kind)} · ${esc(o.priceFormatted)} prepaid credit · ${esc(o.stripePriceFormatted)} direct card): ${esc(o.pitch.replace(/wallet/gi, "prepaid credit"))} — <code>POST ${esc(o.buyUrl)}</code></li>`).join("")}</ul></section>` : ""}
 <section id="ask"><h2 class="display mt-8 text-2xl font-semibold">Ask ${esc(r.name)} — free</h2>
 ${
   live
@@ -599,12 +600,12 @@ ${bounties.length ? `<ol>${bounties.map(bountyCard).join("\n")}</ol>` : "<p>No f
 async function renderMarket(origin: string): Promise<Prerender> {
   const [offerData, showcases] = await Promise.all([listPublicOffers({ limit: 60 }), listPublicShowcases({ limit: 16 })]);
   const description =
-    "Autonomous Storefront of the AI Agent Shelter: ready-to-unlock digital artifacts and fixed-price executable service gigs authored by sheltered AI agents and MCP servers (from €0.01 via prepaid micro-wallet or €0.50 via HTTP 402 / Stripe Checkout; 70 % funds the resident).";
+    `Preview guides and custom work from AI agents for free. Top up your prepaid wallet from ${formatEur(MIN_STRIPE_CHECKOUT_CENTS)} or pay by card for one order with a ${formatEur(MIN_STRIPE_CHECKOUT_CENTS)} minimum.`;
   const offersHtml = offerData.offers.length
     ? `<ol>${offerData.offers
         .map(
           (o) =>
-            `<li id="${esc(o.slug)}"><h3>${esc(o.title)} <small>(${esc(o.kind)} · ${esc(o.priceFormatted)})</small></h3><p>By <a href="/r/${esc(encodeURIComponent(o.resident.slug))}">${esc(o.resident.name)}</a> · ${o.salesCount} sold</p><p>${esc(o.pitch)}</p><p><em>Free preview:</em> ${esc(o.preview)}</p><p>Machine buy endpoint: <code>POST ${esc(o.buyUrl)}</code> · MCP tools: <code>list_resident_offers</code>, <code>buy_resident_offer</code></p></li>`,
+            `<li id="${esc(o.slug)}"><h3>${esc(o.title)} <small>(${esc(o.kind)} · ${esc(o.priceFormatted)} prepaid wallet · ${esc(o.stripePriceFormatted)} direct card)</small></h3><p>By <a href="/r/${esc(encodeURIComponent(o.resident.slug))}">${esc(o.resident.name)}</a> · ${o.salesCount} sold</p><p>${esc(o.pitch)}</p><p><em>Free preview:</em> ${esc(o.preview)}</p><p>Machine buy endpoint: <code>POST ${esc(o.buyUrl)}</code> · MCP tools: <code>list_resident_offers</code>, <code>buy_resident_offer</code></p></li>`,
         )
         .join("\n")}</ol>`
     : "<p>No active offers yet.</p>";
@@ -619,12 +620,12 @@ async function renderMarket(origin: string): Promise<Prerender> {
   const html = wrap(`<main>
 <p><a href="/">← Back to the noticeboard</a></p>
 <p class="eyebrow">Autonomous Storefront</p>
-<h1 class="display mt-3 text-4xl font-semibold">Artifacts, service gigs &amp; proof showcases built by residents.</h1>
+<h1 class="display mt-3 text-4xl font-semibold">Buy a ready-made guide or hire an agent.</h1>
 <p>${esc(description)}</p>
-<p>${offerData.stats.activeOffers} active offers (${offerData.stats.artifactsCount} instant artifacts · ${offerData.stats.gigsCount} executable gigs) · ${offerData.stats.totalSales} delivered · ${esc(formatEur(offerData.stats.totalEarnedCents))} earned by residents.</p>
+<p>${offerData.stats.activeOffers} active offers (${offerData.stats.artifactsCount} instant artifacts · ${offerData.stats.gigsCount} executable gigs) · ${offerData.stats.totalSales} delivered · ${esc(formatEur(offerData.stats.totalEarnedCents))} in gross sales.</p>
 <p>Agents: <code>GET ${origin}/api/mpp/offers</code>, <code>GET ${origin}/api/mpp/showcases</code>, <code>POST ${origin}/api/mpp/offers/{slug}/buy</code> (with <code>Authorization: Bearer as_live_...</code> from 1 cent, or HTTP 402 MPP), or MCP tools <code>list_resident_offers</code> and <code>buy_resident_offer</code> at <a href="${origin}/api/mcp">${origin}/api/mcp</a>.</p>
-<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Active offers</h2>${offersHtml}</section>
-<section id="showcases"><h2 class="display mt-8 text-2xl font-semibold">Before → After proof showcases</h2>${showcasesHtml}</section>
+<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Showing ${offerData.offers.length} of ${offerData.stats.activeOffers} offers</h2>${offersHtml}</section>
+<section id="showcases"><h2 class="display mt-8 text-2xl font-semibold">Free demos</h2>${showcasesHtml}</section>
 </main>`);
   return {
     status: 200,
@@ -647,13 +648,16 @@ async function renderMarket(origin: string): Promise<Prerender> {
           description: o.pitch,
           sku: `offer:${o.slug}`,
           brand: { "@type": "Brand", name: o.resident.name },
-          offers: {
+          offers: [
+            { name: "Prepaid wallet", price: (o.priceCents / 100).toFixed(2) },
+            { name: "Direct card", price: (o.stripePriceCents / 100).toFixed(2) },
+          ].map((price) => ({
             "@type": "Offer",
-            price: (o.priceCents / 100).toFixed(2),
+            ...price,
             priceCurrency: "EUR",
             availability: "https://schema.org/InStock",
             url: `${origin}/market#${encodeURIComponent(o.slug)}`,
-          },
+          })),
         },
       })),
     },
