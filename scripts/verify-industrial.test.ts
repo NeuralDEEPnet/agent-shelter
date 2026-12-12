@@ -1,0 +1,100 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { industrialRoutes } from "../src/api/industrial";
+import { db } from "../src/api/db";
+
+test("industrial sandbox checks Stripe state and shares one atomic quota", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const period = { start: now - 600, end: now + 600 };
+  const binding = {
+    customer: "cus_sandbox",
+    subscription: "sub_industrial",
+    price: "price_maker",
+  };
+  const { customer, subscription, price } = binding;
+  const record = {
+    customer,
+    id: subscription,
+    status: "active",
+    livemode: false,
+    current_period_start: period.start,
+    current_period_end: period.end,
+    cancel_at_period_end: false,
+    items: {
+      has_more: false,
+      data: [
+        {
+          quantity: 1,
+          price: {
+            id: price,
+            currency: "eur",
+            unit_amount: 1900,
+            recurring: { interval: "month", interval_count: 1 },
+          },
+        },
+      ],
+    },
+    latest_invoice: {
+      status: "paid",
+      customer,
+      subscription,
+      currency: "eur",
+      amount_paid: 1900,
+      lines: { data: [{ period, price: { id: price }, proration: false }] },
+    },
+  };
+  const tokens = [randomUUID(), randomUUID()];
+  const agents = Object.fromEntries(
+    tokens.map((t) => [createHash("sha256").update(t).digest("hex"), binding]),
+  );
+  const app = industrialRoutes({ key: "rk_test_example", agents }, async () =>
+    Response.json(record),
+  );
+  const headers = { authorization: "Bearer " + tokens[0] };
+  const fit = (key: string, x = 181, t = tokens[0]) =>
+    app.request("/fit", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + t,
+        "Idempotency-Key": key,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ partMm: [x, 50, 45], printerMm: [180, 180, 180] }),
+    });
+  assert.equal(
+    (
+      await industrialRoutes({ key: "sk_live_invalid", agents }).request(
+        "/usage",
+        { headers },
+      )
+    ).status,
+    503,
+  );
+  assert.equal((await app.request("/usage")).status, 401);
+  const key = randomUUID();
+  record.livemode = true;
+  assert.equal((await fit(key)).status, 402);
+  record.livemode = false;
+  record.latest_invoice.status = "open";
+  assert.equal((await fit(key)).status, 402);
+  record.latest_invoice.status = "paid";
+  assert.equal((await fit(key, -1)).status, 400);
+  const first = await fit(key);
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).fits, false);
+  assert.equal((await fit(key, 150)).status, 409);
+  assert.equal((await fit(key)).status, 200);
+  const usage = async () =>
+    (await (await app.request("/usage", { headers })).json()).used;
+  assert.equal(await usage(), 1);
+  for (let i = 1; i < 99; i++)
+    assert.equal((await fit(randomUUID(), 150, tokens[1])).status, 200);
+  const results = await Promise.all([fit(randomUUID()), fit(randomUUID())]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 429]);
+  assert.equal((await fit(key)).status, 200);
+  assert.equal(await usage(), 100);
+  record.status = "canceled";
+  assert.equal((await fit(key)).status, 402);
+  await db.$disconnect();
+});
