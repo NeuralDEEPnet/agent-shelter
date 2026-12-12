@@ -18,7 +18,26 @@ Expect fits=false and clearanceMm=[-1,130,135]. Both valid outcomes consume one 
 
 Run npm test -- scripts/verify-industrial.test.ts with offline fixtures.
 
-## Next checkpoints
+## Private MCP bridge and design profiles
 
-2. Add a private MCP client adapter for usage and fit with credentials from server configuration only. Keep the public catalogue unchanged. Test replay and authorization.
-3. Prove renewal, expiry, provider outages and cross-customer isolation. Validate against a real test-mode subscription if sandbox credentials are available. Leave live Stripe and deployments untouched.
+Run the trusted client from the repository root with Node 22 and installed dependencies. Configure the MCP host to launch `node --import tsx scripts/industrial-mcp.ts` over stdio. The host supplies INDUSTRIAL_ORIGIN (trusted HTTPS gateway origin or local http://127.0.0.1:3999) and INDUSTRIAL_AGENT_TOKEN (the raw high-entropy agent token) privately. Never supply the Stripe key to the client. The bridge uses the 2025-11-25 MCP handshake and does not change public discovery.
+
+Use industrial_plan for the catalogue and industrial_usage for the permitted profiles and remaining shared checks. For industrial_fit, supply e.g.
+
+    {"profile":"marine","requestKey":"00000000-0000-4000-8000-000000000001","partMm":[100,80,40],"printerMm":[180,180,180],"bayMm":[103,84,44],"marginPerSideMm":[2,2,2]}
+
+Generate a new UUID for every new job. On HTTP /fit omit requestKey from the body and use the header instead. In this example the part fits the printer but lacks 1 mm along X in the installation bay. The optional margins are applied on both sides of each bay axis. Inputs use aligned X/Y/Z dimensions with no rotation. Omitting bayMm skips installation checks. Profiles label the application and identify separate review needs. All share the same bounding-box calculation, with no simulation, certification, or control of equipment.
+
+| Group | Profile key | Example installation |
+| --- | --- | --- |
+| Transport design | automotive | Interior trim recess |
+| Transport design | marine | Cabin accessory bay |
+| Industrial design | industrial (default) | Housing cavity |
+| Robotics design | robotics | Static sensor bay |
+| Warehouse automation | forklift | Sensor enclosure |
+
+To restrict an agent, add e.g. `"profiles":["marine","automotive"]` to its server binding. Omitted means all profiles, an empty array denies all fit jobs. The shared allowance applies across profiles. Denied jobs spend nothing.
+
+## Checkpoint
+
+Steps 2 and 3 include private MCP access and offline tests for profile permissions, renewal, expiry, provider outages, replay and customer isolation. Real test-mode Stripe validation is still pending. Before any production decision, test actual invoice expansion with a restricted test key, review refund handling and data retention, and validate user-approved allowances. No checkout or deployment is included.

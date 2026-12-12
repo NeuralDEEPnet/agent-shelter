@@ -5,17 +5,22 @@ import { z } from "zod";
 import { db } from "@/api/db";
 import { NEURALDEEP_CATALOG_SKU_CENTS as catalog } from "@/api/services/payments";
 
+import {
+  fitInput as input,
+  fitReport,
+  profiles,
+  profile,
+} from "./industrialProfiles";
 const sku = "NDN3DJMAKERM";
 const plan = {
   sku,
   monthlyEurCents: catalog[sku].cents,
   checks: 100,
+  profiles,
   testOnly: true,
 };
-const size = z.number().positive().max(100000);
-const box = z.tuple([size, size, size]);
-const input = z.object({ partMm: box, printerMm: box }).strict();
 const binding = z.object({
+  profiles: z.array(profile).optional(),
   customer: z.string().regex(/^cus_[a-zA-Z0-9]+$/),
   subscription: z.string().regex(/^sub_[a-zA-Z0-9]+$/),
   price: z.string().regex(/^price_[a-zA-Z0-9]+$/),
@@ -145,6 +150,7 @@ export function industrialRoutes(
       const used = await db.industrialReceipt.count({ where: { period } });
       return c.json({
         ...plan,
+        allowedProfiles: agent.profiles ?? Object.keys(profiles),
         used,
         remaining: plan.checks - used,
         expires: s.current_period_end,
@@ -156,15 +162,12 @@ export function industrialRoutes(
     if (!parsed.success || !/^[\w-]{12,100}$/.test(requestKey))
       return c.json({ error: "invalid_dimensions_or_key" }, 400);
     const payload = JSON.stringify(parsed.data);
-    const { partMm, printerMm } = parsed.data;
-    const clearanceMm = printerMm.map((n, i) => n - partMm[i]);
-    const report = {
-      scope: "fixed_orientation_bounds_only",
-      clearanceMm,
-      fits: clearanceMm.every((n) => n >= 0),
-      requestKey,
-      testOnly: true,
-    };
+    if (
+      agent.profiles &&
+      !agent.profiles.includes(parsed.data.profile ?? "industrial")
+    )
+      return c.json({ error: "profile_denied" }, 403);
+    const report = fitReport(parsed.data, requestKey);
     try {
       // The first statement takes SQLite's writer lock. Duplicate requests and
       // quota checks serialize even across independent server processes.
