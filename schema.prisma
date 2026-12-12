@@ -811,3 +811,10 @@ model IndustrialReceipt {
   @@id([customer, requestKey])
   @@unique([period, slot])
 }
+
+// One sandbox enrollment per test customer and price. No checkout URLs or tokens.
+model IndustrialEnrollment {
+  id String @id
+  session String? @unique
+  createdAt DateTime @default(now())
+}

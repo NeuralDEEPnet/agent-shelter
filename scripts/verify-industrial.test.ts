@@ -299,3 +299,158 @@ test("private MCP tools enforce profile permissions, renewal and tenant boundari
   assert.equal((await rpc("industrial_usage")).used, 1);
   await db.$disconnect();
 });
+
+test("owner-approved test enrollment never grants access from a checkout URL alone", async () => {
+  const token = randomUUID(),
+    reader = randomUUID();
+  const digest = (v: string) => createHash("sha256").update(v).digest("hex");
+  const customer = "cus_trial",
+    price = "price_trial",
+    subscription = "sub_trial";
+  const binding = { customer, price };
+  const now = Math.floor(Date.now() / 1000);
+  const period = { start: now - 50, end: now + 600 };
+  const terms = { sku: "NDN3DJMAKERM", monthlyEurCents: 1900 };
+  let active = false,
+    priceAmount = 1800,
+    paid = false,
+    invoicePaid = false;
+  const keys: string[] = [];
+  const session = {
+    id: "cs_test_abc",
+    customer,
+    mode: "subscription",
+    livemode: false,
+    amount_total: 1900,
+    currency: "eur",
+    client_reference_id: "",
+    url: "https://checkout.stripe.com/c/pay/cs_test_abc",
+  };
+  const app = industrialRoutes(
+    {
+      key: "rk_test_example",
+      returnUrl: "https://example.org/done",
+      agents: {
+        [digest(token)]: { ...binding, allowCheckout: true },
+        [digest(reader)]: binding,
+      },
+    },
+    async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/v1/prices/" + price)
+        return Response.json({
+          id: price,
+          livemode: false,
+          active: true,
+          currency: "eur",
+          unit_amount: priceAmount,
+          recurring: {
+            interval: "month",
+            interval_count: 1,
+            usage_type: "licensed",
+          },
+        });
+      if (path === "/v1/subscriptions")
+        return Response.json({
+          has_more: false,
+          data: active ? [{ status: "active" }] : [],
+        });
+      if (path === "/v1/checkout/sessions") {
+        const body = new URLSearchParams(String(init?.body));
+        assert.equal(body.get("line_items[0][price]"), price);
+        assert.equal(body.get("customer"), customer);
+        session.client_reference_id = body.get("client_reference_id")!;
+        keys.push(new Headers(init?.headers).get("idempotency-key")!);
+        if (keys.length === 1) throw Error("Lost response");
+      }
+      if (path.startsWith("/v1/checkout/sessions"))
+        return Response.json({
+          ...session,
+          status: paid ? "complete" : "open",
+          payment_status: paid ? "paid" : "unpaid",
+          subscription: paid ? subscription : null,
+        });
+      if (path === "/v1/subscriptions/" + subscription)
+        return Response.json({
+          customer,
+          id: subscription,
+          status: "active",
+          livemode: false,
+          current_period_start: period.start,
+          current_period_end: period.end,
+          cancel_at_period_end: false,
+          items: {
+            has_more: false,
+            data: [
+              {
+                quantity: 1,
+                price: {
+                  id: price,
+                  currency: "eur",
+                  unit_amount: 1900,
+                  recurring: { interval: "month", interval_count: 1 },
+                },
+              },
+            ],
+          },
+          latest_invoice: {
+            status: invoicePaid ? "paid" : "open",
+            customer,
+            subscription,
+            currency: "eur",
+            amount_paid: 1900,
+            lines: {
+              data: [{ period, price: { id: price }, proration: false }],
+            },
+          },
+        });
+      throw Error("Unexpected request");
+    },
+  );
+  const rpc = async (name: string, args = {}, t = token) => {
+    const result: any = await industrialMcp(
+      (req) => app.fetch(req),
+      t,
+    )(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    );
+    return result.result?.structuredContent ?? result.error;
+  };
+  const checkout = () => rpc("industrial_checkout", terms);
+  const usage = () => rpc("industrial_usage", {}, reader);
+  assert.equal((await usage()).state, "not_started");
+  assert.equal(
+    (await rpc("industrial_checkout", terms, reader)).error,
+    "checkout_disabled",
+  );
+  assert.equal(
+    (await rpc("industrial_checkout", { ...terms, monthlyEurCents: 1 })).error,
+    "terms_mismatch",
+  );
+  assert.equal((await checkout()).error, "checkout_unavailable");
+  priceAmount = 1900;
+  active = true;
+  assert.equal((await checkout()).state, "already_subscribed");
+  assert.equal(keys.length, 0);
+  active = false;
+  assert.equal((await checkout()).error, "checkout_unavailable");
+  assert.equal((await checkout()).checkoutUrl, session.url);
+  assert.equal((await checkout()).state, "owner_approval_required");
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0] && keys[0] === keys[1]);
+  assert.equal((await usage()).error, "paid_period_required");
+  session.url = "https://checkout.stripe.com.example.org/c/pay/cs_test_abc";
+  assert.equal((await checkout()).error, "checkout_unavailable");
+  paid = true;
+  assert.equal((await usage()).error, "paid_period_required");
+  invoicePaid = true;
+  assert.equal((await usage()).remaining, 100);
+  session.customer = "cus_other";
+  assert.equal((await usage()).error, "checkout_unavailable");
+  await db.$disconnect();
+});

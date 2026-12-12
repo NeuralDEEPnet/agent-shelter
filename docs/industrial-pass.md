@@ -1,6 +1,6 @@
 # Industrial Agent Pass • sandbox checkpoint
 
-Step 1 adds a read-only Stripe adapter and usage ledger. No checkout, wallet transfer, MCP tool or production billing changes. The test allowance of 100 fixed-orientation box comparisons per subscription period is provisional. The monthly price follows the local Maker SKU. This does not inspect a model or guarantee printability.
+The gateway can read an existing Stripe test subscription or open an opt-in sandbox enrollment. It has no production billing or wallet transfer path. The test allowance of 100 fixed-orientation box comparisons per subscription period is provisional. The monthly price follows the local Maker SKU. This does not inspect a model or guarantee printability.
 
 Apply Prisma migrations and regenerate the client. Configure only in a private sandbox with an existing Stripe test subscription (one monthly EUR Maker price, full paid invoice, no prorations). Set INDUSTRIAL_STRIPE_TEST_KEY to a restricted test key with subscription and invoice read permissions. Set INDUSTRIAL_AGENTS to JSON mapping each high-entropy agent bearer token's lowercase SHA-256 hex digest to its trusted binding, for example
 
@@ -40,7 +40,7 @@ To restrict an agent, add e.g. `"profiles":["marine","automotive"]` to its serve
 
 ## Checkpoint
 
-Steps 2 and 3 include private MCP access and offline tests for profile permissions, renewal, expiry, provider outages, replay and customer isolation. Real test-mode Stripe validation is still pending. Before any production decision, test actual invoice expansion with a restricted test key, review refund handling and data retention, and validate user-approved allowances. No checkout or deployment is included.
+Steps 2 and 3 include private MCP access and offline tests for profile permissions, renewal, expiry, provider outages, replay and customer isolation. Real test-mode Stripe validation is still pending. Before any production decision, test actual invoice expansion with a restricted test key, review refund handling and data retention, and validate user-approved allowances. The checkout extension below is separate from deployment.
 
 ## Checkpoint 4 • measured enclosures and creative briefs
 
@@ -55,3 +55,21 @@ One shared allowance unit covers a completed job including a negative fit. A pen
 ## GitLab CI
 
 Use the repository root .gitlab-ci.yml on a GitLab branch or mirror containing these commits. GitLab runs the type checker, focused sandbox tests and the private stdio smoke test before the full regression suite. Both jobs use public stubs and disposable SQLite databases. No provider, production or billing secrets are needed. Keep deployment credentials out of these runners. JUnit reports expire after seven days. The pipeline has no deployment or purchase job.
+
+## Checkpoint 5 • Stripe test enrollment
+
+Existing bindings with subscription IDs stay read-only. For a new pilot create a dedicated Stripe test customer and a licensed recurring monthly EUR price for €19. Set INDUSTRIAL_CHECKOUT_RETURN_URL to a trusted HTTPS confirmation page. The sandbox key needs test Checkout Session creation and read access as well as read access for prices, subscriptions and invoices. Keep sandbox keys outside CI.
+
+Use this server binding shape for the authorized enrollment agent. Use a second token with the same customer and price and omit allowCheckout for a usage-only agent.
+
+    {"<digest>":{"customer":"cus_...","price":"price_...","allowCheckout":true,"profiles":["marine","automotive"]}}
+
+1. Call industrial_plan. Compare the returned monthly terms with the owner's approved limits.
+2. On the private bridge call industrial_checkout or POST /api/industrial/checkout with the exact terms below. No destination, customer ID, payment credential or checkout price can be supplied by the caller.
+
+       {"sku":"NDN3DJMAKERM","monthlyEurCents":1900}
+
+3. Give only the authorized account owner the Stripe-hosted test link. An open session does not grant service access. The owner completes the test card flow. Do not rely on a success redirect for fulfillment.
+4. Call industrial_usage. The server verifies the bound session, subscription and paid invoice before opening access. Cancel via the Stripe sandbox dashboard and check that usage stops when the paid period ends.
+
+Enrollment is single-use per test customer and price. Retries reuse one Stripe idempotency key and the stored session. For an expired session, a lost response over 20 hours old or an existing subscription, inspect the test dashboard and reconcile manually before provisioning another test customer. Never delete a record to force a retry. The no-card offline suite covers lost responses, mismatched amounts and customers, duplicate prevention, untrusted redirects and activation. Live Stripe is intentionally excluded.

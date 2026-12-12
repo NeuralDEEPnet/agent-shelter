@@ -8,7 +8,19 @@ const enclosure = enclosureInput.safeExtend({
   requestKey: fit.shape.requestKey,
 });
 const empty = z.object({}).strict();
+const terms = z
+  .object({
+    sku: z.literal("NDN3DJMAKERM"),
+    monthlyEurCents: z.number().int().positive(),
+  })
+  .strict();
 const tools = [
+  {
+    name: "industrial_checkout",
+    description:
+      "Request a private Stripe test checkout link for the exact published monthly terms. Only for approved enrollment agents. The owner completes checkout. Never put this URL in logs or public messages.",
+    inputSchema: z.toJSONSchema(terms),
+  },
   {
     name: "industrial_enclosure",
     description:
@@ -77,6 +89,7 @@ export function industrialMcp(
         name: z.enum([
           "industrial_plan",
           "industrial_usage",
+          "industrial_checkout",
           "industrial_fit",
           "industrial_enclosure",
         ]),
@@ -88,7 +101,12 @@ export function industrialMcp(
     const args = call.data.arguments ?? {};
     const headers = new Headers();
     let body;
-    if (name === "industrial_fit" || name === "industrial_enclosure") {
+    if (name === "industrial_checkout") {
+      const valid = terms.safeParse(args);
+      if (!valid.success) return error(-32602, "Invalid terms");
+      headers.set("Content-Type", "application/json");
+      body = JSON.stringify(valid.data);
+    } else if (name === "industrial_fit" || name === "industrial_enclosure") {
       const valid = (name === "industrial_fit" ? fit : enclosure).safeParse(
         args,
       );
