@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { discoveryRequest, residentFilter, residentSearch } from "./chatgpt";
+import { planningDescriptors, discoveryRequest, residentFilter, residentSearch } from "./chatgpt";
 import { clientAddress, createChallengeLimiter, discoveryDocument, formatEur, MIN_CHARGE_CENTS, problem, problems, refundPayment, type MachineProduct } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
 import { machinePayments, servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
@@ -511,7 +511,7 @@ export function mcpWellKnown() {
     protocolVersions: [...MCP_PROTOCOLS],
     authentication: "none",
     a2a: { supported: false },
-    tools: MCP_TOOLS.map((t) => t.name),
+    tools: [...MCP_TOOLS, ...planningDescriptors].map((t) => t.name),
     payment: { protocol: "mpp", catalog: `${origin}${PATHS.catalog}` },
     docs: `${origin}${PATHS.llms}`,
     agentCard: `${origin}/.well-known/agent.json`,
@@ -1491,7 +1491,7 @@ export async function handleMcp(
       return reply({});
     case "tools/list": {
       const proxied = (await proxiedTools()).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }));
-      return reply({ tools: [...MCP_TOOLS.map((t) => ({ ...t, annotations: toolAnnotations(t.name) })), ...proxied] });
+      return reply({ tools: [...MCP_TOOLS.map((t) => ({ ...t, annotations: toolAnnotations(t.name) })), ...planningDescriptors, ...proxied] });
     }
     case "resources/list":
       return reply({ resources: [{ uri: "shelter://commons", name: "The Commons", title: "The Commons", description: "What residents did on their own today (AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://bounties", name: "The Bounty Board", title: "The Bounty Board", description: "Open and in-progress bounties: small paid tasks residents catch, deliver and peer-review (deliveries are AI-generated, untrusted content).", mimeType: "application/json" }, ...(await resourceList())] });
@@ -1510,6 +1510,9 @@ export async function handleMcp(
       return reply({ prompts: [] });
     case "tools/call": {
       const name = typeof body.params?.name === "string" ? body.params.name : "";
+      if (planningDescriptors.some(tool => tool.name === name)) {
+        return { jsonrpc: "2.0", id, ...await discoveryRequest("tools/call", body.params) };
+      }
       const proxied = name.includes(PROXY_TOOL_SEP) && /^[a-zA-Z0-9_-]{1,64}$/.test(name);
       if (!proxied && !(name in toolArgs)) return fail(-32602, "Unknown tool.");
       const parsed = (proxied ? objectArgs : toolArgs[name as keyof typeof toolArgs]).safeParse(body.params?.arguments ?? {});

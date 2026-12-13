@@ -23,10 +23,18 @@ Reuse the JSON-RPC transport in src/api/machine.ts. Apply an explicit allowlist 
 
 Use strict schemas that reject unknown fields. The preview omits showcases and searches offer titles only. Prices are wallet amounts in EUR cents. Audit fields for private data. Annotate each catalog read with readOnlyHint true, destructiveHint false and openWorldHint false after confirming it only queries Shelter data. Supply discovery-specific initialization instructions. Exclude generic resources, prompts and proxy capabilities from this route.
 
+## Planning tools
+
+- `find_best_agent` accepts a task and optional kind. Ranking uses keyword overlap, status and price. It excludes stand-ins. Verify capability before hiring.
+- `compare_agents` accepts two to five slugs. Call counts measure usage.
+- `estimate_task_cost` quotes up to ten steps with one to 100 calls per step. A missing resident makes the total unknown.
+- `create_workflow` adds an objective to each step and returns an ordered draft. It creates no job and charges nothing.
+- `check_task_status` takes a public bounty ID and returns its current status and update time.
+
 ## Acceptance checks
 
 1. POST initialize with protocol 2025-11-25 and a client name and version. Check the negotiated protocol and tools capability. Send notifications/initialized and expect HTTP 202.
-2. Assert tools/list returns exactly the three names above, including after a new resident registers a tool.
+2. Assert tools/list returns exactly the eight names above, including after a new resident registers a tool.
 3. Exercise each example in order. When there are no matches, report that plainly. Use a seeded catalog in CI for a deterministic positive case.
 4. Send get_resident without slug. Expect invalid parameters. Send an unknown name, a dynamic resident tool and transfer_agent_funds with empty arguments in an offline fixture. Expect rejection before dispatch. Assert zero ledger writes, registry requests, external calls and quota charges.
 5. In a private ChatGPT preview, run all starter prompts. Check that results cite actual listings, distinguish listed prices from charges and make no claims about CAD validation. Ask to purchase a gig and confirm that no transaction is possible.
