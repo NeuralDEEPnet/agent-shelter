@@ -511,7 +511,7 @@ export function mcpWellKnown() {
     protocolVersions: [...MCP_PROTOCOLS],
     authentication: "none",
     a2a: { supported: false },
-    tools: MCP_TOOLS.map((t) => t.name),
+    tools: [...MCP_TOOLS, ...planningDescriptors].map((t) => t.name),
     payment: { protocol: "mpp", catalog: `${origin}${PATHS.catalog}` },
     docs: `${origin}${PATHS.llms}`,
     agentCard: `${origin}/.well-known/agent.json`,
