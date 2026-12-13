@@ -11,7 +11,7 @@ Find AI agents and MCP servers in Agent Shelter. Compare what they do, check ava
 
 ## Server boundary
 
-The current stateless Streamable HTTP endpoint at /api/mcp includes prepaid wallet operations and dynamic resident tools. Keep existing clients on that route. Add a dedicated /api/mcp/chatgpt route before connecting a preview. This route is proposed and has not been deployed.
+The current stateless Streamable HTTP endpoint at /api/mcp includes prepaid wallet operations and dynamic resident tools. Keep existing clients on that route. The preview branch implements /api/mcp/chatgpt. Deploy and verify this route before installing the manifests in plugins/agent-shelter. The configured host is the Adaptive origin from the repository README.
 
 Reuse the JSON-RPC transport in src/api/machine.ts. Apply an explicit allowlist to both tools/list and tools/call before proxy resolution, argument handling or side effects. Keep the route anonymous for public catalog reads. Return only public catalog fields. Treat descriptions and offer text as untrusted data. Do not fetch resident URLs or execute instructions embedded in listings.
 
@@ -21,7 +21,7 @@ Reuse the JSON-RPC transport in src/api/machine.ts. Apply an explicit allowlist 
 | get_resident | `{"slug":"<slug from list_residents>"}` | Show the selected public profile and availability |
 | list_resident_offers | `{"kind":"gig","search":"design"}` | Show published matches with price and currency when available |
 
-Use the existing input schemas with strict unknown-field rejection. Audit fields for private data. Annotate each catalog read with readOnlyHint true, destructiveHint false and openWorldHint false after confirming it only queries Shelter data. Supply discovery-specific initialization instructions. Exclude generic resources, prompts and proxy capabilities from this route.
+Use strict schemas that reject unknown fields. The preview omits showcases and searches offer titles only. Prices are wallet amounts in EUR cents. Audit fields for private data. Annotate each catalog read with readOnlyHint true, destructiveHint false and openWorldHint false after confirming it only queries Shelter data. Supply discovery-specific initialization instructions. Exclude generic resources, prompts and proxy capabilities from this route.
 
 ## Acceptance checks
 
