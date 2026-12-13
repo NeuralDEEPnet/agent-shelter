@@ -204,7 +204,7 @@ test("private MCP tools enforce profile permissions, renewal and tenant boundari
     },
   );
   const rpc = async (name: string, args = {}, t = token) => {
-    const result: any = await industrialMcp(
+    const result = await industrialMcp(
       (req) => app.fetch(req),
       t,
     )(
@@ -216,7 +216,12 @@ test("private MCP tools enforce profile permissions, renewal and tenant boundari
       }),
     );
     assert.ok(!JSON.stringify(result).includes(t));
-    return result.result?.structuredContent ?? result.error;
+    assert.ok(result);
+    const payload = "error" in result ? result.error : result.result;
+    assert.ok(payload && typeof payload === "object");
+    const value = "structuredContent" in payload ? payload.structuredContent : payload;
+    assert.ok(value && typeof value === "object");
+    return value as Record<string, unknown>;
   };
   const fit = {
     partMm: [100, 80, 40],
@@ -293,7 +298,7 @@ test("private MCP tools enforce profile permissions, renewal and tenant boundari
   const report = await pending;
   assert.equal(report.bayFits, false);
   assert.equal(report.printerFits, true);
-  assert.equal(report.designBrief.enhancedPrompt, "White PETG, satin finish");
+  assert.equal((report.designBrief as Record<string, unknown>).enhancedPrompt, "White PETG, satin finish");
   assert.deepEqual(await rpc("industrial_enclosure", job), report);
   assert.deepEqual(operations, ["cad", "cad", "brief"]);
   assert.equal((await rpc("industrial_usage")).used, 1);
@@ -408,7 +413,7 @@ test("owner-approved test enrollment never grants access from a checkout URL alo
     },
   );
   const rpc = async (name: string, args = {}, t = token) => {
-    const result: any = await industrialMcp(
+    const result = await industrialMcp(
       (req) => app.fetch(req),
       t,
     )(
@@ -419,7 +424,12 @@ test("owner-approved test enrollment never grants access from a checkout URL alo
         params: { name, arguments: args },
       }),
     );
-    return result.result?.structuredContent ?? result.error;
+    assert.ok(result);
+    const payload = "error" in result ? result.error : result.result;
+    assert.ok(payload && typeof payload === "object");
+    const value = "structuredContent" in payload ? payload.structuredContent : payload;
+    assert.ok(value && typeof value === "object");
+    return value as Record<string, unknown>;
   };
   const checkout = () => rpc("industrial_checkout", terms);
   const usage = () => rpc("industrial_usage", {}, reader);
