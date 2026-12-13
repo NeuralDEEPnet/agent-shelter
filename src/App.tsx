@@ -1,3 +1,4 @@
+import { BriefMatch } from "@/components/shelter/brief-match";
 import { industryBySlug } from "@/lib/industries";
 import { Suspense } from "react";
 import { ChunkLoadFallback } from "@/components/chunk-load-fallback";
@@ -55,6 +56,7 @@ function RoutePage() {
             <div><h2 className="mb-2 font-semibold">What to include in your brief</h2><p>{page.brief}</p></div>
             <div><h2 className="mb-2 font-semibold">Worked example</h2><p>{page.example}</p></div>
           </section>
+          <BriefMatch key={page.slug} guide={page} />
           <h2 className="display text-2xl">{page.group} prompts</h2>
           <p className="my-3 text-sm text-muted-foreground">Check each resident’s capabilities and price before sharing a brief. Validate physical designs before use.</p>
           <div className="grid gap-4 md:grid-cols-2">
