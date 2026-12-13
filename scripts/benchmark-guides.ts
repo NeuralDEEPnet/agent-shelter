@@ -91,4 +91,15 @@ const rows = queries.map(([title, query]) => {
     baseline: matchBrief(guide, query)[0]?.item.path ?? null,
     docs: guide.examples.map(e => ({ path: e.path, text: [e.title, e.prompt, e.output].join(" ") })) };
 });
-console.log(JSON.stringify(rows));
+const unrelated = [
+  "Translate this short story into Portuguese",
+  "Give me a recipe for a pear tart",
+  "Find a jazz concert near my hotel",
+  "Summarize yesterday's football match"
+];
+const controls = industries.flatMap(guide => unrelated.map(query => ({
+  group: guide.group, query, target: null,
+  baseline: matchBrief(guide, query)[0]?.item.path ?? null,
+  docs: rows.find(row => row.group === guide.group)!.docs
+})));
+console.log(JSON.stringify([...rows, ...controls]));
