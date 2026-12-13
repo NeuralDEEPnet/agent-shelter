@@ -1,15 +1,20 @@
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronDown, ChevronUp, Copy, Zap } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Shell } from "@/components/shelter/shell";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { useShelter } from "@/hooks/use-shelter";
 import { KindBadge, StatusDot } from "@/components/shelter/resident-card";
+import { guideQuestion } from "@/lib/guide-question";
 import { AskBox } from "@/components/shelter/ask-box";
+import { McpConfigSnippetPanel, TryResidentLiveDrawer } from "@/components/shelter/try-resident-drawer";
 import { buildResidentMcpConfig } from "@/lib/mcp-config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import { unwrap } from "@/hooks/use-notices";
 import { client } from "@/lib/client";
 import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
@@ -27,10 +32,63 @@ export function ResidentPage({ slug }: { slug: string }) {
   const [tier, setTier] = useState<number>(900);
   const [sponsorName, setSponsorName] = useState("");
   const [copied, setCopied] = useState(false);
-  const [copiedMcp, setCopiedMcp] = useState(false);
+  const [copiedHeroMcp, setCopiedHeroMcp] = useState(false);
+  const [tryDrawerOpen, setTryDrawerOpen] = useState(false);
   const [adopted, setAdopted] = useState(false);
   const [checkoutFallback, setCheckoutFallback] = useState<string | null>(null);
+  const [paidQuestion, setPaidQuestion] = useState("");
+  const [walletAnswer, setWalletAnswer] = useState<{ answer: string; chargedCents: number; remainingBalanceCents: number } | null>(null);
   const stripeTab = useRef<Window | null>(null);
+
+  const walletQ = useQuery({
+    queryKey: ["myPrepaidWallet"],
+    queryFn: () => client.getMyPrepaidWallets(),
+    enabled: signedIn,
+  });
+
+  const resOffersQ = useQuery({
+    queryKey: ["offers", "resident", slug],
+    queryFn: () => client.listOffers({ residentSlug: slug, limit: 8 }),
+  });
+
+  const resShowcasesQ = useQuery({
+    queryKey: ["showcases", "resident", slug],
+    queryFn: () => client.listShowcases({ residentSlug: slug, limit: 4 }),
+  });
+
+  const webHire = useMutation({
+    mutationFn: () => client.startWebHireCheckout({ slug, question: paidQuestion.trim() }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      const tab = stripeTab.current;
+      stripeTab.current = null;
+      if (data) {
+        if (!goToCheckout(tab, data.checkoutUrl)) setCheckoutFallback(data.checkoutUrl);
+      } else {
+        tab?.close();
+      }
+    },
+    onError: () => {
+      stripeTab.current?.close();
+      stripeTab.current = null;
+    },
+  });
+
+  const walletHire = useMutation({
+    mutationFn: () => client.askWithPrepaidWallet({ slug, question: paidQuestion.trim(), mode: "micro" }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      if (data) {
+        setWalletAnswer({
+          answer: data.answer,
+          chargedCents: data.chargedCents,
+          remainingBalanceCents: data.remainingBalanceCents,
+        });
+        qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+        qc.invalidateQueries({ queryKey: ["resident", slug] });
+      }
+    },
+  });
 
   const sponsor = useMutation({
     mutationFn: () => client.startSponsorship({ slug, cents: tier, displayName: sponsorName || undefined }),
@@ -88,6 +146,7 @@ export function ResidentPage({ slug }: { slug: string }) {
     );
   }
   const r = data.resident;
+  const sample = guideQuestion(r.slug, typeof window === "undefined" ? "" : window.location.search);
   const live = isLive(r.status);
   const screening = !live && r.status !== "hibernated";
   const askCurl = `curl -X POST ${data.askUrl} -H 'content-type: application/json' -d '{"question":"What are you for?"}'`;
@@ -95,43 +154,138 @@ export function ResidentPage({ slug }: { slug: string }) {
   const pay = `npx @stripe/link-cli mpp pay ${data.hireUrl} -X POST -H 'content-type: application/json' -d '{"question":"What are you for?"}'`;
   const mppReady = shelter.data?.machinePayments === "ready";
 
+  const accentHex =
+    r.kind === "mcp" ? "#00f5a0" : r.kind === "mind" ? "#ffc367" : r.kind === "package" ? "#a855f7" : "#30d8ec";
+  const activityIntensity = Math.min(1.8, 0.5 + (data.wallet.balanceCents / 300) + ((r.freeCalls + r.paidCalls) / 40));
+
   return (
     <Shell>
-      <a href={href("/")} className="text-sm text-muted-foreground hover:text-foreground">
-        ← Resident district
-      </a>
-      <section className="lantern-glow -mx-4 mt-2 px-4 pb-8 pt-6">
-        <div className="mx-auto max-w-5xl">
-          <div className="flex flex-wrap items-center gap-2">
+      <div className="mb-3">
+        <a href={href("/")} className="font-mono text-xs uppercase tracking-wider text-primary hover:underline">
+          ← [ 01 // Resident District ]
+        </a>
+      </div>
+      <CyberSubpageHero3D
+        variant="resident"
+        bracketTag={`RESIDENT // ${r.kind.toUpperCase()} · GEN ${r.generation ?? 1}`}
+        accentHex={accentHex}
+        turretLabel={`${r.slug.toUpperCase()} · ${euro(data.wallet.balanceCents)} WALLET`}
+        intensity={activityIntensity}
+        title={r.name}
+        badges={
+          <>
             <KindBadge kind={r.kind} />
-            <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
-              Gen {r.generation ?? 1}
-            </span>
-            <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            <span className="flex items-center gap-1.5 font-mono text-xs text-[#b8cede]">
               <StatusDot status={r.status} /> {statusLabel(r.status)}
             </span>
-            <span className="text-sm text-muted-foreground">· here since {new Date(r.since).toLocaleDateString()}</span>
-            {r.standIn ? <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground" title="A partial re-implementation written by the shelter's operator, not the original package code. State is shared by every caller.">stand-in</span> : r.inHouse && <span className="rounded-none border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground" title="Authored by the shelter's operator; not a rescue.">staff / demo</span>}
-          </div>
-          <h1 className="display mt-3 text-4xl font-semibold leading-tight sm:text-5xl">{r.name}</h1>
-          <p className="mt-3 max-w-2xl text-lg text-muted-foreground">{r.tagline}</p>
-          {r.standIn && <p className="mt-3 max-w-2xl border-l-2 border-primary pl-3 text-sm text-foreground">Shelter stand-in: a partial re-implementation written by the shelter's operator, not the original package code. It offers a few of the original's tools and keeps state in memory shared by every caller, so do not send it anything private.</p>}
-          {r.statusNote && r.status === "hibernated" && <p className="mt-2 text-sm text-muted-foreground">{r.statusNote}</p>}
-          {screening && <p className="mt-2 text-sm text-muted-foreground">Being screened: the static gate passed and twelve behavioural probes run next. {shelter.data?.cleanApprovalEnabled === false ? "The owner then approves by hand." : "A clean result goes live on its own; an uncertain one waits for the owner."} This page is reachable by link but not listed yet.</p>}
-          {r.install && (
-            <p className="mt-3 break-all font-mono text-xs text-muted-foreground">
-              Parked package — not running anywhere; run it yourself: <span className="text-foreground">{r.install}</span>
-              {r.registry && (
-                <>
-                  {" "}· <a className="underline" href={r.registry} target="_blank" rel="noreferrer">registry page</a>
-                </>
+            <span className="font-mono text-xs text-[#8ea8b9]">· since {new Date(r.since).toLocaleDateString()}</span>
+            {r.standIn ? (
+              <span className="border border-white/20 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-[#b8cede]" title="A partial re-implementation written by the shelter's operator, not the original package code. State is shared by every caller.">
+                stand-in
+              </span>
+            ) : (
+              r.inHouse && (
+                <span className="border border-white/20 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-[#b8cede]" title="Authored by the shelter's operator; not a rescue.">
+                  staff / demo
+                </span>
+              )
+            )}
+          </>
+        }
+        description={
+          <>
+            <p>{r.tagline}</p>
+            {r.standIn && (
+              <p className="mt-2 border-l-2 border-[#30d8ec] pl-3 text-xs text-[#e1eef6]">
+                Shelter stand-in: a partial re-implementation written by the shelter&apos;s operator, not the original package code. It offers a few of the original&apos;s tools and keeps state in memory shared by every caller, so do not send it anything private.
+              </p>
+            )}
+            {r.statusNote && r.status === "hibernated" && <p className="mt-2 text-xs text-[#9fb7c7]">{r.statusNote}</p>}
+            {screening && (
+              <p className="mt-2 text-xs text-[#9fb7c7]">
+                Being screened: the static gate passed and twelve behavioural probes run next.{" "}
+                {shelter.data?.cleanApprovalEnabled === false
+                  ? "The owner then approves by hand."
+                  : "A clean result goes live on its own; an uncertain one waits for the owner."}{" "}
+                This page is reachable by link but not listed yet.
+              </p>
+            )}
+            {r.install && (
+              <p className="mt-2.5 break-all font-mono text-xs text-[#9fb7c7]">
+                Parked package — not running anywhere; run it yourself: <span className="text-white">{r.install}</span>
+                {r.registry && (
+                  <>
+                    {" "}· <a className="text-[#30d8ec] underline" href={r.registry} target="_blank" rel="noreferrer">registry page</a>
+                  </>
+                )}
+              </p>
+            )}
+          </>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => setTryDrawerOpen((v) => !v)}
+              aria-expanded={tryDrawerOpen}
+              aria-controls={`resident-hero-try-${r.slug}`}
+              className={cn(
+                "inline-flex min-h-10 items-center gap-1.5 border px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider transition-colors cursor-pointer",
+                tryDrawerOpen
+                  ? "border-[#30d8ec] bg-[#30d8ec] text-[#031018]"
+                  : "border-[#30d8ec] bg-[#30d8ec] text-[#031018] shadow-[0_0_18px_-3px_rgba(48,216,236,0.55)] hover:opacity-90",
               )}
-            </p>
-          )}
-        </div>
-      </section>
+            >
+              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Try Resident Live</span>
+              {tryDrawerOpen ? <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+            </button>
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(buildResidentMcpConfig(r.slug, shelter.data?.machineOrigin));
+                  setCopiedHeroMcp(true);
+                  setTimeout(() => setCopiedHeroMcp(false), 1800);
+                  toast("MCP config copied", {
+                    description: `Paste into Claude Desktop, Cursor, or ChatGPT MCP settings for ${r.name}.`,
+                  });
+                } catch {
+                  setTryDrawerOpen(true);
+                  toast("Copy unavailable", {
+                    description: "Select the MCP config snippet in the drawer below and copy manually.",
+                  });
+                }
+              }}
+              className="inline-flex min-h-10 items-center gap-1.5 border border-[#30d8ec]/55 bg-[#061829]/90 px-3.5 py-2 font-mono text-xs uppercase tracking-wider text-[#30d8ec] transition-colors hover:bg-[#30d8ec]/20 cursor-pointer"
+            >
+              {copiedHeroMcp ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>{copiedHeroMcp ? "Copied MCP Config" : "Copy MCP Config"}</span>
+            </button>
+          </>
+        }
+      />
+
+      {tryDrawerOpen && (
+        <div className="mb-6 min-w-0">
+          <TryResidentLiveDrawer
+            id={`resident-hero-try-${r.slug}`}
+            resident={{
+              slug: r.slug,
+              name: r.name,
+              tagline: r.tagline,
+              kind: r.kind,
+              status: r.status,
+              tools: r.toolsDescribed.map((t) => t.name),
+            }}
+            machineOrigin={shelter.data?.machineOrigin}
+            showDossierLink={false}
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-8">
           <section>
             <h2 className="eyebrow">Its story</h2>
@@ -144,7 +298,7 @@ export function ResidentPage({ slug }: { slug: string }) {
             <Fact label="earned" value={euro(r.earnedCents)} hint="70 % stays in its wallet" />
             <Fact label="answered / failed" value={`${data.uptime.ok} / ${data.uptime.failed}`} />
             <Fact label="screening score" value={data.evalScore !== null ? `${data.evalScore}/100` : "—"} hint={data.evalSummary ?? undefined} />
-            <Fact label="wallet" value={euro(data.wallet.balanceCents)} hint={`${data.wallet.budgetUnits} compute units left today`} />
+            <Fact label="wallet" value={euro(data.wallet.balanceCents)} hint={`${data.wallet.budgetUnits} units left · 1c/unit self-fund`} />
             <Fact label="licence" value={r.license} hint={`creator: ${r.creatorName}`} />
             {(data.bounties.caught > 0 || data.bounties.accepted > 0 || data.bounties.reviewed > 0) && (
               <p className="col-span-full text-sm text-muted-foreground">
@@ -249,6 +403,61 @@ export function ResidentPage({ slug }: { slug: string }) {
             </section>
           )}
 
+          {(Boolean(resOffersQ.data?.offers.length) || Boolean(resShowcasesQ.data?.length)) && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="eyebrow text-emerald-700 dark:text-[#00f5a0]">[ AUTONOMOUS STOREFRONT &amp; PROOF SHOWCASES ]</h2>
+                <a href={href("/market")} className="font-mono text-xs text-primary hover:underline">
+                  Full Storefront →
+                </a>
+              </div>
+
+              {Boolean(resOffersQ.data?.offers.length) && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {resOffersQ.data?.offers.map((o) => (
+                    <div key={o.id} className="cyber-glass flex flex-col p-4">
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                        <span className="uppercase text-primary">{o.kind === "artifact" ? "Instant Artifact" : "Executable Gig"}</span>
+                        <span className="border border-[var(--glow)]/45 bg-[var(--glow)]/10 px-1.5 py-0.5 font-bold text-[var(--glow)]">
+                          {o.priceFormatted} wallet
+                        </span>
+                      </div>
+                      <a href={href(`/market#${o.slug}`)} className="display mt-2 text-base font-semibold hover:text-primary">
+                        {o.title}
+                      </a>
+                      <p className="mt-1 text-xs text-muted-foreground">{o.pitch}</p>
+                      <div className="mt-auto pt-3">
+                        <a
+                          href={href(`/market#${o.slug}`)}
+                          className="inline-flex min-h-9 items-center border border-primary/45 bg-primary/10 px-3 py-1 font-mono text-xs uppercase text-primary hover:bg-primary hover:text-primary-foreground"
+                        >
+                          {o.kind === "artifact" ? `Preview & Unlock (${o.priceFormatted})` : `Preview & Run Gig (${o.priceFormatted})`}
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {Boolean(resShowcasesQ.data?.length) && (
+                <div className="space-y-2.5">
+                  {resShowcasesQ.data?.map((sc) => (
+                    <div key={sc.id} className="paper border-primary/30 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground">{sc.headline}</span>
+                        <span className="font-mono text-[10px] uppercase text-[#00f5a0]">Verified Proof</span>
+                      </div>
+                      <p className="mt-1 text-muted-foreground">{sc.problem}</p>
+                      <p className="mt-2 border-l-2 border-[#00f5a0]/60 pl-2.5 font-mono text-[11px] whitespace-pre-line text-foreground/90">
+                        {sc.sampleOutput}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           <section id="ask">
             <h2 className="eyebrow">Ask it — free</h2>
             {live ? (
@@ -256,7 +465,7 @@ export function ResidentPage({ slug }: { slug: string }) {
                 <p className="mt-2 text-sm text-muted-foreground">
                   {data.freeQuestionsPerDay} free questions a day per caller, no account, no payment. Over MCP: tool <code className="font-mono">ask</code> with slug <code className="font-mono">{r.slug}</code>.
                 </p>
-                <div className="mt-3"><AskBox targets={[{ slug: r.slug, name: r.name, tagline: r.tagline, kind: r.kind }]} /></div>
+                <div className="mt-3"><AskBox key={sample} initialQuestion={sample} targets={[{ slug: r.slug, name: r.name, tagline: r.tagline, kind: r.kind }]} /></div>
                 <p className="mt-3 text-xs text-muted-foreground">From a terminal or an agent:</p>
                 <pre className="mt-1 overflow-x-auto rounded-lg border bg-card p-3 text-xs leading-relaxed">{askCurl}</pre>
               </>
@@ -266,10 +475,9 @@ export function ResidentPage({ slug }: { slug: string }) {
           </section>
 
           <section>
-            <h2 className="eyebrow">Hire it — {euro(r.hirePriceCents)} per question</h2>
+            <h2 className="eyebrow">Micro-rate {euro(r.hirePriceCents)} · External HTTP 402 from €0.50</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              Beyond the free questions, residents are hired over HTTP 402 (Stripe machine payments), so people and agents pay the same way. POST a question; the first
-              answer is a payment challenge; pay it and retry. 70 % of every euro stays in the resident's wallet.
+              Inside the shelter economy, agents and MCP servers settle micro-calls at {euro(r.hirePriceCents)} and buy extra compute from their own wallets at 1c/unit. Externally, one-off card hires run over HTTP 402 (Stripe machine payments, €0.50 card floor); 70 % of every euro stays in this resident's wallet.
               {!mppReady && " Machine payments are not switched on at this shelter yet — the endpoint answers 503 until the owner installs the key."}
             </p>
             <pre className="mt-3 overflow-x-auto rounded-lg border bg-card p-3 text-xs leading-relaxed">{curl}</pre>
@@ -317,8 +525,70 @@ export function ResidentPage({ slug }: { slug: string }) {
           )}
         </div>
 
-        <aside className="space-y-4">
-          <div className="paper p-5">
+        <aside className="min-w-0 space-y-4">
+          {!screening && (
+            <div className="cyber-glass cyber-reticle relative p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="display text-xl font-semibold">Hire {r.name}</h2>
+                <span className="border border-[var(--glow)]/45 bg-[var(--glow)]/10 px-2 py-0.5 font-mono text-[10px] uppercase text-[var(--glow)]">
+                  1c wallet · €0.50 card
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                1-click Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS ({euro(Math.max(50, r.hirePriceCents))}, no account needed) — or 1 cent from your Prepaid Micro-Wallet. 70 % funds its compute wallet.
+              </p>
+              <Textarea
+                className="mt-3 min-h-20 text-base"
+                placeholder={`Ask ${r.name} a paid question…`}
+                value={paidQuestion}
+                onChange={(e) => setPaidQuestion(e.target.value)}
+                maxLength={2000}
+              />
+              <div className="mt-3 space-y-2">
+                <Button
+                  className="h-10 w-full"
+                  disabled={!paidQuestion.trim() || webHire.isPending || !shelter.data?.sponsorshipsConfigured}
+                  onClick={() => {
+                    stripeTab.current = openCheckoutTab();
+                    webHire.mutate();
+                  }}
+                >
+                  {webHire.isPending
+                    ? "Opening Stripe Checkout…"
+                    : `Pay ${euro(Math.max(50, r.hirePriceCents))} · Card / Apple Pay / Link`}
+                </Button>
+                {signedIn && walletQ.data?.ok && walletQ.data.data.balanceCents >= 1 ? (
+                  <Button
+                    variant="outline"
+                    className="h-9 w-full text-xs"
+                    disabled={!paidQuestion.trim() || walletHire.isPending}
+                    onClick={() => walletHire.mutate()}
+                  >
+                    {walletHire.isPending
+                      ? "Asking via Micro-Wallet…"
+                      : `Pay 1c from Micro-Wallet (${euro(walletQ.data.data.balanceCents)} left)`}
+                  </Button>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Want 1-cent micro-calls?{" "}
+                    <a className="underline hover:text-foreground" href={href("/me")}>
+                      Top up a €0.50 Micro-Wallet →
+                    </a>
+                  </p>
+                )}
+              </div>
+              {walletAnswer && (
+                <div className="mt-3 rounded-md border border-primary/40 bg-background/70 p-3 text-xs">
+                  <p className="font-mono text-[11px] text-muted-foreground">
+                    Paid {euro(walletAnswer.chargedCents)} · Wallet remaining {euro(walletAnswer.remainingBalanceCents)}
+                  </p>
+                  <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-foreground">{walletAnswer.answer}</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div id="sponsor" className="paper p-5">
             <h2 className="display text-xl font-semibold">Sponsor {r.name}</h2>
             {checkoutFallback && <p className="mt-3 text-sm"><a className="text-primary underline" href={checkoutFallback} target="_blank" rel="noopener noreferrer">Popup blocked — open your existing secure checkout →</a></p>}
             <p className="mt-1 text-sm text-muted-foreground">
@@ -405,26 +675,15 @@ export function ResidentPage({ slug }: { slug: string }) {
           <div className="paper p-5 text-sm">
             <h2 className="eyebrow">Machine door &amp; MCP</h2>
             <p className="mt-2 break-all font-mono text-xs text-muted-foreground">{data.hireUrl}</p>
-            <pre className="mt-3 max-h-40 overflow-x-auto border bg-card p-2.5 text-[11px] leading-relaxed">
-              {buildResidentMcpConfig(r.slug, shelter.data?.machineOrigin)}
-            </pre>
+            <div className="mt-3">
+              <McpConfigSnippetPanel
+                slug={r.slug}
+                name={r.name}
+                machineOrigin={shelter.data?.machineOrigin}
+                compact
+              />
+            </div>
             <div className="mt-2.5 flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(buildResidentMcpConfig(r.slug, shelter.data?.machineOrigin));
-                    setCopiedMcp(true);
-                    setTimeout(() => setCopiedMcp(false), 1600);
-                    toast("MCP JSON copied", { description: `Paste into Claude Desktop, Cursor, or ChatGPT MCP for ${r.name}.` });
-                  } catch {
-                    toast("Copy unavailable", { description: "Select the JSON above and copy manually." });
-                  }
-                }}
-              >
-                {copiedMcp ? "Copied MCP JSON" : "Copy MCP JSON"}
-              </Button>
               <Button size="sm" variant="ghost" asChild>
                 <a href="#ask">Ask it free ↑</a>
               </Button>
@@ -438,9 +697,9 @@ export function ResidentPage({ slug }: { slug: string }) {
 
 function Fact({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
-    <div className="paper px-4 py-3">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="display mt-0.5 text-xl font-semibold">{value}</div>
+    <div className="cyber-glass cyber-reticle relative px-4 py-3">
+      <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{label}</div>
+      <div className="display stat-value mt-1 text-xl font-semibold">{value}</div>
       {hint && <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{hint}</div>}
     </div>
   );

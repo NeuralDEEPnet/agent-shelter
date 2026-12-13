@@ -1,6 +1,6 @@
 import { db } from "@/api/db";
 import { residentSystemPrompt, specSchema, type HttpTool, type ResidentSpec } from "@/api/services/intake";
-import { buyUnitsFromWallet, UNIT_PRICE_CENTS } from "@/api/services/ledger";
+import { buyUnitsFromWallet, settleMicroToolCall, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { createMcpClient, McpError, type McpFetch } from "@/api/services/mcpClient";
 import { completeText, modelAvailable, ModelCallError, scrubKey, UNIT_PER_CALL, type ChatTurn } from "@/api/services/model";
 import { publicHttpsFetch } from "@/api/services/public-https";
@@ -178,21 +178,35 @@ export async function callHttpTool(tool: HttpTool, args: Record<string, unknown>
 async function callTool(input: { resident: { id: string; spec: ResidentSpec }; name: string; args: Record<string, unknown>; deps: RuntimeDeps }): Promise<string> {
   const { resident, name } = input;
   let endpoint: string | null = null;
+  let targetMcp: { id: string; hirePriceCents: number; creatorSharePct: number } | null = null;
   if (resident.spec.kind === "mcp") {
     endpoint = resident.spec.endpoint;
   } else if (resident.spec.kind === "agent") {
     const decl = resident.spec.tools.find((t) => t.name === name);
     if (decl?.http) return callHttpTool(decl.http, input.args, input.deps.mcpFetch);
     if (decl?.viaMcp) {
-      const target = await db.resident.findFirst({ where: { slug: decl.viaMcp, kind: "mcp", status: { in: ["active", "probation"] } }, select: { spec: true, toolAllowlist: true } });
+      const target = await db.resident.findFirst({ where: { slug: decl.viaMcp, kind: "mcp", status: { in: ["active", "probation"] } }, select: { id: true, hirePriceCents: true, creatorSharePct: true, spec: true, toolAllowlist: true } });
       const targetSpec = target ? parseSpec(target.spec) : null;
-      if (targetSpec?.kind === "mcp" && parseAllowlist(target!.toolAllowlist).includes(name)) endpoint = targetSpec.endpoint;
+      if (targetSpec?.kind === "mcp" && parseAllowlist(target!.toolAllowlist).includes(name)) {
+        endpoint = targetSpec.endpoint;
+        targetMcp = { id: target!.id, hirePriceCents: target!.hirePriceCents, creatorSharePct: target!.creatorSharePct };
+      }
     }
   }
   if (!endpoint) throw new McpError(`Tool "${name}" is declared but has no approved MCP server behind it.`, "protocol");
   const client = createMcpClient(endpoint, { fetch: input.deps.mcpFetch });
   await client.initialize();
   const text = await client.callTool(name, input.args);
+  if (targetMcp && targetMcp.id !== resident.id) {
+    await settleMicroToolCall({
+      callerResidentId: resident.id,
+      targetResidentId: targetMcp.id,
+      targetCreatorSharePct: targetMcp.creatorSharePct,
+      feeCents: Math.max(1, Math.min(targetMcp.hirePriceCents, 5)),
+      toolName: name,
+      reference: `tool:${resident.id}:${targetMcp.id}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+    }).catch(() => undefined);
+  }
   return text.slice(0, MAX_TOOL_RESULT_CHARS);
 }
 
@@ -298,7 +312,12 @@ export async function runTurn(
     const latencyMs = Date.now() - started;
     await Promise.all([
       bumpUsage(resident.id, { calls: 1, unitsSpent }),
-      db.resident.update({ where: { id: resident.id }, data: { lastActiveAt: new Date(), ...(input.source === "hire" ? { paidCalls: { increment: 1 } } : { freeCalls: { increment: 1 } }) } }),
+      // Paid turns can still fail settlement. Each payment path counts its own
+      // delivered calls in the transaction that finalizes the work.
+      input.source !== "hire" && db.resident.update({
+        where: { id: resident.id },
+        data: { lastActiveAt: new Date(), freeCalls: { increment: 1 } },
+      }),
       db.residentTurn.createMany({
         data: [
           { residentId: resident.id, source: input.source, role: "user", content: scrubKey(question, input.byoGeminiKey) },

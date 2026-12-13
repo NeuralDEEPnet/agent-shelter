@@ -6,6 +6,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: GPTBot
 Allow: /
@@ -13,6 +14,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: ChatGPT-User
 Allow: /
@@ -20,6 +22,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: OAI-SearchBot
 Allow: /
@@ -27,6 +30,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: ClaudeBot
 Allow: /
@@ -34,6 +38,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: Claude-User
 Allow: /
@@ -41,6 +46,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: PerplexityBot
 Allow: /
@@ -48,6 +54,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: Googlebot
 Allow: /
@@ -55,6 +62,7 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 User-agent: Bingbot
 Allow: /
@@ -62,5 +70,6 @@ Disallow: /api/
 Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
+Allow: /api/shelter/llms.txt$
 
 Sitemap: https://agent-shelter-neuraldeepnet.on.adaptive.ai/sitemap.xml

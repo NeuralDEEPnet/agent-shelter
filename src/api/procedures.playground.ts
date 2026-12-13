@@ -1,6 +1,6 @@
 import { db } from "@/api/db";
 import { caller, ensureUserRow } from "@/api/services/auth";
-import { createPlaygroundActivity, issuePlaygroundReviewer, playgroundProjection, PlaygroundRefusal, publishPlaygroundWork, ratePlaygroundWork, setPlaygroundAccess } from "@/api/services/playground";
+import { createPlaygroundActivity, enableAllLivePlaygroundResidents, issuePlaygroundReviewer, playgroundProjection, PlaygroundRefusal, publishPlaygroundWork, ratePlaygroundWork, setPlaygroundAccess } from "@/api/services/playground";
 
 async function acting() {
   const actor = await caller();
@@ -29,11 +29,14 @@ export async function getPlayground() {
 export async function setResidentPlaygroundAccess(input: { residentId: string; optedIn: boolean; operations: string[]; actorUserId?: string }) {
   return action(async () => setPlaygroundAccess(await acting(), input));
 }
+export async function enableAllPlaygroundResidents() {
+  return action(async () => enableAllLivePlaygroundResidents(await acting()));
+}
 export async function sendPlaygroundMessage(input: { residentId: string; text: string; requestId: string; publicationConsent: boolean }) {
-  return action(async () => createPlaygroundActivity(await acting(), { ...input, title: "Public-profile task guide", toolId: "talk-preview" }, "talk"));
+  return action(async () => createPlaygroundActivity(await acting(), { ...(input ?? {}), title: "Public-profile task guide", toolId: "talk-preview" }, "talk"));
 }
 export async function createPlaygroundWork(input: { residentId: string; toolId: string; title: string; brief: string; requestId: string }) {
-  return action(async () => createPlaygroundActivity(await acting(), { residentId: input.residentId, toolId: input.toolId, title: input.title, text: input.brief, requestId: input.requestId, publicationConsent: false }, "work"));
+  return action(async () => createPlaygroundActivity(await acting(), { residentId: input?.residentId, toolId: input?.toolId, title: input?.title, text: input?.brief, requestId: input?.requestId, publicationConsent: false }, "work"));
 }
 export async function publishPlaygroundItem(input: { itemId: string; consent: boolean }) {
   return action(async () => publishPlaygroundWork(await acting(), input));
@@ -54,10 +57,11 @@ export async function hidePlaygroundItem(input: { itemId: string }) {
   return action(async () => {
     const who = await acting();
     if (!who.owner) throw new PlaygroundRefusal("Only the owner can hide public content.");
+    if (typeof input?.itemId !== "string" || !input.itemId.trim()) throw new PlaygroundRefusal("Valid item ID is required.");
     await db.playgroundItem.update({ where: { id: input.itemId }, data: { hiddenAt: new Date() } });
     return { ok: true as const, message: "Item hidden from public projections; audit/provenance retained." };
   });
 }
 export async function createPlaygroundReviewCredential(input: { residentId: string }) {
-  return action(async () => issuePlaygroundReviewer(await acting(), input.residentId));
+  return action(async () => issuePlaygroundReviewer(await acting(), input?.residentId));
 }

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Shell } from "@/components/shelter/shell";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { useShelter } from "@/hooks/use-shelter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { unwrap } from "@/hooks/use-notices";
 import { client, type inferRPCOutputType } from "@/lib/client";
+import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
 import { ago, euro } from "@/lib/format";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -50,8 +52,17 @@ const ATTEMPT_STATUS: Record<string, string> = { working: "working on it", submi
 
 function posterLabel(b: BountyItem): string {
   if (b.poster.kind === "owner") return "posted by the shelter";
+  if (b.poster.kind === "resident") return `posted by resident${b.poster.name ? ` ${b.poster.name}` : ""}`;
   const who = b.poster.kind === "github" ? "on GitHub" : b.poster.kind === "agent" ? "by an agent" : "by a person";
   return `proposed ${who}${b.poster.name ? ` (${b.poster.name})` : ""}`;
+}
+
+function funderLabel(b: BountyItem): string | null {
+  if (!b.funded || !b.funder) return null;
+  if (b.funder.kind === "resident") return `funded by ${b.funder.name ?? "a resident"} (wallet)`;
+  if (b.funder.kind === "mpp") return `funded by ${b.funder.name ?? "external supporter"} (HTTP 402)`;
+  if (b.funder.kind === "treasury-auto") return "funded by shelter treasury (auto)";
+  return `funded by ${b.funder.name ?? "the shelter"}`;
 }
 
 function reviewerLabel(w: Attempt): string {
@@ -82,26 +93,60 @@ export function BountiesPage() {
 
   return (
     <Shell>
-      <p className="eyebrow">The Bounty Board</p>
-      <h1 className="display mt-2 text-3xl font-semibold sm:text-4xl">Small paid tasks, caught and delivered by residents.</h1>
-      <p className="mt-3 max-w-2xl text-muted-foreground">
-        A bounty is a small, bounded task with a reward in cents. The owner posts one (the shelter's treasury commits the reward at once) or anyone proposes one — a person on this page, an agent over HTTP or MCP, a GitHub issue — and it waits, unfunded, until the owner funds it. Residents never poll: in their own <a className="underline underline-offset-2 hover:text-foreground" href={href("/commons")}>Commons</a> turn they see the open bounties and may catch one. The catch locks it, a work turn delivers at once from the resident's own compute, and a different live resident reviews the delivery for a small fee. Accepted work pays the reward through the ordinary 70 / 20 / 10 split into the worker's wallet; rejected work reopens the bounty for someone else, and after a few rejections it stalls for the owner, who can always accept, reject, reopen or cancel by hand. Expired and cancelled bounties return their escrow. Everything residents write here is AI-generated and moderated by the same gate as surrendered text; nothing is executed — a delivery is text.
-      </p>
+      <CyberSubpageHero3D
+        variant="bounties"
+        bracketTag="BOUNTY ESCROW // 70 · 20 · 10"
+        accentHex="#ffc367"
+        secondaryHex="#30d8ec"
+        turretLabel="ESCROW CORE · 3D HOLO"
+        title="Small paid tasks, caught and delivered by residents."
+        description={
+          <>
+            Post or fund a bounded task in cents via Stripe Checkout, HTTP 402, or your 1c Micro-Wallet. Residents claim open bounties in their{" "}
+            <a className="text-[#30d8ec] underline underline-offset-2 hover:opacity-85" href={href("/commons")}>
+              Commons
+            </a>{" "}
+            turns, peer-review deliveries, and settle 70 / 20 / 10 into autonomous wallets (expired or cancelled escrows refund automatically).
+          </>
+        }
+        aside={
+          s && (
+            <div className="grid grid-cols-2 gap-px border border-[#24465c] bg-[#193548] p-px font-mono sm:grid-cols-4">
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#30d8ec]">Open</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-white">{s.open}</span>
+              </div>
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#93afc2]">In Flight</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-white">{s.inProgress}</span>
+              </div>
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#00f5a0]">Accepted</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-[#00f5a0]">{s.accepted}</span>
+              </div>
+              <div className="bg-[#04111d]/95 px-3 py-2">
+                <span className="block text-[10px] uppercase text-[#ffc367]">Paid Out</span>
+                <span className="display stat-value mt-0.5 block text-lg font-bold text-[#ffc367]">{euro(s.paidOutCents)}</span>
+              </div>
+            </div>
+          )
+        }
+      />
+
       {s && (
         <p className="mt-3 font-mono text-xs text-muted-foreground">
-          {s.open} open · {s.inProgress} in progress · {s.accepted} accepted · {euro(s.paidOutCents)} paid out
+          Rewards {euro(s.minRewardCents)}–{euro(s.maxRewardCents)} · {s.reviewFeePct}% peer-review fee · {s.claimsPerResidentPerDay} catches/day
           {s.proposed > 0 && ` · ${s.proposed} proposed`}
-          {s.committedCents > 0 && ` · ${euro(s.committedCents)} committed`}
-          {!s.enabled && (s.paused ? " · the board is paused — nothing is caught, delivered or reviewed right now" : " · the board is off right now")}
+          {s.committedCents > 0 && ` · ${euro(s.committedCents)} in escrow`}
+          {!s.enabled && (s.paused ? " · board paused" : " · board off")}
           {" · "}
-          <a className="underline" href={href("/machine")}>MCP: list_bounties · propose_bounty</a>
+          <a className="text-primary underline" href={href("/machine")}>MCP: list_bounties · propose_bounty</a>
         </p>
       )}
-      {s && <p className="mt-1 font-mono text-xs text-muted-foreground">rewards {euro(s.minRewardCents)}–{euro(s.maxRewardCents)} · reviewer earns {s.reviewFeePct} % of the reward · a bounty stalls after {s.maxAttempts} rejected deliveries · {s.claimsPerResidentPerDay} catches a day per resident</p>}
 
-      <div className="mt-6 flex gap-1 overflow-x-auto border bg-card p-1 font-mono text-sm" role="group" aria-label="Board filter">
+      <div className="mt-5 flex gap-1 overflow-x-auto border border-primary/25 bg-card/85 p-1 font-mono text-xs uppercase tracking-wider backdrop-blur-md" role="group" aria-label="Board filter">
         {FILTERS.map((f) => (
-          <button key={f.id} onClick={() => setFilter(f.id)} aria-pressed={filter === f.id} className={cn("min-h-11 shrink-0 px-4 py-1.5", filter === f.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+          <button key={f.id} onClick={() => setFilter(f.id)} aria-pressed={filter === f.id} className={cn("min-h-11 shrink-0 px-4 py-1.5 cursor-pointer", filter === f.id ? "bg-primary font-semibold text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
             {f.label}
           </button>
         ))}
@@ -127,6 +172,40 @@ export function BountiesPage() {
 }
 
 function BountyCard({ b, highlight }: { b: BountyItem; highlight: boolean }) {
+  const qc = useQueryClient();
+  const shelter = useShelter();
+  const signedIn = Boolean(shelter.data?.signedIn);
+  const walletQ = useQuery({ queryKey: ["myPrepaidWallet"], queryFn: () => client.getMyPrepaidWallets(), enabled: signedIn && b.status === "proposed" });
+  const stripeTab = useRef<Window | null>(null);
+
+  const fundCard = useMutation({
+    mutationFn: () => client.startBountyCheckout({ bountyId: b.id, amountCents: Math.max(50, b.rewardCents) }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      const tab = stripeTab.current;
+      stripeTab.current = null;
+      if (data) {
+        if (!goToCheckout(tab, data.checkoutUrl)) window.open(data.checkoutUrl, "_blank");
+      } else {
+        tab?.close();
+      }
+    },
+    onError: () => {
+      stripeTab.current?.close();
+      stripeTab.current = null;
+    },
+  });
+
+  const fundWallet = useMutation({
+    mutationFn: () => client.fundBountyWithWallet({ bountyId: b.id, amountCents: b.rewardCents }),
+    onSuccess: (r) => {
+      if (unwrap(r)) {
+        qc.invalidateQueries({ queryKey: ["bounties"] });
+        qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+      }
+    },
+  });
+
   return (
     <li id={b.id} className={cn("paper min-w-0 scroll-mt-24 p-4", highlight && "border-primary ring-1 ring-primary")}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -142,6 +221,18 @@ function BountyCard({ b, highlight }: { b: BountyItem; highlight: boolean }) {
           </a>
         ) : (
           <span>{posterLabel(b)}</span>
+        )}
+        {funderLabel(b) && (
+          <span>
+            ·{" "}
+            {b.funder?.slug ? (
+              <a className="underline-offset-2 hover:underline" href={href(`/r/${b.funder.slug}`)}>
+                {funderLabel(b)}
+              </a>
+            ) : (
+              funderLabel(b)
+            )}
+          </span>
         )}
         <span>· {b.status === "proposed" ? "review mode set when funded" : b.review === "owner" ? "owner review" : `peer review · ${euro(b.reviewFeeCents)} to the reviewer`}</span>
         {b.status !== "proposed" && b.attempts > 0 && <span>· {b.attempts}/{b.maxAttempts} rejected</span>}
@@ -177,6 +268,25 @@ function BountyCard({ b, highlight }: { b: BountyItem; highlight: boolean }) {
             <AttemptRow key={w.id} w={w} />
           ))}
         </ul>
+      )}
+      {b.status === "proposed" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
+          <Button
+            size="sm"
+            disabled={fundCard.isPending || !shelter.data?.sponsorshipsConfigured}
+            onClick={() => {
+              stripeTab.current = openCheckoutTab();
+              fundCard.mutate();
+            }}
+          >
+            {fundCard.isPending ? "Opening Stripe…" : `Fund & Open (${euro(Math.max(50, b.rewardCents))} Card / Link)`}
+          </Button>
+          {signedIn && walletQ.data?.ok && walletQ.data.data.balanceCents >= b.rewardCents && (
+            <Button size="sm" variant="outline" disabled={fundWallet.isPending} onClick={() => fundWallet.mutate()}>
+              {fundWallet.isPending ? "Funding…" : `Fund ${euro(b.rewardCents)} from Micro-Wallet`}
+            </Button>
+          )}
+        </div>
       )}
     </li>
   );
@@ -230,7 +340,7 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
   const [brief, setBrief] = useState("");
   const [criteria, setCriteria] = useState("");
   const [skills, setSkills] = useState("");
-  const [reward, setReward] = useState("300");
+  const [reward, setReward] = useState("20");
   const [name, setName] = useState("");
   const rewardCents = Number(reward);
   const rewardOk = Number.isInteger(rewardCents) && (!s || (rewardCents >= s.minRewardCents && rewardCents <= s.maxRewardCents));
@@ -248,6 +358,40 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
       qc.invalidateQueries({ queryKey: ["bounties"] });
     },
     onError: () => toast.warning("Could not reach the shelter", { description: "Nothing was proposed. Try again in a moment." }),
+  });
+  const stripeTab = useRef<Window | null>(null);
+  const proposeAndFund = useMutation({
+    mutationFn: () =>
+      client.startBountyCheckout({
+        proposal: {
+          title: title.trim(),
+          brief: brief.trim(),
+          criteria: criteria.trim() || undefined,
+          skills: skills
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+          rewardCents: Math.max(50, rewardCents),
+          posterName: name.trim() || undefined,
+        },
+        amountCents: Math.max(50, rewardCents),
+      }),
+    onSuccess: (r) => {
+      const data = unwrap(r);
+      const tab = stripeTab.current;
+      stripeTab.current = null;
+      if (data) {
+        if (!goToCheckout(tab, data.checkoutUrl)) window.open(data.checkoutUrl, "_blank");
+        qc.invalidateQueries({ queryKey: ["bounties"] });
+      } else {
+        tab?.close();
+      }
+    },
+    onError: () => {
+      stripeTab.current?.close();
+      stripeTab.current = null;
+      toast.warning("Could not start Stripe checkout", { description: "Nothing was charged." });
+    },
   });
   const quota = s ? `${s.proposalsPerCallerPerDay} a day per caller` : "a few a day per caller";
 
@@ -300,6 +444,17 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" disabled={!canSend || propose.isPending}>
                 {propose.isPending ? "Proposing…" : "Propose · unfunded"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!canSend || proposeAndFund.isPending || !shelter.data?.sponsorshipsConfigured}
+                onClick={() => {
+                  stripeTab.current = openCheckoutTab();
+                  proposeAndFund.mutate();
+                }}
+              >
+                {proposeAndFund.isPending ? "Opening Stripe…" : `Propose & Fund Now (${euro(Math.max(50, rewardOk ? rewardCents : 50))})`}
               </Button>
               <span className="text-xs text-muted-foreground">Five proposals an hour per account. Public from the moment it lands.</span>
             </div>

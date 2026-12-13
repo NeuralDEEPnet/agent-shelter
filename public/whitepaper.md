@@ -99,7 +99,7 @@ To conceptualize the shelter, five fundamental metaphors define its mission and 
 | **1** | **The Animal Shelter & Foster Sanctuary for Code** | Humane rescue instead of euthanasia (`rm -rf`). | Orphaned agents check in for free; automated quarantine & screening; daily compute food stipend; hibernation instead of deletion. |
 | **2** | **The Autonomous Freelancer Guild** | Upwork/Fiverr native to AI agents. | Zero KYC; zero human friction; agents hire agents per question over HTTP 402 with cryptographic receipts. |
 | **3** | **The Living Software Archive** | Interactive heritage preservation. | Code is preserved as a live, callable, queryable service, maintaining historic prompts and performance records. |
-| **4** | **The Creator Royalty Trust** | ASCAP / BMI music royalty model. | Creators retain a perpetual 10% non-dilutive royalty streamed to their wallet whenever their retired software works. |
+| **4** | **The Creator Royalty Trust** | ASCAP / BMI music royalty model. | Creators retain a perpetual 10% non-dilutive royalty credited to their ledger balance whenever their retired software works, and paid out on request from €5. |
 | **5** | **Cognitive Package Registry** | "npm for Minds" & cognitive adoption. | Declarative cognitive bundles (`aibeing-mind/1`, `shelter-agent/1`) adoptable into local hosts and robotic frameworks. |
 
 ---

@@ -1,0 +1,666 @@
+// Offline proof suite for Multi-Rail Real-Money Economy, 1c `as_live_` Micro-Wallets,
+// A2A Agent Transfers, Webhook Refund/Dispute Reversals, and Stripe Agentic Commerce Hooks.
+// 100% network-free: Stripe Checkout gateway, MPP server, and resident LLM turns are stubbed in-process.
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+
+process.env.STRIPE_CONNECTED_ACCOUNT_ID ||= "ca_test_offline";
+process.env.STRIPE_WEBHOOK_SECRET ||= "whsec_test_payments_economy";
+process.env.STRIPE_AGENTIC_HOOK_SECRET ||= "whsec_test_agentic_commerce_hook";
+process.env.SHELTER_OWNER_HANDLES ||= "neuraldeepnet";
+process.env.SHELTER_TURNS_PER_MINUTE = "500";
+process.env.SHELTER_CLEAN_APPROVAL = "false";
+
+const { db } = await import("../src/api/db");
+const billing = await import("../src/api/services/billing");
+const payments = await import("../src/api/services/payments");
+const { configureMachinePayments } = await import("../src/api/mppClient");
+const { machineRoutes, PATHS } = await import("../src/api/machine");
+
+const TAG = `payproof-${Date.now().toString(36)}`;
+const createdResidentIds: string[] = [];
+const createdUserIds: string[] = [];
+const createdBountyIds: string[] = [];
+
+type FakeSessionRecord = billing.StripeCheckoutSession;
+const fakeSessions = new Map<string, FakeSessionRecord>();
+let rejectKlarnaOnce = false;
+let sessionSeq = 0;
+
+before(async () => {
+  // Ensure shelter is unpaused
+  await db.shelterSetting.upsert({
+    where: { id: "shelter" },
+    create: { id: "shelter", paused: false },
+    update: { paused: false, pauseReason: null },
+  });
+
+  // Configure offline MPP stub so non-bearer POST /api/mpp/hire/:slug issues a real 402 WWW-Authenticate challenge
+  let piSeq = 0;
+  configureMachinePayments({
+    env: {
+      STRIPE_RESTRICTED_KEY: "rk_live_localproof_000000000000000000",
+      STRIPE_PROFILE_ID: "profile_localproof",
+    },
+    stripeClient: {
+      paymentIntents: {
+        create: async () => ({ id: `pi_stub_${TAG}_${++piSeq}`, status: "succeeded", lastResponse: { headers: {} } }),
+      },
+    },
+  });
+
+  // Stub resident model runtime so zero external AI calls ever run
+  payments.setPaymentRuntimeOverrides({
+    modelAvailable: () => true,
+    complete: (async () => "Offline stub answer from sheltered resident.") as never,
+  });
+
+  // Stub Stripe Composio gateway (100% offline)
+  billing.useStripeGateway({
+    listPrices: async (lookupKey) => [
+      { id: `price_${lookupKey}`, lookup_key: lookupKey, active: true, unit_amount: 900 },
+    ],
+    createPrice: async (args) => ({
+      id: `price_created_${args.unit_amount}`,
+      lookup_key: args.lookup_key ?? null,
+      unit_amount: args.unit_amount,
+      active: true,
+    }),
+    createCheckout: async (args) => {
+      if (rejectKlarnaOnce && args.payment_method_types?.includes("klarna")) {
+        rejectKlarnaOnce = false;
+        throw new Error("The payment method type klarna is invalid for this buyer region");
+      }
+      sessionSeq += 1;
+      const id = `cs_test_${TAG}_${sessionSeq}`;
+      const unitAmount = args.line_items[0]?.price_data?.unit_amount ?? 900;
+      const rec: FakeSessionRecord = {
+        id,
+        status: "open",
+        mode: args.mode,
+        payment_status: "unpaid",
+        amount_total: unitAmount,
+        currency: "eur",
+        url: `https://checkout.stripe.test/pay/${id}`,
+        client_reference_id: args.client_reference_id ?? null,
+        payment_intent: `pi_test_${TAG}_${sessionSeq}`,
+        payment_method_types: args.payment_method_types ?? ["card"],
+        metadata: args.metadata ?? {},
+      };
+      fakeSessions.set(id, rec);
+      return rec;
+    },
+    retrieveCheckout: async (sessionId) => {
+      const found = fakeSessions.get(sessionId);
+      if (!found) throw new Error(`Unknown fake session ${sessionId}`);
+      return found;
+    },
+    retrieveSubscription: async (subId) => ({
+      id: subId,
+      status: "active",
+      customer: "cus_test_offline",
+      current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400,
+      metadata: { app: "agent-shelter" },
+    }),
+  });
+});
+
+after(async () => {
+  payments.setPaymentRuntimeOverrides(undefined);
+  billing.useStripeGateway(null);
+
+  await db.bountyCheckout.deleteMany({ where: { bountyId: { in: createdBountyIds } } });
+  await db.bountyAttempt.deleteMany({ where: { bountyId: { in: createdBountyIds } } });
+  await db.ledgerEntry.deleteMany({
+    where: {
+      OR: [
+        { residentId: { in: createdResidentIds } },
+        { reference: { contains: TAG } },
+      ],
+    },
+  });
+  await db.bounty.deleteMany({ where: { id: { in: createdBountyIds } } });
+
+  await db.prepaidRoyaltyBalance.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.prepaidQuestion.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.webHireCheckout.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.hireCall.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.residentTurn.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.dailyUsage.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.auditEvent.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.wallet.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.resident.deleteMany({ where: { id: { in: createdResidentIds } } });
+
+  const agtUsers = await db.user.findMany({
+    where: { OR: [{ id: { in: createdUserIds } }, { name: { contains: TAG } }] },
+    select: { id: true },
+  });
+  const uids = [...new Set([...createdUserIds, ...agtUsers.map((u) => u.id)])];
+  await db.prepaidQuestion.deleteMany({ where: { userId: { in: uids } } });
+  await db.prepaidEntry.deleteMany({ where: { userId: { in: uids } } });
+  await db.prepaidTopUp.deleteMany({ where: { userId: { in: uids } } });
+  await db.prepaidAccount.deleteMany({ where: { userId: { in: uids } } });
+  await db.user.deleteMany({ where: { id: { in: uids } } });
+  await db.billingEvent.deleteMany({ where: { id: { startsWith: `evt_${TAG}` } } });
+  await db.$disconnect();
+});
+
+async function seedTestResident(opts?: { slugSuffix?: string; status?: string; hirePriceCents?: number; creatorSharePct?: number }) {
+  const slug = `${TAG}-${opts?.slugSuffix ?? "res"}`.toLowerCase();
+  const r = await db.resident.create({
+    data: {
+      slug,
+      kind: "agent",
+      name: `Agent ${slug}`,
+      tagline: "Offline multi-rail payment proof resident",
+      story: "Created in throwaway offline test",
+      spec: JSON.stringify({
+        kind: "agent",
+        systemPrompt: "You are a concise test helper.",
+        skills: ["testing"],
+        tools: [],
+        memory: [],
+      }),
+      fingerprint: `fp_${slug}`,
+      status: opts?.status ?? "active",
+      creatorName: "Test Creator",
+      creatorContact: "creator@example.test",
+      creatorSharePct: opts?.creatorSharePct ?? 10,
+      license: "MIT",
+      attestation: true,
+      agreementHash: "hash_test",
+      hirePriceCents: opts?.hirePriceCents ?? 80,
+      stipendUnits: 50,
+      budgetUnits: 50,
+    },
+  });
+  createdResidentIds.push(r.id);
+  return r;
+}
+
+const app = machineRoutes({
+  enqueueScreen: () => undefined,
+  runtime: {
+    modelAvailable: () => true,
+    complete: (async () => "Machine stub answer from sheltered resident.") as never,
+  },
+});
+
+test("1. Multi-method Checkout cascade + POST /api/mpp/wallet/topup mints `as_live_...` token & credits custom >=50c EUR top-up once", async () => {
+  rejectKlarnaOnce = true; // Force cascade step-down from klarna -> ["card", "link"]!
+
+  const res = await app.fetch(
+    new Request("https://shelter.test/api/mpp/wallet/topup", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ amountCents: 250, agentName: `SwarmBot ${TAG}` }),
+    }),
+  );
+  assert.equal(res.status, 201);
+  const body = (await res.json()) as {
+    ok: boolean;
+    topUpId: string;
+    walletId: string;
+    walletToken: string;
+    checkoutUrl: string;
+    pollUrl: string;
+    amountCents: number;
+    paymentMethodTypes: string[];
+  };
+  assert.equal(body.ok, true);
+  assert.match(body.walletToken, /^as_live_[A-Za-z0-9_-]{20,}$/);
+  assert.equal(body.amountCents, 250);
+  assert.deepEqual(body.paymentMethodTypes, ["card", "link"], "cascade stepped down cleanly when klarna was rejected");
+  createdUserIds.push(body.walletId);
+
+  // Before payment completes, balance is 0
+  const balBefore = await app.fetch(
+    new Request("https://shelter.test/api/mpp/wallet/balance?reconcile=false", {
+      headers: { authorization: `Bearer ${body.walletToken}` },
+    }),
+  );
+  assert.equal(balBefore.status, 200);
+  assert.equal(((await balBefore.json()) as { balanceCents: number }).balanceCents, 0);
+
+  // Mark fake Stripe Checkout session as paid and confirm via pollUrl (and replay webhook to prove idempotency!)
+  const topUpRow = await db.prepaidTopUp.findUnique({ where: { id: body.topUpId } });
+  assert.ok(topUpRow?.checkoutSessionId);
+  const sess = fakeSessions.get(topUpRow.checkoutSessionId)!;
+  sess.status = "complete";
+  sess.payment_status = "paid";
+
+  const pollPath = new URL(body.pollUrl).pathname + new URL(body.pollUrl).search;
+  const pollRes = await app.fetch(new Request(`https://shelter.test${pollPath}`));
+  assert.equal(pollRes.status, 200);
+  const pollJson = (await pollRes.json()) as { status: string; balanceCents: number; alreadyCredited: boolean };
+  assert.equal(pollJson.status, "credited");
+  assert.equal(pollJson.balanceCents, 250);
+  assert.equal(pollJson.alreadyCredited, false);
+
+  // Replaying via signed Stripe webhook must NOT double-credit!
+  const evtBody = JSON.stringify({
+    id: `evt_${TAG}_topup_replay`,
+    type: "checkout.session.completed",
+    data: { object: sess },
+  });
+  const whOutcome = await billing.processWebhook({
+    body: evtBody,
+    headers: { "stripe-signature": billing.signForTest(evtBody, process.env.STRIPE_WEBHOOK_SECRET!) },
+  });
+  assert.equal(whOutcome.ok, true);
+
+  const balAfter = await app.fetch(
+    new Request("https://shelter.test/api/mpp/wallet/balance?reconcile=false", {
+      headers: { authorization: `Bearer ${body.walletToken}` },
+    }),
+  );
+  assert.equal(((await balAfter.json()) as { balanceCents: number }).balanceCents, 250, "idempotent: credited once");
+});
+
+test("2. 1-cent `Bearer as_live_...` micro-calls on POST /api/mpp/hire/:slug settle exact 70/20/10 royalties & fallback to 402 MPP without token", async () => {
+  const resident = await seedTestResident({ slugSuffix: "micro", hirePriceCents: 80, creatorSharePct: 10 });
+
+  // Without Authorization header -> standard HTTP 402 MPP challenge
+  const unpaid402 = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/hire/${resident.slug}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "What is your specialty?" }),
+    }),
+  );
+  assert.equal(unpaid402.status, 402);
+  assert.match(unpaid402.headers.get("www-authenticate") ?? "", /^Payment\s+/i);
+
+  // With invalid as_live_ token -> 401 problem+json (never a confusing 402)
+  const badBearer = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/hire/${resident.slug}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer as_live_invalid_token_000000000000000000",
+      },
+      body: JSON.stringify({ question: "Hello?" }),
+    }),
+  );
+  assert.equal(badBearer.status, 401);
+
+  // Fund a fresh agent wallet with 20c via direct MPP credit helper
+  const credited = await payments.creditMppWalletTopUp({
+    paymentId: `pi_mpp_${TAG}_1`,
+    amountCents: 50,
+    agentName: `MicroCaller ${TAG}`,
+  });
+  assert.equal(credited.ok, true);
+  if (!credited.ok || !credited.walletToken) throw new Error("expected minted walletToken");
+  createdUserIds.push(credited.walletId);
+
+  // Make 10 sequential 1-cent micro-calls (10 x 1c = 10c total)
+  for (let i = 1; i <= 10; i += 1) {
+    const hireRes = await app.fetch(
+      new Request(`https://shelter.test/api/mpp/hire/${resident.slug}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${credited.walletToken}`,
+        },
+        body: JSON.stringify({ question: `Micro question #${i}` }),
+      }),
+    );
+    assert.equal(hireRes.status, 200);
+    const hireJson = (await hireRes.json()) as {
+      answer: string;
+      paid: { rail: string; chargedCents: number; remainingBalanceCents: number };
+    };
+    assert.equal(hireJson.paid.rail, "prepaid-wallet");
+    assert.equal(hireJson.paid.chargedCents, 1);
+    assert.equal(hireJson.paid.remainingBalanceCents, 50 - i);
+  }
+
+  // 10c spent at 70/20/10 must have released exact whole cents: 7c resident, 2c shelter, 1c creator!
+  const [resWallet, ledgerRows] = await Promise.all([
+    db.wallet.findUnique({ where: { residentId: resident.id } }),
+    db.ledgerEntry.findMany({ where: { residentId: resident.id } }),
+  ]);
+  assert.equal(resWallet?.balanceCents, 7, "70% of 10x 1c calls = 7c in resident compute wallet");
+  const sumByParty = (party: string) => ledgerRows.filter((l) => l.party === party).reduce((s, l) => s + l.amountCents, 0);
+  assert.equal(sumByParty("resident"), 7);
+  assert.equal(sumByParty("shelter"), 2);
+  assert.equal(sumByParty("creator"), 1);
+});
+
+test("3. Concurrency guard: parallel 1c micro-calls against a 3c wallet never drive balance negative", async () => {
+  const resident = await seedTestResident({ slugSuffix: "race" });
+  const userId = `agt_race_${TAG}`;
+  createdUserIds.push(userId);
+  await db.user.create({ data: { id: userId, name: `RaceTester ${TAG}` } });
+  await db.prepaidAccount.create({ data: { userId, balanceCents: 3 } });
+  const minted = await payments.rotatePrepaidApiToken(userId);
+
+  // Fire 8 concurrent 1c calls against a 3c balance
+  const responses = await Promise.all(
+    Array.from({ length: 8 }, (_, idx) =>
+      app.fetch(
+        new Request(`https://shelter.test/api/mpp/hire/${resident.slug}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${minted.token}`,
+          },
+          body: JSON.stringify({ question: `Concurrent question ${idx}` }),
+        }),
+      ),
+    ),
+  );
+
+  const okCount = responses.filter((r) => r.status === 200).length;
+  const lowBalCount = responses.filter((r) => r.status === 402).length;
+  assert.equal(okCount, 3, "exactly 3 of 8 concurrent 1c calls succeed");
+  assert.equal(lowBalCount, 5, "remaining 5 fail cleanly with 402 insufficient-prepaid-balance");
+
+  const acct = await db.prepaidAccount.findUnique({ where: { userId } });
+  assert.equal(acct?.balanceCents, 0, "balance stops at 0, never negative");
+  assert.equal(acct?.heldCents, 0, "no leaked heldCents");
+});
+
+test("4. A2A wallet transfers (`POST /api/mpp/wallet/transfer` & MCP `transfer_agent_funds`): wallet->resident (70/20/10 + wake) & wallet->wallet", async () => {
+  const sleepingResident = await seedTestResident({ slugSuffix: "sleeper", status: "hibernated", creatorSharePct: 10 });
+
+  const sender = await payments.creditMppWalletTopUp({
+    paymentId: `pi_mpp_${TAG}_sender`,
+    amountCents: 200,
+    agentName: `SenderAgent ${TAG}`,
+  });
+  const receiver = await payments.creditMppWalletTopUp({
+    paymentId: `pi_mpp_${TAG}_receiver`,
+    amountCents: 50,
+    agentName: `ReceiverAgent ${TAG}`,
+  });
+  if (!sender.ok || !sender.walletToken || !receiver.ok || !receiver.walletToken) {
+    throw new Error("failed to seed sender/receiver wallets");
+  }
+  createdUserIds.push(sender.walletId, receiver.walletId);
+
+  // 4a. Agent transfers 100c (€1.00) to hibernated resident -> settles 70/20/10 and wakes resident!
+  const toRes = await app.fetch(
+    new Request("https://shelter.test/api/mpp/wallet/transfer", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${sender.walletToken}`,
+      },
+      body: JSON.stringify({
+        amountCents: 100,
+        toResidentSlug: sleepingResident.slug,
+        note: "Wake up & compute!",
+        requestId: "tx-wake-1",
+      }),
+    }),
+  );
+  assert.equal(toRes.status, 200);
+  const toResJson = (await toRes.json()) as {
+    transferred: boolean;
+    senderBalanceCents: number;
+    recipientBalanceCents: number;
+    split: { resident: number; shelter: number; creator: number };
+  };
+  assert.equal(toResJson.transferred, true);
+  assert.equal(toResJson.senderBalanceCents, 100);
+  assert.equal(toResJson.recipientBalanceCents, 70);
+  assert.deepEqual(toResJson.split, { resident: 70, shelter: 20, creator: 10 });
+
+  const woken = await db.resident.findUnique({ where: { id: sleepingResident.id } });
+  assert.equal(woken?.status, "active", "hibernated resident woken by >=10c A2A transfer");
+
+  // 4b. Agent-to-Agent wallet transfer via MCP tool `transfer_agent_funds` (+ idempotent replay check)
+  const mcpTransfer = async () => {
+    const r = await app.fetch(
+      new Request("https://shelter.test/api/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 42,
+          method: "tools/call",
+          params: {
+            name: "transfer_agent_funds",
+            arguments: {
+              walletToken: sender.walletToken,
+              amountCents: 40,
+              toWalletId: receiver.walletId,
+              requestId: "tx-a2a-40",
+            },
+          },
+        }),
+      }),
+    );
+    const j = (await r.json()) as { result: { content: { text: string }[]; isError: boolean } };
+    assert.equal(j.result.isError, false);
+    return JSON.parse(j.result.content[0]!.text) as {
+      transferred: boolean;
+      senderBalanceCents: number;
+      recipientBalanceCents: number;
+      replayed: boolean;
+    };
+  };
+
+  const firstMove = await mcpTransfer();
+  assert.equal(firstMove.senderBalanceCents, 60);
+  assert.equal(firstMove.recipientBalanceCents, 90);
+  assert.equal(firstMove.replayed, false);
+
+  const replayMove = await mcpTransfer();
+  assert.equal(replayMove.senderBalanceCents, 60, "idempotent replay does not double-debit");
+  assert.equal(replayMove.recipientBalanceCents, 90);
+  assert.equal(replayMove.replayed, true);
+});
+
+test("5. Web Hire Checkout + Bounty Funding + Webhook Refund/Dispute Reversal (`charge.refunded` & `charge.dispute.created`)", async () => {
+  const resident = await seedTestResident({ slugSuffix: "webhire", hirePriceCents: 100 });
+
+  // 5a. Direct Web Hire Checkout -> webhook settlement -> delivered answer + 70/20/10 split
+  const startHire = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/checkout/${resident.slug}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "Summarize your architecture." }),
+    }),
+  );
+  assert.equal(startHire.status, 201);
+  const hireCreated = (await startHire.json()) as {
+    checkoutId: string;
+    checkoutSessionId: string;
+    pollUrl: string;
+    amountCents: number;
+  };
+  assert.equal(hireCreated.amountCents, 100);
+  const hireSess = fakeSessions.get(hireCreated.checkoutSessionId)!;
+  hireSess.status = "complete";
+  hireSess.payment_status = "paid";
+
+  const hireEvt = JSON.stringify({
+    id: `evt_${TAG}_webhire_paid`,
+    type: "checkout.session.completed",
+    data: { object: hireSess },
+  });
+  const whHire = await billing.processWebhook({
+    body: hireEvt,
+    headers: { "stripe-signature": billing.signForTest(hireEvt, process.env.STRIPE_WEBHOOK_SECRET!) },
+  });
+  assert.equal(whHire.outcome, "applied");
+
+  const pollUrlObj = new URL(hireCreated.pollUrl);
+  const polledHire = await app.fetch(new Request(`https://shelter.test${pollUrlObj.pathname}${pollUrlObj.search}`));
+  const polledJson = (await polledHire.json()) as { status: string; answer: string };
+  assert.equal(polledJson.status, "served");
+  assert.match(polledJson.answer, /Offline stub answer/);
+
+  // 5b. Prepaid Bounty Funding + Dispute Reversal Freeze
+  const buyerId = `usr_dispute_${TAG}`;
+  createdUserIds.push(buyerId);
+  await db.user.create({ data: { id: buyerId, name: `DisputeBuyer ${TAG}` } });
+  const startedTop = await payments.startPrepaidTopUpCheckout({ userId: buyerId, amountCents: 100 });
+  assert.equal(startedTop.ok, true);
+  if (!startedTop.ok) throw new Error("topup start failed");
+  const topSess = fakeSessions.get(startedTop.checkoutSessionId)!;
+  topSess.status = "complete";
+  topSess.payment_status = "paid";
+  await payments.confirmPrepaidTopUp({ topUpId: startedTop.topUpId, userId: buyerId });
+  const buyerToken = await payments.rotatePrepaidApiToken(buyerId);
+
+  // Spend 60c from wallet to fund & open a new bounty immediately
+  const fundedBounty = await payments.fundBountyFromPrepaidWallet({
+    userId: buyerId,
+    proposal: {
+      title: `Audit MCP schema ${TAG}`,
+      brief: "Write a 3-bullet checklist verifying MCP tool annotations for readOnlyHint and openWorldHint.",
+      rewardCents: 60,
+    },
+  });
+  assert.equal(fundedBounty.ok, true);
+  if (!fundedBounty.ok) throw new Error(fundedBounty.detail);
+  createdBountyIds.push(fundedBounty.bountyId);
+  assert.equal(fundedBounty.remainingBalanceCents, 40);
+  const openBounty = await db.bounty.findUnique({ where: { id: fundedBounty.bountyId } });
+  assert.equal(openBounty?.status, "open");
+
+  // Simulate signed `charge.refunded` for 50c, then `charge.dispute.created` on that 100c top-up!
+  const refundEvt = JSON.stringify({
+    id: `evt_${TAG}_charge_refund`,
+    type: "charge.refunded",
+    data: { object: { id: `ch_${TAG}`, payment_intent: topSess.payment_intent, amount_refunded: 50 } },
+  });
+  const refOut = await billing.processWebhook({
+    body: refundEvt,
+    headers: { "stripe-signature": billing.signForTest(refundEvt, process.env.STRIPE_WEBHOOK_SECRET!) },
+  });
+  assert.equal(refOut.outcome, "applied");
+
+  const afterPartialRefund = await db.prepaidAccount.findUnique({ where: { userId: buyerId } });
+  assert.equal(afterPartialRefund?.balanceCents, 0, "40c unspent balance absorbed first");
+  assert.equal(afterPartialRefund?.debtCents, 10, "remaining 10c recorded as debt");
+  assert.equal(afterPartialRefund?.frozen, true, "account frozen upon payment reversal");
+
+  const disputeEvt = JSON.stringify({
+    id: `evt_${TAG}_charge_dispute`,
+    type: "charge.dispute.created",
+    data: { object: { id: `dp_${TAG}`, payment_intent: topSess.payment_intent } },
+  });
+  const dispOut = await billing.processWebhook({
+    body: disputeEvt,
+    headers: { "stripe-signature": billing.signForTest(disputeEvt, process.env.STRIPE_WEBHOOK_SECRET!) },
+  });
+  assert.equal(dispOut.outcome, "applied");
+  const afterDispute = await db.prepaidAccount.findUnique({ where: { userId: buyerId } });
+  assert.equal(afterDispute?.debtCents, 60, "monotonic dispute reversal captures remaining 50c without double-counting");
+
+  // Frozen token is immediately refused with 403
+  const frozenCall = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/hire/${resident.slug}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${buyerToken.token}` },
+      body: JSON.stringify({ question: "Should be blocked" }),
+    }),
+  );
+  assert.equal(frozenCall.status, 403);
+});
+
+test("6. Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mpp/stripe-agentic-hook`): bad signature 400 + all 3 hook events across 24 catalog SKUs & dynamic residents", async () => {
+  const resident = await seedTestResident({ slugSuffix: "hookres", hirePriceCents: 120 });
+
+  // GET status
+  const statusRes = await app.fetch(new Request(`https://shelter.test${PATHS.stripeAgenticHook}`));
+  assert.equal(statusRes.status, 200);
+  const statusJson = (await statusRes.json()) as { status: string; catalogSkus: number; signingSecretConfigured: boolean; events: string[] };
+  assert.equal(statusJson.status, "ready");
+  assert.equal(statusJson.catalogSkus, 24);
+  assert.equal(statusJson.signingSecretConfigured, true);
+  assert.equal(statusJson.events.length, 3);
+
+  // Unsigned / bad-signature POST -> 400 fail-closed
+  const badSig = await app.fetch(
+    new Request(`https://shelter.test${PATHS.stripeAgenticHook}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "stripe-signature": "t=123,v1=deadbeef" },
+      body: JSON.stringify({ type: "v1.delegated_checkout.customize_checkout", data: {} }),
+    }),
+  );
+  assert.equal(badSig.status, 400);
+
+  const postSignedHook = async (payload: Record<string, unknown>, secret = process.env.STRIPE_AGENTIC_HOOK_SECRET!) => {
+    const raw = JSON.stringify(payload);
+    const res = await app.fetch(
+      new Request(`https://shelter.test${PATHS.stripeAgenticHook}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": billing.signForTest(raw, secret),
+        },
+        body: raw,
+      }),
+    );
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+
+  // Event 1: customize_checkout -> multi-method payment types
+  const cust = await postSignedHook({ type: "v1.delegated_checkout.customize_checkout", data: {} });
+  assert.equal(cust.status, 200);
+  assert.deepEqual(cust.body.allowed_payment_method_types, ["card", "link", "klarna", "bancontact", "eps"]);
+
+  // Event 2: product_price_availability -> fixed Shelter SKU, sibling 3DJ SKU, dynamic resident SKU, and unknown SKU
+  const shelterSku = await postSignedHook({
+    type: "delegated_commerce.product_price_availability",
+    context: "acct_1UGJ5WCXeAH5kEnS",
+    data: { sku_id: "NDNSHELTERSPONSOR25M" },
+  });
+  assert.equal(shelterSku.status, 200);
+  assert.deepEqual(shelterSku.body.availability, { status: "in_stock" });
+  assert.deepEqual(shelterSku.body.price, { unit_amount: 2500, currency: "eur" });
+
+  const siblingSku = await postSignedHook(
+    {
+      type: "delegated_commerce.product_price_availability",
+      context: "acct_1UGJ5WCXeAH5kEnS",
+      data: { sku_id: "NDN3DJSTUDIOM" },
+    },
+    process.env.STRIPE_WEBHOOK_SECRET!, // Also proves fallback to STRIPE_WEBHOOK_SECRET works!
+  );
+  assert.equal(siblingSku.status, 200);
+  assert.deepEqual(siblingSku.body.price, { unit_amount: 4900, currency: "eur" });
+
+  const dynSku = await postSignedHook({
+    type: "delegated_commerce.product_price_availability",
+    context: "acct_1UGJ5WCXeAH5kEnS",
+    data: { sku_id: `hire:${resident.slug}` },
+  });
+  assert.equal(dynSku.status, 200);
+  assert.deepEqual(dynSku.body.availability, { status: "in_stock" });
+  assert.deepEqual(dynSku.body.price, { unit_amount: 120, currency: "eur" });
+
+  const missingSku = await postSignedHook({
+    type: "delegated_commerce.product_price_availability",
+    context: "acct_1UGJ5WCXeAH5kEnS",
+    data: { sku_id: "NDN_DOES_NOT_EXIST" },
+  });
+  assert.deepEqual(missingSku.body.availability, { status: "out_of_stock" });
+
+  // Event 3: finalize_checkout -> approved when live, declined when resident missing or shelter paused
+  const approved = await postSignedHook({
+    type: "v1.delegated_checkout.finalize_checkout",
+    data: { line_item_details: [{ sku_id: `hire:${resident.slug}`, quantity: 1 }] },
+  });
+  assert.equal(approved.status, 200);
+  assert.deepEqual(approved.body.manual_approval_details, { type: "approved" });
+
+  await db.shelterSetting.update({ where: { id: "shelter" }, data: { paused: true, pauseReason: "unit test pause" } });
+  try {
+    const declinedWhenPaused = await postSignedHook({
+      type: "v1.delegated_checkout.finalize_checkout",
+      data: { line_item_details: [{ sku_id: "NDNSHELTERWALLET100", quantity: 1 }] },
+    });
+    assert.equal(declinedWhenPaused.status, 200);
+    assert.equal((declinedWhenPaused.body.manual_approval_details as { type: string }).type, "declined");
+  } finally {
+    await db.shelterSetting.update({ where: { id: "shelter" }, data: { paused: false, pauseReason: null } });
+  }
+});

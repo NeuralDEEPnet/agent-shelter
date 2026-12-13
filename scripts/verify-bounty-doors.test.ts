@@ -139,7 +139,7 @@ test("MCP: the board's tools are listed with honest annotations; propose_bounty 
   assert.equal(refusal.accepted, false);
   assert.equal(refusal.code, "refused");
   assert.match(refusal.detail, /static gate/);
-  const cheap = toolJson<Refused>(await rpc("tools/call", { name: "propose_bounty", arguments: proposal("Cheap", { rewardCents: 10 }) }));
+  const cheap = toolJson<Refused>(await rpc("tools/call", { name: "propose_bounty", arguments: proposal("Cheap", { rewardCents: 3 }) }));
   assert.equal(cheap.code, "invalid-request");
   assert.match(cheap.detail, /rewardCents/);
   assert.equal(await db.bounty.count({ where: { title: { in: ["Leaky", "Cheap"] } } }), 0);
@@ -203,7 +203,7 @@ test("HTTP: POST /api/shelter/bounties is the same door with problem+json refusa
   assert.ok(g.type.endsWith("invalid-request"));
   assert.equal(g.status, 400);
   assert.match(g.detail, /valid JSON/);
-  const cheap = (await (await send("POST", PATH, proposal("Cheap", { rewardCents: 10 }), a)).json()) as Problem;
+  const cheap = (await (await send("POST", PATH, proposal("Cheap", { rewardCents: 3 }), a)).json()) as Problem;
   assert.equal(cheap.status, 400);
   assert.equal(cheap.code, "invalid-request");
   assert.match(cheap.detail, /rewardCents/);

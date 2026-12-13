@@ -17,6 +17,15 @@
       "rpcEndpoint": "commonsTickCron",
       "isEnabled": true,
       "timezone": "Europe/Vilnius"
+    },
+    {
+      "slug": "shelter-owner-digest",
+      "name": "Shelter daily & weekly owner digest",
+      "description": "Sends at most one daily summary email at 09:00 Europe/Malta ONLY when important activity occurred (intakes approved or awaiting review, payouts, stalled/settled bounties, paid settlements); stays completely silent on quiet days and sends one consolidated weekly summary every Monday.",
+      "schedule": "0 9 * * *",
+      "rpcEndpoint": "shelterOwnerDigestCron",
+      "isEnabled": true,
+      "timezone": "Europe/Malta"
     }
   ],
   "events": [],

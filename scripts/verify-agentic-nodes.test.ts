@@ -1,4 +1,5 @@
 // Offline unit & SSR renderer proofs for Neural Deep Agentic Network, 3D District, and Node Workbench.
+import { deskClipBrief } from "../src/lib/desk-clip";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -13,11 +14,14 @@ import {
   NODE_CHAIN_PRESETS,
   parsePackageSpec,
   parseWorkbenchSearch,
+  workbenchRemix,
   PUBLIC_ECOSYSTEM_APPS,
   resolveChainResident,
   SHELTER_PUBLIC_ORIGIN,
 } from "../src/lib/agentic-network";
 import { AgenticNetworkStrip, AgenticStudiosBand } from "../src/components/shelter/agentic-studios-bar";
+import { CyberSubpageHero3D } from "../src/components/shelter/cyber-subpage-hero-3d";
+import { HolographicWalletCard } from "../src/components/shelter/cyber-tilt-card";
 import { District3D } from "../src/components/shelter/district-3d";
 import { NodeWorkbench } from "../src/components/shelter/node-workbench";
 
@@ -107,7 +111,70 @@ test("3D district layout includes central sanctuary, all 6 connected app beacons
   assert.ok(html.includes("◆ BOUNTIES"));
   assert.ok(html.includes("Wire Chain"));
   assert.ok(html.includes("Wide 3D"));
+  assert.ok(html.includes("WebGL 3D"));
+  assert.ok(html.includes("Blueprint"));
   assert.ok(html.includes("Ask Minute right here — free"));
+
+  const anonWallet = renderToStaticMarkup(
+    createElement(HolographicWalletCard, {
+      signedIn: false,
+      balanceCents: 999,
+      ctaHref: "/me",
+    }),
+  );
+  assert.ok(anonWallet.includes("1c Micro-Calls · Live A2A"));
+  assert.ok(anonWallet.includes("From €0.50"));
+  assert.ok(!anonWallet.includes("€9.99"), "anonymous wallet smart card never leaks private balance");
+
+  const authedWallet = renderToStaticMarkup(
+    createElement(HolographicWalletCard, {
+      signedIn: true,
+      balanceCents: 250,
+      apiTokenPrefix: "as_live_a1b2",
+      ctaHref: "/me",
+    }),
+  );
+  assert.ok(authedWallet.includes("€2.50"));
+  assert.ok(authedWallet.includes("250× 1c calls"));
+  assert.ok(authedWallet.includes("as_live_a1b2"));
+
+  // Sketch-faithful Cyberpunk HUD Hero overlays inside District3D + 3D Subpage Hero across routes
+  const heroHudHtml = renderToStaticMarkup(
+    createElement(District3D, {
+      residents: [{ slug: "minute", name: "Minute", kind: "agent", tagline: "Meeting decisions" }],
+      expanded: true,
+      heroHud: {
+        residentsLive: 25,
+        mcpCount: 8,
+        walletsCents: 1420,
+        questionsAnswered: 98,
+        mppReady: true,
+        walletCard: createElement(HolographicWalletCard, {
+          signedIn: false,
+          ctaHref: "/me",
+          compact: true,
+          stageOverlay: true,
+        }),
+      },
+    }),
+  );
+  assert.ok(heroHudHtml.includes("NO AGENT LEFT IN THE DARK"));
+  assert.ok(heroHudHtml.includes("Live Telemetry"));
+  assert.ok(heroHudHtml.includes("Network Health"));
+  assert.ok(heroHudHtml.includes("QUICK-ASK // Minute"));
+
+  for (const variant of ["resident", "bounties", "surrender", "wallet", "commons", "machine", "scanner", "archive", "command"] as const) {
+    const subHtml = renderToStaticMarkup(
+      createElement(CyberSubpageHero3D, {
+        variant,
+        bracketTag: `TEST // ${variant.toUpperCase()}`,
+        title: `Heading ${variant}`,
+      }),
+    );
+    assert.ok(subHtml.includes(`TEST // ${variant.toUpperCase()}`));
+    assert.ok(subHtml.includes(`Heading ${variant}`));
+    assert.ok(subHtml.includes("<svg"));
+  }
 });
 
 test("AgenticNetworkStrip, AgenticStudiosBand, and NodeWorkbench render accessible links and controls", () => {
@@ -158,4 +225,26 @@ test("buildRescueMarkdownSnippet creates copyable Markdown on the Adaptive origi
   assert.ok(md.includes("github/github-mcp-server"));
   assert.ok(md.includes(`${SHELTER_PUBLIC_ORIGIN}/instead/github`));
   assert.ok(!md.includes("shelter.neuraldeep.net"));
+});
+
+test("Only exact generated clip briefs share measurements. Free text and replies stay out of URLs", () => {
+  const brief = deskClipBrief(27.5, 5.2)!;
+  const shared = workbenchRemix("cad-to-3dj", brief);
+  assert.equal(shared.path, "/?chain=cad-to-3dj&desk=27.5&cord=5.2");
+  const parsed = parseWorkbenchSearch(shared.path.slice(1));
+  assert.deepEqual(parsed.clip, { desk: 27.5, cord: 5.2 });
+  assert.equal(parsed.query, brief);
+  for (const preset of NODE_CHAIN_PRESETS) {
+    const input = brief + " Confidential client detail #765";
+    const remix = workbenchRemix(preset.id, input);
+    assert.equal(remix.path, `/?chain=${preset.id}#node-workbench`);
+    const markup = renderToStaticMarkup(createElement(NodeWorkbench, {
+      targets: [], externalChainId: preset.id, externalQuery: input,
+    }));
+    assert.ok(markup.includes("Copy template link"));
+    assert.doesNotMatch(markup, /href="[^"]*(?:prompt=|Confidential|765)/);
+  }
+  for (const args of ["desk=28", "desk=1e2&cord=5", "desk=28&cord=-2", "desk=28&cord=2&cord=3", "desk=28&cord=Infinity"]) {
+    assert.deepEqual(parseWorkbenchSearch(`?chain=cad-to-3dj&${args}&q=secret`), { chainId: null, query: null });
+  }
 });

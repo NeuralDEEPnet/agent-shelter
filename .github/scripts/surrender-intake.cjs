@@ -153,7 +153,7 @@ async function run({ github, context, core, fetchImpl = fetch, origin }) {
   try {
     const res = await fetchImpl(`${base}/api/shelter/surrender`, {
       method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "agent-shelter-github-intake" },
+      headers: { "content-type": "application/json", "user-agent": "agent-shelter-github-intake", "x-shelter-door": "github" },
       body: JSON.stringify(built.payload),
       signal: AbortSignal.timeout(30_000),
     });

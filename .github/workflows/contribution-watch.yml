@@ -1,0 +1,43 @@
+name: Contribution watch
+run-name: "${{ github.event_name }} · ${{ github.head_ref || github.ref_name }} · @${{ github.actor }}"
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+permissions: {}
+jobs:
+  receipt:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Record the submitted revision without checking out code
+        shell: python
+        run: |
+          import json, os, re
+          from pathlib import Path
+
+          env = os.environ
+          event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+          pr = event.get("pull_request")
+          repo = env["GITHUB_SERVER_URL"] + "/" + env["GITHUB_REPOSITORY"]
+          if pr:
+              branch, sha = pr["head"]["ref"], pr["head"]["sha"]
+              link = f"{repo}/pull/{int(pr['number'])}"
+              review = f"[Review PR #{pr['number']}]({link}/files)"
+              hints = [pr["title"], pr["user"]["login"]]
+          else:
+              branch = event["ref"].removeprefix("refs/heads/")
+              sha = event["after"]
+              review = f"[View pull requests]({repo}/pulls)"
+              hints = [c["message"] for c in event.get("commits", [])]
+          if not re.fullmatch("[0-9a-f]{40}", sha):
+              raise ValueError("Invalid revision")
+          hints.extend([branch, env["GITHUB_ACTOR"]])
+          match = any(re.search(r"claude|guerr?illa|marketing|outreach|growth", s, re.I) for s in hints)
+          title = "Possible marketing or Claude contribution" if match else "Contribution receipt"
+          label = re.sub(r"[^a-zA-Z0-9._/-]", "_", branch)
+          lines = [f"## {title}", f"Branch `{label}`", f"[Commit {sha[:12]}]({repo}/commit/{sha})", review,
+                   "Keyword matching is a hint only. Check authorship and changes before merging."]
+          Path(env["GITHUB_STEP_SUMMARY"]).write_text("\n\n".join(lines) + "\n")

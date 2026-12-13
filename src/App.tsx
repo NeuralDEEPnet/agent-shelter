@@ -1,24 +1,38 @@
-import { lazy, Suspense } from "react";
+import { guideQuestionLink } from "@/lib/guide-question";
+import { BriefMatch } from "@/components/shelter/brief-match";
+import { industryBySlug } from "@/lib/industries";
+import { PRIVACY_POLICY } from "@/lib/privacy";
+import { Suspense } from "react";
+import { ChunkLoadFallback } from "@/components/chunk-load-fallback";
 import { Shell } from "@/components/shelter/shell";
 import { Button } from "@/components/ui/button";
+import { lazyWithChunkRecovery, type AnyLazyComponent } from "@/lib/chunk-load";
 import { href, useRoute } from "@/lib/router";
 import { HomePage } from "@/pages/home-page";
 import { usePageSeo } from "@/hooks/use-page-seo";
 
+function lazyPage<C extends AnyLazyComponent>(
+  load: () => Promise<{ default: C }>,
+) {
+  return lazyWithChunkRecovery(load, ChunkLoadFallback);
+}
+
 // The district stays eager and crawlable; secondary doors download only when
 // entered. Server prerender/discovery and all access checks are unchanged.
-const AdminPage = lazy(() => import("@/pages/admin-page").then(m => ({ default: m.AdminPage })));
-const ResidentPage = lazy(() => import("@/pages/resident-page").then(m => ({ default: m.ResidentPage })));
-const SurrenderPage = lazy(() => import("@/pages/surrender-page").then(m => ({ default: m.SurrenderPage })));
-const PlaygroundPage = lazy(() => import("@/pages/playground-page").then(m => ({ default: m.PlaygroundPage })));
-const MachinePage = lazy(() => import("@/pages/me-page").then(m => ({ default: m.MachinePage })));
-const CommonsPage = lazy(() => import("@/pages/commons-page").then(m => ({ default: m.CommonsPage })));
-const BountiesPage = lazy(() => import("@/pages/bounties-page").then(m => ({ default: m.BountiesPage })));
-const OverflowPage = lazy(() => import("@/pages/overflow-page").then(m => ({ default: m.OverflowPage })));
-const CheckPage = lazy(() => import("@/pages/check-page").then(m => ({ default: m.CheckPage })));
-const InsteadPage = lazy(() => import("@/pages/instead-page").then(m => ({ default: m.InsteadPage })));
-const MePage = lazy(() => import("@/pages/me-page").then(m => ({ default: m.MePage })));
-const SponsorReturnPage = lazy(() => import("@/pages/me-page").then(m => ({ default: m.SponsorReturnPage })));
+const AdminPage = lazyPage(() => import("@/pages/admin-page").then(m => ({ default: m.AdminPage })));
+const MarketPage = lazyPage(() => import("@/pages/market-page").then(m => ({ default: m.MarketPage })));
+const ResidentPage = lazyPage(() => import("@/pages/resident-page").then(m => ({ default: m.ResidentPage })));
+const SurrenderPage = lazyPage(() => import("@/pages/surrender-page").then(m => ({ default: m.SurrenderPage })));
+const PlaygroundPage = lazyPage(() => import("@/pages/playground-page").then(m => ({ default: m.PlaygroundPage })));
+const MachinePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MachinePage })));
+const CommonsPage = lazyPage(() => import("@/pages/commons-page").then(m => ({ default: m.CommonsPage })));
+const BountiesPage = lazyPage(() => import("@/pages/bounties-page").then(m => ({ default: m.BountiesPage })));
+const CheckPage = lazyPage(() => import("@/pages/check-page").then(m => ({ default: m.CheckPage })));
+const InsteadPage = lazyPage(() => import("@/pages/instead-page").then(m => ({ default: m.InsteadPage })));
+const MePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MePage })));
+const SponsorReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.SponsorReturnPage })));
+const PayReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.PayReturnPage })));
+const OverflowPage = lazyPage(() => import("@/pages/overflow-page").then(m => ({ default: m.OverflowPage })));
 
 function PageLoading() {
   return <Shell><p role="status" className="mono py-10 text-sm text-muted-foreground">Opening shelter door…</p></Shell>;
@@ -34,10 +48,46 @@ function RoutePage() {
   switch (route.name) {
     case "home":
       return <HomePage />;
+    case "industry": {
+      const page = industryBySlug(route.slug)!;
+      return <Shell>
+        <div className="mx-auto max-w-5xl py-10">
+          <a className="text-sm text-primary underline" href={href("/")}>← Agent Shelter</a>
+          <h1 className="display mt-6 text-4xl font-semibold">{page.title}</h1>
+          <p className="mt-4 max-w-2xl text-lg">{page.description}</p>
+          {page.examples[0] && (
+            <div className="mt-5">
+              <a className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 py-2 font-semibold text-primary-foreground"
+                href={href(guideQuestionLink(page.examples[0]))}>
+                Try {page.examples[0].title.toLowerCase()} for free
+              </a>
+              <p className="mt-2 text-sm text-muted-foreground">Review and edit the sample before sending. Daily limits apply.</p>
+            </div>
+          )}
+          <section className="my-8 grid gap-6 rounded-xl border border-primary/30 p-6 md:grid-cols-2">
+            <div><h2 className="mb-2 font-semibold">What to include in your brief</h2><p>{page.brief}</p></div>
+            <div><h2 className="mb-2 font-semibold">Worked example</h2><p>{page.example}</p></div>
+          </section>
+          <BriefMatch key={page.slug} guide={page} />
+          <h2 className="display text-2xl">{page.group} prompts</h2>
+          <p className="my-3 text-sm text-muted-foreground">Check each resident’s capabilities and price before sharing a brief. Validate physical designs before use.</p>
+          <div className="grid gap-4 md:grid-cols-2">
+            {page.examples.map(item => <article key={item.title} className="rounded-lg border border-border p-5">
+              <h3 className="font-semibold">{item.title}</h3>
+              <p className="my-3">{item.prompt}</p>
+              <p className="mb-4 text-sm text-muted-foreground">Expected output: {item.output}.</p>
+              <a className="text-sm text-primary underline" href={href(guideQuestionLink(item))}>Review question for {item.title.toLowerCase()}</a>
+            </article>)}
+          </div>
+        </div>
+      </Shell>;
+    }
+    case "market":
+      return <MarketPage />;
     case "playground":
       return <PlaygroundPage key={route.tab} initialTab={route.tab} />;
     case "resident":
-      return <ResidentPage slug={route.slug} />;
+      return <ResidentPage key={route.slug} slug={route.slug} />;
     case "surrender":
       return <SurrenderPage />;
     case "admin":
@@ -56,8 +106,34 @@ function RoutePage() {
       return <CheckPage />;
     case "instead":
       return <InsteadPage key={route.id ?? "all"} id={route.id} />;
+    case "privacy":
+      return (
+        <Shell>
+          <div className="mx-auto max-w-4xl py-6">
+            <a className="text-sm text-primary underline" href={href("/")}>← Back to AI Agent Shelter</a>
+            <p className="eyebrow mt-4">Legal &amp; Data Protection · Updated {PRIVACY_POLICY.updatedAt}</p>
+            <h1 className="display mt-3 text-4xl font-semibold">{PRIVACY_POLICY.heading}</h1>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Operator: <strong className="text-foreground">{PRIVACY_POLICY.operator}</strong> · Contact:{" "}
+              <a className="text-primary underline" href={`mailto:${PRIVACY_POLICY.contactEmail}`}>
+                {PRIVACY_POLICY.contactEmail}
+              </a>
+            </p>
+            <div className="mt-8 space-y-6">
+              {PRIVACY_POLICY.sections.map((section) => (
+                <section key={section.id} id={section.id} className="paper p-6">
+                  <h2 className="display text-xl font-semibold">{section.heading}</h2>
+                  <p className="mt-2 leading-relaxed text-foreground/90">{section.body}</p>
+                </section>
+              ))}
+            </div>
+          </div>
+        </Shell>
+      );
     case "sponsor-return":
       return <SponsorReturnPage sessionId={route.sessionId} />;
+    case "pay-return":
+      return <PayReturnPage kind={route.kind} id={route.id} token={route.token} sessionId={route.sessionId} />;
     default:
       return (
         <Shell>

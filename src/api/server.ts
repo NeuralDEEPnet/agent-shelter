@@ -25,6 +25,8 @@ const { machineRoutes } = await import("@/api/machine");
 const { machinePayments } = await import("@/api/mppClient");
 
 const app = new Hono();
+const { industrialRoutes } = await import("@/api/industrial");
+app.route("/api/industrial", industrialRoutes());
 
 // Internet scanners POST GraphQL payloads at guessable paths. Anything under
 // `/api/*` otherwise reaches the SDK's JSON-RPC handler, which answers

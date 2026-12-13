@@ -164,6 +164,16 @@ export function createMcpClient(endpoint: string, options: { fetch?: McpFetch; t
       }
       return tools;
     },
+    async callStructured(name: string, args: Record<string, unknown>): Promise<unknown> {
+      const result = await rpc("tools/call", { name, arguments: args }) as {
+        structuredContent?: unknown; isError?: boolean; content?: { type: string; text?: string }[];
+      } | undefined;
+      if (!result || result.isError) throw new McpError("Provider failed.", "protocol");
+      if (result.structuredContent !== undefined) return result.structuredContent;
+      const text = result.content?.find(item => item.type === "text")?.text;
+      if (!text) throw new McpError("Missing provider result.", "protocol");
+      return JSON.parse(text);
+    },
     async callTool(name: string, args: Record<string, unknown>): Promise<string> {
       const result = (await rpc("tools/call", { name, arguments: args })) as
         | { content?: { type?: string; text?: string }[]; isError?: boolean }

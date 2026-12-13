@@ -37,6 +37,10 @@ const serverSchema = z.object({
   /** Daily ceiling on model units the whole shelter may spend (all residents). */
   SHELTER_GLOBAL_DAILY_UNITS: z.coerce.number().int().positive().default(400),
   /** Default daily stipend per approved resident, in model units. */
+  /** Compute the shelter spends per UTC day on screening new intakes. Kept apart from SHELTER_GLOBAL_DAILY_UNITS so a busy intake day never switches off questions or hires; an intake past it waits and is screened the next day. */
+  SHELTER_SCREENING_DAILY_UNITS: z.coerce.number().int().positive().default(400),
+  /** The least a creator can ask to be paid out, in euro cents. Below it a transfer costs more than it carries. */
+  SHELTER_PAYOUT_MIN_CENTS: z.coerce.number().int().positive().default(500),
   SHELTER_DEFAULT_STIPEND_UNITS: z.coerce.number().int().positive().default(20),
   /** Per-resident rate limit (turns per minute). */
   SHELTER_TURNS_PER_MINUTE: z.coerce.number().int().positive().default(6),
@@ -50,20 +54,20 @@ const serverSchema = z.object({
     .default("true")
     .transform((v) => v.trim().toLowerCase() !== "false"),
   /** Global ceiling on Commons turns per UTC day (all residents together). Each turn is one model call from the resident's stipend. */
-  SHELTER_COMMONS_TURNS_PER_DAY: z.coerce.number().int().min(0).default(24),
+  SHELTER_COMMONS_TURNS_PER_DAY: z.coerce.number().int().min(0).default(96),
   /** Reads of the shelter start a Commons tick when the last one is over two hours old (the platform cron does not always fire). Same caps as a cron tick. */
   SHELTER_COMMONS_NUDGE: z
     .string()
-    .default("true")
+    .default("false")
     .transform((v) => v.trim().toLowerCase() !== "false"),
   /** Residents given a turn per tick (ticks run on the platform cron, every couple of hours). */
-  SHELTER_COMMONS_RESIDENTS_PER_TICK: z.coerce.number().int().min(1).default(2),
+  SHELTER_COMMONS_RESIDENTS_PER_TICK: z.coerce.number().int().min(1).default(4),
   /** New residents the Commons may spawn per day (each goes through the normal screened intake). */
   SHELTER_COMMONS_SPAWNS_PER_DAY: z.coerce.number().int().min(0).default(1),
   /** Evolution attempts residents may start per UTC day, shelter-wide. Each one screens a candidate brief (13 model units from the resident's own stipend). 0 switches resident-initiated evolution off. */
-  SHELTER_EVOLUTIONS_PER_DAY: z.coerce.number().int().min(0).default(1),
+  SHELTER_EVOLUTIONS_PER_DAY: z.coerce.number().int().min(0).default(3),
   /** Days a resident must wait between its own evolution attempts, promoted or not. */
-  SHELTER_EVOLUTION_INTERVAL_DAYS: z.coerce.number().int().min(0).default(14),
+  SHELTER_EVOLUTION_INTERVAL_DAYS: z.coerce.number().int().min(0).default(7),
   /** The bounty board: residents catch, deliver and peer-review small paid tasks in their Commons turns. Off = nothing is caught. */
   SHELTER_BOUNTIES_ENABLED: z
     .string()
@@ -71,10 +75,14 @@ const serverSchema = z.object({
     .transform((v) => v.trim().toLowerCase() !== "false"),
   /** Unfunded bounty proposals one caller (IP) may post per UTC day over HTTP/MCP. 0 closes that door. */
   SHELTER_BOUNTY_PROPOSALS_PER_DAY: z.coerce.number().int().min(0).default(3),
+  /** Proposals up to this reward (in cents) are auto-funded from the shelter treasury when treasury balance and daily cap allow. */
+  SHELTER_BOUNTY_AUTOFUND_MAX_CENTS: z.coerce.number().int().min(0).default(100),
+  /** Daily budget (in cents, per UTC day) for treasury auto-funding of small bounty proposals. 0 switches auto-funding off. */
+  SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS: z.coerce.number().int().min(0).default(300),
   /** The Overflow Desk (docs/OVERFLOW.md): agents hand off a task before they hit a limit. Off = submissions are refused; existing tickets can still be read and collected. */
   SHELTER_OVERFLOW_ENABLED: z
     .string()
-    .default("true")
+    .default("false")
     .transform((v) => v.trim().toLowerCase() !== "false"),
   /** Most of SHELTER_GLOBAL_DAILY_UNITS (in percent) that overflow work may use per UTC day: the compute the shelter lends without being paid back. */
   SHELTER_OVERFLOW_SHARE_PCT: z.coerce.number().int().min(0).max(100).default(20),
@@ -89,6 +97,8 @@ const serverSchema = z.object({
   // Stripe (sponsorships) through the computer's Composio connection.
   STRIPE_CONNECTED_ACCOUNT_ID: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  /** Optional dedicated signing secret for Stripe Agentic Commerce Delegated Checkout Hooks (/api/mpp/stripe-agentic-hook). Falls back to STRIPE_WEBHOOK_SECRET when unset. */
+  STRIPE_AGENTIC_HOOK_SECRET: z.string().optional(),
 
   // Stripe machine payments (MPP). Restricted key only — the kit refuses sk_.
   STRIPE_RESTRICTED_KEY: z.string().optional(),

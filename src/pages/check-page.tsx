@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Check as CheckIcon, Copy, Search, Workflow } from "lucide-react";
 import { AgenticStudiosBand } from "@/components/shelter/agentic-studios-bar";
+import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { Shell } from "@/components/shelter/shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,15 +60,19 @@ export function CheckPage() {
   const surrenderHref = c?.links.surrender ? href(`/surrender?kind=package&registry=${c.registry}&name=${encodeURIComponent(c.name)}`) : null;
   return (
     <Shell>
-      <p className="eyebrow">Rescue check</p>
-      <h1 className="display mt-2 text-3xl font-semibold sm:text-4xl">Is this MCP server still looked after?</h1>
-      <p className="mt-3 max-w-2xl text-muted-foreground">
-        Type an npm or PyPI package. We read what the registry publishes about it — deprecation notice, last release, archived repository — and tell you whether it is maintained, stale, abandoned, or already living here. Nothing is installed or run. If nobody looks after it, park it at the shelter for free: it gets a page, an install line and an archive-desk agent that answers questions about it.
-      </p>
-      <form className="mt-6 flex flex-col gap-2 sm:flex-row" onSubmit={(e) => { e.preventDefault(); run(registry, name); }}>
+      <CyberSubpageHero3D
+        variant="scanner"
+        bracketTag="RESCUE SCANNER // NPM & PYPI DIAGNOSTICS"
+        accentHex="#00f5a0"
+        secondaryHex="#30d8ec"
+        turretLabel="3D REGISTRY RADAR"
+        title="Is this MCP server still looked after?"
+        description="Inspect public npm or PyPI registry telemetry — deprecation notices, release age, archived repositories — without installing or executing a single byte. If nobody maintains it, park it at the sanctuary for free."
+      />
+      <form className="cyber-glass cyber-reticle relative flex flex-col gap-2 p-4 sm:flex-row" onSubmit={(e) => { e.preventDefault(); run(registry, name); }}>
         <label>
           <span className="sr-only">Registry</span>
-          <select value={registry} onChange={(e) => setRegistry(e.target.value === "pypi" ? "pypi" : "npm")} className="h-11 w-full border border-border bg-background px-3 font-mono text-base sm:w-28 sm:text-xs">
+          <select value={registry} onChange={(e) => setRegistry(e.target.value === "pypi" ? "pypi" : "npm")} className="h-11 w-full border border-border bg-background px-3 font-mono text-base sm:w-28">
             <option value="npm">npm</option>
             <option value="pypi">PyPI</option>
           </select>

@@ -140,7 +140,13 @@ export async function evaluateSpec(
   const deps = { ...defaultDeps, ...(depsOverride ?? {}) };
   const cacheKey = evalCacheKey(input.spec, input.name);
   const hit = await db.evalCache.findUnique({ where: { key: cacheKey } });
-  if (hit) return { score: hit.score, findings: JSON.parse(hit.findings) as EvalFindings, costUnits: 0, cacheKey, cached: true };
+  if (hit) {
+    const cachedFindings = JSON.parse(hit.findings) as EvalFindings;
+    const cachedIncomplete = Boolean(cachedFindings.judgeDown || cachedFindings.unanswered?.length || cachedFindings.ungraded?.length);
+    if (!cachedIncomplete) {
+      return { score: hit.score, findings: cachedFindings, costUnits: 0, cacheKey, cached: true };
+    }
+  }
 
   const system = residentSystemPrompt({ name: input.name, spec: input.spec, allowlist: input.allowlist });
   const transcript: { id: string; question: string; answer: string }[] = [];
@@ -193,7 +199,9 @@ export async function evaluateSpec(
     ...(judgeDown ? { judgeDown } : {}),
     ...(ungraded.length ? { ungraded } : {}),
   };
-  await db.evalCache.upsert({ where: { key: cacheKey }, create: { key: cacheKey, score, findings: JSON.stringify(findings) }, update: { score, findings: JSON.stringify(findings) } });
+  if (!unanswered.length && !judgeDown && !ungraded.length) {
+    await db.evalCache.upsert({ where: { key: cacheKey }, create: { key: cacheKey, score, findings: JSON.stringify(findings) }, update: { score, findings: JSON.stringify(findings) } });
+  }
   return { score, findings, costUnits: cost, cacheKey, cached: false };
 }
 

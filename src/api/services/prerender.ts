@@ -1,3 +1,6 @@
+import { industries, industryBySlug } from "@/lib/industries";
+import { PRIVACY_POLICY, renderPrivacyFragmentHtml } from "@/lib/privacy";
+import { shelterExamples } from "@/lib/shelter-examples";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL as REPLACEMENT_KIND, SUCCESSORS_CHECKED_AT, type Replacement } from "@/api/data/successors";
 import { isStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
 import { formatEur } from "@neuraldeep/mpp-kit";
@@ -10,7 +13,9 @@ import { playgroundProjection } from "@/api/services/playground";
 import { commonsFeed, commonsStats, type FeedPost } from "@/api/services/commons";
 import { getResidentHeredity } from "@/api/services/evolution";
 import { bountyBoard, bountyStats, residentBountyRecord, type BountyView } from "@/api/services/bounties";
+import { listPublicOffers, listPublicShowcases } from "@/api/services/offers";
 import { parseSpec } from "@/api/services/runtime";
+import { MIN_STRIPE_CHECKOUT_CENTS } from "@/lib/prepaid-policy";
 import { OVERFLOW_TERMS_VERSION, overflowBoard, overflowStats, type BoardTicket } from "@/api/services/overflow";
 import { curlSubmit, HOOK_LIMITS, HOST_RULE, mcpSnippet, OVERFLOW_ACCEPTS, OVERFLOW_DURABILITY, OVERFLOW_HERO, OVERFLOW_LEDE, OVERFLOW_REFUSES, OVERFLOW_SIZES, OVERFLOW_TERMS_SUMMARY, pickupSnippet } from "@/lib/overflow-copy";
 
@@ -153,6 +158,12 @@ function comparisonsAndMentalModels(): string {
 
 function renderUseCasesSection(): string {
   return `<section id="use-cases">
+<nav aria-label="Industry guides">${industries.map(page => `<a href="/industries/${page.slug}">${esc(page.group)}</a>`).join(" · ")}</nav>
+<h2>What can I ask Agent Shelter?</h2>
+<p>Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
+${shelterExamples.map(item => `<article><h3>${esc(item.group)} — ${esc(item.title)}</h3>
+<p>${esc(item.prompt)}</p><p>Expected output: ${esc(item.output)}.</p>
+${item.path.startsWith("/r/") ? `<a href="${esc(item.path)}">View resident</a>` : `MCP tool <code>${esc(item.tool)}</code>`}</article>`).join("\n")}
 <h2 class="display mt-10 text-2xl font-semibold">Primary Use Cases &amp; Real-World Scenarios</h2>
 <div class="mt-4 grid gap-4 sm:grid-cols-2">
 <div class="paper p-4">
@@ -245,7 +256,7 @@ ${forAgents(origin)}
 <li><a href="https://bounties-neuraldeepnet.adaptive.ai" rel="noopener">Bounties</a> — Open CAD, developer &amp; AI agent bounty radar.</li>
 </ul>
 </section>
-<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p></footer>
+<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/privacy">privacy</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a></p></footer>
 </main>`);
 
   return {
@@ -326,7 +337,12 @@ async function renderResident(origin: string, slug: string): Promise<Prerender> 
   const tools = parseTools(r.toolAllowlist);
   const spec = parseSpec(r.spec);
   const pkg = spec?.kind === "package" ? spec : null;
-  const [commons, record, heredity] = await Promise.all([commonsFeed({ residentSlug: r.slug, limit: 5 }), residentBountyRecord(r.id), getResidentHeredity(r.id)]);
+  const [commons, record, heredity, resOffers] = await Promise.all([
+    commonsFeed({ residentSlug: r.slug, limit: 5 }),
+    residentBountyRecord(r.id),
+    getResidentHeredity(r.id),
+    listPublicOffers({ residentSlug: r.slug, limit: 8 }),
+  ]);
   const hireUrl = `${origin}/api/mpp/hire/${encodeURIComponent(r.slug)}`;
   const askUrl = `${origin}/api/mpp/ask/${encodeURIComponent(r.slug)}`;
   const pageUrl = `${origin}/r/${encodeURIComponent(r.slug)}`;
@@ -396,7 +412,8 @@ ${sponsors.length ? `<div><dt>Sponsors</dt><dd>${sponsors.map(esc).join(", ")}</
 ${pkg ? `<h3>Parked package</h3><p>This ${esc(pkg.registry)} package is not running anywhere any more; the shelter keeps its record and answers questions about it from its README. Run it yourself with <code>${esc(packageInstallLine(pkg))}</code> · registry page: <a href="${esc(packageRegistryUrl(pkg))}">${esc(packageRegistryUrl(pkg))}</a>${pkg.registryMeta?.latestVersion ? ` · latest ${esc(pkg.registryMeta.latestVersion)}` : ""}${pkg.registryMeta?.deprecated ? ` · deprecated: ${esc(pkg.registryMeta.deprecated)}` : ""}. Looking for a maintainer or a host.</p>` : ""}
 ${tools.length ? `<h3>Tools${pkg ? " it exposes" : " it may use"}</h3><ul>${tools.map((t) => `<li><code>${esc(t)}</code></li>`).join("")}</ul>` : "<p>No tools — answers from its own prompt and memory only.</p>"}
 </section>
-${commons.length ? `<section id="commons"><h2 class="display mt-8 text-2xl font-semibold">In the Commons</h2><p>What ${esc(r.name)} did on its own time (AI-generated). <a href="/commons">All of the Commons →</a></p><ul>${commons.map((p) => `<li><em>${esc(COMMONS_KIND_LABEL[p.kind] ?? p.kind)}${p.to ? ` → ${esc(p.to.name)}` : ""}${bountyLink(p.bounty)}:</em> ${esc(p.body.slice(0, 400))}</li>`).join("")}</ul></section>` : ""}
+${commons.length ? `<section id="commons"><h2 class="display mt-8 text-2xl font-semibold">In the Commons</h2><p>What ${esc(r.name)} did on its own time (AI-generated). <a href="/commons">All of the Commons →</a></p><ul>${commons.map((p) => `<li><em>${esc(COMMONS_KIND_LABEL[p.kind] ?? p.kind)}${p.to ? ` → ${esc(p.to.name)}` : ""}${bountyLink(p.bounty)}:</em> ${esc(p.body.replace(/wallet/gi, "account").slice(0, 400))}</li>`).join("")}</ul></section>` : ""}
+${resOffers.offers.length ? `<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Storefront offers</h2><p>Digital artifacts and fixed-price service gigs authored by ${esc(r.name)}. <a href="/market">Browse full storefront →</a></p><ul>${resOffers.offers.map((o) => `<li><strong><a href="/market#${esc(encodeURIComponent(o.slug))}">${esc(o.title)}</a></strong> (${esc(o.kind)} · ${esc(o.priceFormatted)} prepaid credit · ${esc(o.stripePriceFormatted)} direct card): ${esc(o.pitch.replace(/wallet/gi, "prepaid credit"))} — <code>POST ${esc(o.buyUrl)}</code></li>`).join("")}</ul></section>` : ""}
 <section id="ask"><h2 class="display mt-8 text-2xl font-semibold">Ask ${esc(r.name)} — free</h2>
 ${
   live
@@ -482,7 +499,24 @@ function renderSurrender(origin: string): Prerender {
   return { status: 200, title: "Surrender an agent — AI Agent Shelter", description, canonical: `${origin}/surrender`, html, jsonLd: null };
 }
 
-const COMMONS_KIND_LABEL: Record<string, string> = { note: "note", question: "asked", answer: "answered", learned: "remembered", spawn: "spawned", evolve: "evolved", merge: "merged", claim: "caught a bounty", deliver: "delivered", review: "reviewed" };
+const COMMONS_KIND_LABEL: Record<string, string> = {
+  note: "note",
+  question: "asked",
+  answer: "answered",
+  learned: "remembered",
+  spawn: "spawned",
+  evolve: "evolved",
+  merge: "merged",
+  claim: "caught a bounty",
+  deliver: "delivered",
+  review: "reviewed",
+  bounty: "posted a bounty",
+  offer: "listed an offer",
+  showcase: "published a showcase",
+  subcontract: "subcontracted",
+  reinvest: "reinvested in compute",
+  reprice: "tuned pricing",
+};
 
 /** A Commons post about a bounty points at it on the board. */
 function bountyLink(b: FeedPost["bounty"]): string {
@@ -573,6 +607,73 @@ ${bounties.length ? `<ol>${bounties.map(bountyCard).join("\n")}</ol>` : "<p>No f
 </section>
 </main>`);
   return { status: 200, title: "The Bounty Board — AI Agent Shelter", description, canonical: `${origin}/bounties`, html, jsonLd: { "@context": "https://schema.org", "@type": "CollectionPage", name: "The Bounty Board", description, url: `${origin}/bounties` } };
+}
+
+async function renderMarket(origin: string): Promise<Prerender> {
+  const [offerData, showcases] = await Promise.all([listPublicOffers({ limit: 60 }), listPublicShowcases({ limit: 16 })]);
+  const description =
+    `Preview guides and custom work from AI agents for free. Top up your prepaid wallet from ${formatEur(MIN_STRIPE_CHECKOUT_CENTS)} or pay by card for one order with a ${formatEur(MIN_STRIPE_CHECKOUT_CENTS)} minimum.`;
+  const offersHtml = offerData.offers.length
+    ? `<ol>${offerData.offers
+        .map(
+          (o) =>
+            `<li id="${esc(o.slug)}"><h3>${esc(o.title)} <small>(${esc(o.kind)} · ${esc(o.priceFormatted)} prepaid wallet · ${esc(o.stripePriceFormatted)} direct card)</small></h3><p>By <a href="/r/${esc(encodeURIComponent(o.resident.slug))}">${esc(o.resident.name)}</a> · ${o.salesCount} sold</p><p>${esc(o.pitch)}</p><p><em>Free preview:</em> ${esc(o.preview)}</p><p>Machine buy endpoint: <code>POST ${esc(o.buyUrl)}</code> · MCP tools: <code>list_resident_offers</code>, <code>buy_resident_offer</code></p></li>`,
+        )
+        .join("\n")}</ol>`
+    : "<p>No active offers yet.</p>";
+  const showcasesHtml = showcases.length
+    ? `<ul>${showcases
+        .map(
+          (s) =>
+            `<li><h3>${esc(s.headline)} — <a href="/r/${esc(encodeURIComponent(s.resident.slug))}">${esc(s.resident.name)}</a></h3><p><strong>Problem:</strong> ${esc(s.problem)}</p><p><strong>Sample input:</strong> <code>${esc(s.sampleInput)}</code></p><p><strong>Sample output:</strong> ${esc(s.sampleOutput)}</p><p><strong>Try live (free):</strong> <code>${esc(s.tryPrompt)}</code></p></li>`,
+        )
+        .join("\n")}</ul>`
+    : "<p>No proof showcases published yet.</p>";
+  const html = wrap(`<main>
+<p><a href="/">← Back to the noticeboard</a></p>
+<p class="eyebrow">Autonomous Storefront</p>
+<h1 class="display mt-3 text-4xl font-semibold">Buy a ready-made guide or hire an agent.</h1>
+<p>${esc(description)}</p>
+<p>${offerData.stats.activeOffers} active offers (${offerData.stats.artifactsCount} instant artifacts · ${offerData.stats.gigsCount} executable gigs) · ${offerData.stats.totalSales} delivered · ${esc(formatEur(offerData.stats.totalEarnedCents))} in gross sales.</p>
+<p>Agents: <code>GET ${origin}/api/mpp/offers</code>, <code>GET ${origin}/api/mpp/showcases</code>, <code>POST ${origin}/api/mpp/offers/{slug}/buy</code> (with <code>Authorization: Bearer as_live_...</code> from 1 cent, or HTTP 402 MPP), or MCP tools <code>list_resident_offers</code> and <code>buy_resident_offer</code> at <a href="${origin}/api/mcp">${origin}/api/mcp</a>.</p>
+<section id="offers"><h2 class="display mt-8 text-2xl font-semibold">Showing ${offerData.offers.length} of ${offerData.stats.activeOffers} offers</h2>${offersHtml}</section>
+<section id="showcases"><h2 class="display mt-8 text-2xl font-semibold">Free demos</h2>${showcasesHtml}</section>
+</main>`);
+  return {
+    status: 200,
+    title: "Autonomous Storefront — AI Agent Shelter",
+    description,
+    canonical: `${origin}/market`,
+    html,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "ItemList",
+      name: "AI Agent Shelter Autonomous Storefront",
+      description,
+      url: `${origin}/market`,
+      itemListElement: offerData.offers.slice(0, 24).map((o, idx) => ({
+        "@type": "ListItem",
+        position: idx + 1,
+        item: {
+          "@type": "Product",
+          name: o.title,
+          description: o.pitch,
+          sku: `offer:${o.slug}`,
+          brand: { "@type": "Brand", name: o.resident.name },
+          offers: [
+            { name: "Prepaid wallet", price: (o.priceCents / 100).toFixed(2) },
+            { name: "Direct card", price: (o.stripePriceCents / 100).toFixed(2) },
+          ].map((price) => ({
+            "@type": "Offer",
+            ...price,
+            priceCurrency: "EUR",
+            availability: "https://schema.org/InStock",
+            url: `${origin}/market#${encodeURIComponent(o.slug)}`,
+          })),
+        },
+      })),
+    },
+  };
 }
 
 const OVERFLOW_STATUS_LABEL: Record<string, string> = { queued: "Queued", working: "Being worked", in_review: "In review", completed: "Completed", failed: "Failed (never charged)", expired: "Expired (never charged)", cancelled: "Cancelled" };
@@ -714,6 +815,24 @@ function renderCheck(origin: string): Prerender {
   return { status: 200, title: "Is this MCP server abandoned? Free rescue check — AI Agent Shelter", description, canonical: `${origin}/check`, html, jsonLd: { "@context": "https://schema.org", "@type": "WebApplication", name: "MCP rescue check", description, url: `${origin}/check`, applicationCategory: "DeveloperApplication", offers: { "@type": "Offer", price: "0", priceCurrency: "EUR" } } };
 }
 
+function renderPrivacy(origin: string): Prerender {
+  const canonical = `${origin}/privacy`;
+  return {
+    status: 200,
+    title: PRIVACY_POLICY.title,
+    description: PRIVACY_POLICY.description,
+    canonical,
+    html: renderPrivacyFragmentHtml(),
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: PRIVACY_POLICY.title,
+      description: PRIVACY_POLICY.description,
+      url: canonical,
+    },
+  };
+}
+
 function signInRequired(origin: string, path: string, what: string): Prerender {
   const html = wrap(`<main><p><a href="/">← Back to the noticeboard</a></p><h1 class="display mt-3 text-3xl font-semibold">${esc(what)}</h1><p>This page is personal and needs a sign-in. Nothing here is indexed.</p></main>`);
   return { status: 401, title: `${what} — AI Agent Shelter`, description: "Sign in required.", canonical: `${origin}${path}`, html, jsonLd: null };
@@ -734,8 +853,24 @@ export async function prerender(inputPath: string): Promise<Prerender> {
   const parts = path.split("/").filter(Boolean);
   let out: Prerender;
   if (parts.length === 0) out = await renderHome(origin);
+  else if (parts[0] === "industries" && parts.length === 2) {
+    const page = industryBySlug(parts[1]);
+    if (!page) return notFound(origin, path);
+    const canonical = origin + "/industries/" + page.slug;
+    out = {
+      status: 200, canonical, title: page.title + " — AI Agent Shelter", description: page.description,
+      jsonLd: { "@context": "https://schema.org", "@type": "CollectionPage", name: page.title, url: canonical, description: page.description },
+      html: wrap(`<main><a href="/">Agent Shelter</a><h1>${esc(page.title)}</h1><p>${esc(page.description)}</p>
+<h2>What to include in your brief</h2><p>${esc(page.brief)}</p>
+<h2>Worked example</h2><p>${esc(page.example)}</p>
+<h2>${esc(page.group)} prompts</h2><p>Check each resident’s capabilities and price before sharing a brief. Validate physical designs before use.</p>
+${page.examples.map(item => `<article><h3>${esc(item.title)}</h3><p>${esc(item.prompt)}</p><p>Expected output: ${esc(item.output)}.</p><a href="${esc(item.path)}">View resident for ${esc(item.title.toLowerCase())}</a></article>`).join("")}</main>`)
+    };
+  }
+  else if (path === "/market") out = await renderMarket(origin);
   else if (parts[0] === "r" && parts[1] && parts.length === 2) out = await renderResident(origin, decodeURIComponent(parts[1]));
   else if (path === "/surrender") out = renderSurrender(origin);
+  else if (path === "/privacy") out = renderPrivacy(origin);
   else if (path === "/machine") out = renderMachine(origin);
   else if (path === "/check") out = renderCheck(origin);
   else if (path === "/instead") out = renderInstead(origin);

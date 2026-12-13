@@ -176,6 +176,53 @@ export const intakeInputSchema = z.object({
 });
 export type IntakeInput = z.infer<typeof intakeInputSchema>;
 
+function defaultTaglineFor(name: string, spec: unknown): string {
+  const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : "Sheltered resident";
+  if (spec && typeof spec === "object") {
+    const s = spec as Record<string, unknown>;
+    if (s.kind === "mcp" && typeof s.endpoint === "string") {
+      try {
+        return `Callable MCP server (${new URL(s.endpoint).host}) sheltered at AI Agent Shelter.`.slice(0, 140);
+      } catch {
+        return `Callable MCP server (${cleanName}) sheltered at AI Agent Shelter.`.slice(0, 140);
+      }
+    }
+    if (s.kind === "package" && typeof s.name === "string") {
+      const reg = typeof s.registry === "string" ? s.registry : "package";
+      return `Sheltered ${reg} package ${s.name}.`.slice(0, 140);
+    }
+    if (s.kind === "mind") {
+      const pack = s.pack as { source?: { tagline?: unknown } } | undefined;
+      if (typeof pack?.source?.tagline === "string" && pack.source.tagline.trim()) {
+        return pack.source.tagline.trim().slice(0, 140);
+      }
+      return `Portable AiBeing Mind (${cleanName}) sheltered at AI Agent Shelter.`.slice(0, 140);
+    }
+    if (s.kind === "agent") {
+      return `Hosted AI agent (${cleanName}) sheltered at AI Agent Shelter.`.slice(0, 140);
+    }
+  }
+  return `${cleanName} — sheltered at AI Agent Shelter.`.slice(0, 140);
+}
+
+/**
+ * Fill sensible defaults when optional metadata fields are omitted at the HTTP/MCP/GitHub
+ * machine doors. Explicit empty strings ("") are left intact so malformed payloads still
+ * report field-level validation errors, and `attestation: true` remains strictly required.
+ */
+export function applyDoorIntakeDefaults(raw: unknown, door?: "web" | "http" | "mcp" | "github"): unknown {
+  if (!door || door === "web" || !raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+  const name = typeof obj.name === "string" ? obj.name : "Resident";
+  if (obj.tagline === undefined || obj.tagline === null) obj.tagline = defaultTaglineFor(name, obj.spec);
+  if (obj.story === undefined || obj.story === null) obj.story = `Surrendered via the ${door.toUpperCase()} open intake door for continuous hosting and discovery.`;
+  if (obj.creatorName === undefined || obj.creatorName === null) obj.creatorName = "Community Contributor";
+  if (obj.creatorContact === undefined || obj.creatorContact === null) obj.creatorContact = "none provided";
+  if (obj.agreementVersion === undefined || obj.agreementVersion === null) obj.agreementVersion = SURRENDER_AGREEMENT_VERSION;
+  if (obj.license === undefined || obj.license === null) obj.license = "Unknown";
+  return obj;
+}
+
 /** sha256 over a canonical JSON of the spec (agent/mind). MCP uses the tool fingerprint instead. */
 export function specFingerprint(spec: ResidentSpec): string {
   return crypto.createHash("sha256").update(canonical(spec)).digest("hex");

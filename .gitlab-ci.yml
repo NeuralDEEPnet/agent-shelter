@@ -1,50 +1,65 @@
-# GitLab CI for the AI Agent Shelter mirror (see docs/GITLAB.md).
-#
-# GitHub is the source of truth: .github/workflows/mirror-gitlab.yml pushes main and tags here.
-# This pipeline runs the same offline checks as GitHub's `Validate` workflow and, on the default
-# branch, publishes a static mirror to GitLab Pages (scripts/build-pages.ts). The shelter itself
-# runs on its own host; nothing here deploys the app or touches its database.
-
 workflow:
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
       when: never
-    - if: $CI_COMMIT_BRANCH
-    - if: $CI_COMMIT_TAG
-
-stages:
-  - validate
-  - deploy
+    - if: '$CI_COMMIT_BRANCH'
 
 default:
-  image: node:22-bookworm
+  image: node:24-bookworm
   interruptible: true
 
-variables:
-  npm_config_cache: "$CI_PROJECT_DIR/.npm"
-  npm_config_fund: "false"
-  npm_config_audit: "false"
-
-.npm-cache: &npm-cache
   cache:
     key:
-      files: [package-lock.json]
-    paths: [.npm/]
-    policy: pull-push
+      files:
+        - package-lock.json
+    paths:
+      - .npm/
+  before_script:
+    - unset DB_FILE_NAME QUEUE_DB_FILE_NAME ERRORS_DB_FILE_NAME INDUSTRIAL_STRIPE_TEST_KEY INDUSTRIAL_AGENTS INDUSTRIAL_ENABLE_PROVIDERS INDUSTRIAL_3DJ_TOKEN INDUSTRIAL_SKETCH_TOKEN INDUSTRIAL_AGENT_TOKEN
+    - npm_config_cache="$CI_PROJECT_DIR/.npm" node scripts/install-public.mjs --force
 
-# Public build: the private Adaptive SDKs are stubbed (stubs/README.md), so no secret is needed.
-check:
-  stage: validate
-  <<: *npm-cache
+stages: [verify, regression, deploy]
+
+gateway:
+  timeout: 15m
+  stage: verify
   script:
-    - node scripts/install-public.mjs
     - npm run check:types
+    - node scripts/test.mjs --junit scripts/verify-industrial.test.ts
+    - node scripts/check-industrial-stdio.mjs
+  artifacts:
+    when: always
+    reports:
+      junit: test-results.xml
+    expire_in: 7 days
+
+regression:
+  timeout: 15m
+  stage: regression
+  script:
     - npm run lint
-    - npm test
+    - npm test -- --junit
+  artifacts:
+    when: always
+    reports:
+      junit: test-results.xml
+    expire_in: 7 days
+
+discovery-benchmark:
+  stage: verify
+  image: python:3.12-slim
+  inherit:
+    default: false
+  script:
+    - python scripts/discovery_benchmark.py > discovery-results.txt
+    - cat discovery-results.txt
+  artifacts:
+    paths: [discovery-results.txt]
+    expire_in: 7 days
 
 manifests:
-  stage: validate
+  stage: verify
   needs: []
   script:
     - node -e 'const fs=require("fs");const fsp=require("path");const files=["server.json","glama.json",...fs.readdirSync("public/.well-known").filter(f=>f.endsWith(".json")).map(f=>fsp.join("public/.well-known",f))];for(const f of files){JSON.parse(fs.readFileSync(f,"utf8"));console.log("ok",f)}'
@@ -55,12 +70,10 @@ manifests:
 
 pages:
   stage: deploy
-  needs: [check]
-  <<: *npm-cache
+  needs: [regression, manifests]
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   script:
-    - node scripts/install-public.mjs
     - npx tsx scripts/build-pages.ts pages-out
     # GitLab Pages publishes the `public` artifact; the repository's own public/ (Vite assets) is
     # not needed past this point in this throwaway checkout.
