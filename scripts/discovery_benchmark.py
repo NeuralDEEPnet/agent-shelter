@@ -1,5 +1,5 @@
 """Run python scripts/discovery_benchmark.py offline or add --e5 with sentence-transformers installed.
-Measures example retrieval, not live resident ranking. Keep queries out of the index.
+Measures example retrieval, not live resident ranking. Keep each evaluated query out of its index.
 """
 import argparse
 import json
@@ -53,6 +53,8 @@ def evaluate(name, rows, tests):
             ranks.append(rank)
             if rank > 3:
                 misses.append(target)
+        if not ranks:
+            continue
         print(name, group, "n", len(ranks), "top1", ranks.count(1),
               "top3", sum(r <= 3 for r in ranks), "misses", misses)
 
@@ -72,6 +74,14 @@ def main():
     for name, scorer in [("lexical", lexical)] + ([("e5", semantic)] if args.e5 else []):
         scores = scorer(queries, list(docs.values()))
         evaluate(name, [dict(zip(docs, row, strict=True)) for row in scores], tests)
+
+        # Only independent multilingual queries may use the richer index.
+        # Scoring the original prompts here would reward exact self-matches.
+        enriched = [docs[c["title"]] + " " + c["prompt"] for c in cases]
+        held_out = [test for test in tests if test[0] == "multilingual"]
+        scores = scorer([test[2] for test in held_out], enriched)
+        evaluate(name + "-with-prompts",
+                 [dict(zip(docs, row, strict=True)) for row in scores], held_out)
 
 
 if __name__ == "__main__":
