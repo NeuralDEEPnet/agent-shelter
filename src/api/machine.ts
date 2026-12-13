@@ -1,3 +1,4 @@
+import { guideOutcome } from "@/lib/guide-question";
 import { industries } from "@/lib/industries";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL, SUCCESSORS_CHECKED_AT } from "@/api/data/successors";
 import { isStandIn, notStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
@@ -1786,6 +1787,8 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     const byoGeminiKey = c.req.header("x-gemini-api-key") ?? c.req.header("X-Gemini-Api-Key") ?? null;
     const out = await askResident({ slug: c.req.param("slug"), question, caller: callerKey(c.req.raw), byoGeminiKey });
     await recordFunnel({ event: "ask", outcome: out.ok ? "ok" : out.code, door: "http", caller: callerKey(c.req.raw) });
+    const source = guideOutcome(c.req.param("slug"), (raw as { example?: unknown })?.example, question, out.ok);
+    if (source) await recordFunnel({ event: "guide_ask", door: "web", outcome: source });
     if (!out.ok) {
       const headers: Record<string, string> = out.retryAfter ? { "retry-after": String(out.retryAfter) } : {};
       return problem(out.status, out.code, out.status === 429 ? "Free questions used up" : out.status === 404 ? "No such resident" : "Not answered", out.detail, { more: out.more ?? null }, headers);

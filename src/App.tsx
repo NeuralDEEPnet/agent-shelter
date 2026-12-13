@@ -53,6 +53,15 @@ function RoutePage() {
           <a className="text-sm text-primary underline" href={href("/")}>← Agent Shelter</a>
           <h1 className="display mt-6 text-4xl font-semibold">{page.title}</h1>
           <p className="mt-4 max-w-2xl text-lg">{page.description}</p>
+          {page.examples[0] && (
+            <div className="mt-5">
+              <a className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 py-2 font-semibold text-primary-foreground"
+                href={href(guideQuestionLink(page.examples[0]))}>
+                Try {page.examples[0].title.toLowerCase()} for free
+              </a>
+              <p className="mt-2 text-sm text-muted-foreground">Review and edit the sample before sending. Daily limits apply.</p>
+            </div>
+          )}
           <section className="my-8 grid gap-6 rounded-xl border border-primary/30 p-6 md:grid-cols-2">
             <div><h2 className="mb-2 font-semibold">What to include in your brief</h2><p>{page.brief}</p></div>
             <div><h2 className="mb-2 font-semibold">Worked example</h2><p>{page.example}</p></div>

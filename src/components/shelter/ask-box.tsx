@@ -53,7 +53,10 @@ export function AskBox({
       const res = await fetch(`/api/mpp/ask/${encodeURIComponent(target!.slug)}`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ question: q }),
+        body: JSON.stringify({
+          question: q,
+          example: initialQuestion ? new URLSearchParams(window.location.search).get("example") : undefined,
+        }),
       });
       const body = (await res.json().catch(() => null)) as (Answer & { detail?: string }) | null;
       if (!res.ok || !body?.answer) throw new Error(body?.detail ?? "The resident could not answer just now. Try again in a minute.");
