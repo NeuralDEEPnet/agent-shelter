@@ -1,3 +1,4 @@
+import { filterExamples } from "@/lib/filter-examples";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useQuery } from "@tanstack/react-query";
@@ -79,6 +80,10 @@ function kindPriority(kind: string, slug: string): number {
 }
 
 export function HomePage() {
+  const [exampleQuery, setExampleQuery] = useState("");
+  const [exampleGroup, setExampleGroup] = useState("");
+  const filteringExamples = Boolean(exampleQuery.trim() || exampleGroup);
+  const matches = useMemo(() => filterExamples(shelterExamples, exampleQuery, exampleGroup), [exampleQuery, exampleGroup]);
   const auth = useAuth();
   const shelter = useShelter();
   const [kind, setKind] = useState("");
@@ -667,11 +672,28 @@ export function HomePage() {
       <section id="use-cases" className="mt-10" aria-labelledby="case-heading">
         <h2 id="case-heading" className="display text-xl font-semibold">What can I ask Agent Shelter?</h2>
         <p className="my-3 text-sm text-muted-foreground">Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
-        {Array.from(new Set(shelterExamples.map(item => item.group))).map(group => (
-          <details key={group} className="border-b border-primary/25 py-3">
+        <div className="flex flex-wrap gap-2">
+          <input type="search" aria-label="Search example prompts" placeholder="Search examples, e.g. sensor or PETG"
+            className="min-w-0 flex-auto rounded-md border border-border bg-background px-3 py-2 text-sm"
+            value={exampleQuery} onChange={event => setExampleQuery(event.target.value)} />
+          <select aria-label="Example category" className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+            value={exampleGroup} onChange={event => setExampleGroup(event.target.value)}>
+            <option value="">All categories</option>
+            {Array.from(new Set(shelterExamples.map(item => item.group))).map(group => (
+              <option key={group} value={group}>{group}</option>
+            ))}
+          </select>
+          {filteringExamples && <button type="button" className="px-3 py-2 text-sm underline"
+            onClick={() => { setExampleQuery(""); setExampleGroup(""); }}>Clear filters</button>}
+        </div>
+        <p role="status" className="my-2 text-sm text-muted-foreground">
+          {matches.length ? matches.length + " of " + shelterExamples.length + " examples" : "No examples found. Try fewer words or clear the category."}
+        </p>
+        {Array.from(new Set(matches.map(item => item.group))).map(group => (
+          <details key={group + String(filteringExamples)} open={filteringExamples || undefined} className="border-b border-primary/25 py-3">
             <summary className="cursor-pointer font-semibold">{group}</summary>
             <div className="mt-3 grid gap-4 md:grid-cols-2">
-              {shelterExamples.filter(item => item.group === group).map(item => (
+              {matches.filter(item => item.group === group).map(item => (
                 <article key={item.title} className="rounded-lg border border-border p-4 text-sm">
                   <h3 className="font-semibold">{item.title}</h3>
                   <p className="my-2">{item.prompt}</p>
