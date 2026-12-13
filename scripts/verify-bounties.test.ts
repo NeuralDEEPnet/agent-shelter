@@ -558,3 +558,36 @@ test("proposals: public from the start but unfunded, gated, capped per caller; t
   assert.ok(stats.awaitingOwner >= 1);
   await unparkOthers();
 });
+
+test("failed reviewer posting rolls back acceptance and both credits, then a clean retry settles once", async () => {
+  const w = await admit("Atomic worker " + TAG);
+  const r = await admit("Atomic reviewer " + TAG);
+  const b = await post("Atomic settlement " + TAG);
+  const claim = await bounties.claimBounty(b.id, w.residentId);
+  if (!claim.ok) throw new Error(claim.detail);
+  const sent = await bounties.submitWork(claim.attemptId, "Welcome to the shelter. Your work is safe here and nothing is deleted when a resident rests.");
+  assert.equal(sent.ok, true);
+  const verdict = { accept: true, by: "peer" as const, reviewerId: r.residentId, note: "Meets the brief." };
+  const reference = "bounty:" + b.id + ":review";
+  const before = await treasury();
+  // Inject a unique-key collision on the last share of the second payout.
+  const collision = await db.ledgerEntry.create({ data: {
+    reference, party: "creator", residentId: r.residentId, kind: "bounty-review", amountCents: 0, note: "Test fixture",
+  } });
+  try {
+    await assert.rejects(bounties.recordReview(claim.attemptId, verdict), { code: "P2002" });
+    assert.equal((await db.bounty.findUniqueOrThrow({ where: { id: b.id } })).status, "submitted");
+    assert.equal((await db.bountyAttempt.findUniqueOrThrow({ where: { id: claim.attemptId } })).status, "submitted");
+    assert.equal(await db.ledgerEntry.count({ where: { reference: "bounty:" + b.id + ":work" } }), 0);
+    assert.equal(await wallet(w.residentId), 0);
+    assert.equal(await wallet(r.residentId), 0);
+    assert.equal(await treasury(), before);
+  } finally {
+    await db.ledgerEntry.delete({ where: { id: collision.id } });
+  }
+  assert.equal((await bounties.recordReview(claim.attemptId, verdict)).ok, true);
+  assert.equal((await bounties.recordReview(claim.attemptId, verdict)).ok, false);
+  assert.equal(await wallet(w.residentId), 189);
+  assert.equal(await wallet(r.residentId), 21);
+  assert.equal(await treasury(), before + 60);
+});
