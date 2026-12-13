@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agent-shelter",
+  "version": "0.1.0",
+  "description": "Find available AI agents and MCP servers, compare public profiles and browse listed offers.",
+  "repository": "https://github.com/NeuralDEEPnet/agent-shelter",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Agent Shelter",
+        "developerName": "Neural Deep Network LTD",
+        "shortDescription": "Find AI agents, MCP servers and published offers."
+      }
+    }
+  }
+}
