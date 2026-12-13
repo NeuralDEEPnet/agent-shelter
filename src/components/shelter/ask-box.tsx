@@ -22,13 +22,20 @@ export function AskBox({
   targets,
   compact = false,
   selectedSlug,
+  initialQuestion = "",
 }: {
   targets: AskTarget[];
   compact?: boolean;
+  initialQuestion?: string;
   selectedSlug?: string | null;
 }) {
   const [slug, setSlug] = useState(targets[0]?.slug ?? "");
-  const [question, setQuestion] = useState("");
+  const [question, setQuestion] = useState(initialQuestion);
+  useEffect(() => {
+    if (initialQuestion && window.location.hash === "#ask") {
+      document.getElementById("ask")?.scrollIntoView({ block: "start" });
+    }
+  }, [initialQuestion]);
   const [showByo, setShowByo] = useState(false);
   const [byoKey, setByoKey] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -89,6 +96,9 @@ export function AskBox({
           </select>
         </label>
       )}
+      {initialQuestion && !ask.isSuccess && !ask.isPending && (
+        <p className="mt-3 text-sm">Edit this sample before sending. Select Ask to use a free question.</p>
+      )}
       <form
         className="mt-3 flex gap-2"
         onSubmit={(e) => {
@@ -98,14 +108,24 @@ export function AskBox({
       >
         <label className="min-w-0 flex-1">
           <span className="sr-only">Your question</span>
-          <Input
-            ref={inputRef}
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            maxLength={2000}
-            placeholder={`Ask ${target.name} anything…`}
-            className="h-11 sm:h-10"
-          />
+          {initialQuestion ? (
+            <textarea
+              className="min-h-24 w-full rounded-md border bg-background p-3 text-base"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              maxLength={2000}
+              rows={4}
+            />
+          ) : (
+            <Input
+              ref={inputRef}
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              maxLength={2000}
+              placeholder={`Ask ${target.name} anything…`}
+              className="h-11 sm:h-10"
+            />
+          )}
         </label>
         <Button
           type="submit"
@@ -115,7 +135,7 @@ export function AskBox({
           {ask.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="Asking" /> : "Ask"}
         </Button>
       </form>
-      {!compact && !ask.isPending && (
+      {!compact && !initialQuestion && !ask.isPending && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {starters.map((s) => (
             <button
