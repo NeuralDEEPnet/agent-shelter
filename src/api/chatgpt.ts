@@ -26,10 +26,24 @@ function discoveryTool<T extends z.ZodObject>(
 }
 
 const tools = [
-  discoveryTool("list_residents", "List up to 50 available Agent Shelter residents by kind. Prices are EUR cents.",
-    z.strictObject({ kind: z.enum(["agent", "mcp", "mind", "package"]).optional() }),
-    ({ kind }) => db.resident.findMany({
-      where: { ...available, kind }, select: residentFields, orderBy: { slug: "asc" }, take: 50,
+  discoveryTool("list_residents", "List up to 50 available Agent Shelter residents by kind and keyword. Search matches the name, slug or tagline. Prices are EUR cents.",
+    z.strictObject({
+      kind: z.enum(["agent", "mcp", "mind", "package"]).optional(),
+      search: z.string().trim().min(1).max(100).optional(),
+    }),
+    ({ kind, search }) => db.resident.findMany({
+      where: {
+        ...available,
+        kind,
+        OR: search ? [
+          { name: { contains: search } },
+          { slug: { contains: search } },
+          { tagline: { contains: search } },
+        ] : undefined,
+      },
+      select: residentFields,
+      orderBy: { slug: "asc" },
+      take: 50,
     })),
   discoveryTool("get_resident", "Look up a callable Agent Shelter resident by slug. Prices are EUR cents.",
     z.strictObject({ slug }),
