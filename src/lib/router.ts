@@ -1,3 +1,4 @@
+import { industryBySlug } from "./industries";
 import { useEffect, useState } from "react";
 
 /**
@@ -12,6 +13,7 @@ import { useEffect, useState } from "react";
  */
 export type Route =
   | { name: "home" }
+  | { name: "industry"; slug: string }
   | { name: "market" }
   | { name: "playground"; tab: "talk" | "create" | "gallery" }
   | { name: "resident"; slug: string }
@@ -34,6 +36,7 @@ export function parsePath(pathAndQuery: string): Route {
   const parts = pathPart.split("/").filter(Boolean);
   const params = new URLSearchParams(query);
   if (parts.length === 0) return { name: "home" };
+  if (parts[0] === "industries" && parts.length === 2 && industryBySlug(parts[1])) return { name: "industry", slug: parts[1] };
   if (parts[0] === "market") return { name: "market" };
   if (parts[0] === "commons") return { name: "commons" };
   if (parts[0] === "bounties") return { name: "bounties" };

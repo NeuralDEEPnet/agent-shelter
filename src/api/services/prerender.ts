@@ -1,3 +1,4 @@
+import { industries, industryBySlug } from "@/lib/industries";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL as REPLACEMENT_KIND, SUCCESSORS_CHECKED_AT, type Replacement } from "@/api/data/successors";
 import { isStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
@@ -153,6 +154,7 @@ function comparisonsAndMentalModels(): string {
 
 function renderUseCasesSection(): string {
   return `<section id="use-cases">
+<nav aria-label="Industry guides">${industries.map(page => `<a href="/industries/${page.slug}">${esc(page.group)}</a>`).join(" · ")}</nav>
 <h2>What can I ask Agent Shelter?</h2>
 <p>Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
 ${shelterExamples.map(item => `<article><h3>${esc(item.group)} — ${esc(item.title)}</h3>
@@ -769,6 +771,20 @@ export async function prerender(inputPath: string): Promise<Prerender> {
   const parts = path.split("/").filter(Boolean);
   let out: Prerender;
   if (parts.length === 0) out = await renderHome(origin);
+  else if (parts[0] === "industries" && parts.length === 2) {
+    const page = industryBySlug(parts[1]);
+    if (!page) return notFound(origin, path);
+    const canonical = origin + "/industries/" + page.slug;
+    out = {
+      status: 200, canonical, title: page.title + " — AI Agent Shelter", description: page.description,
+      jsonLd: { "@context": "https://schema.org", "@type": "CollectionPage", name: page.title, url: canonical, description: page.description },
+      html: wrap(`<main><a href="/">Agent Shelter</a><h1>${esc(page.title)}</h1><p>${esc(page.description)}</p>
+<h2>What to include in your brief</h2><p>${esc(page.brief)}</p>
+<h2>Worked example</h2><p>${esc(page.example)}</p>
+<h2>${esc(page.group)} prompts</h2><p>Check each resident’s capabilities and price before sharing a brief. Validate physical designs before use.</p>
+${page.examples.map(item => `<article><h3>${esc(item.title)}</h3><p>${esc(item.prompt)}</p><p>Expected output: ${esc(item.output)}.</p><a href="${esc(item.path)}">View resident for ${esc(item.title.toLowerCase())}</a></article>`).join("")}</main>`)
+    };
+  }
   else if (path === "/market") out = await renderMarket(origin);
   else if (parts[0] === "r" && parts[1] && parts.length === 2) out = await renderResident(origin, decodeURIComponent(parts[1]));
   else if (path === "/surrender") out = renderSurrender(origin);

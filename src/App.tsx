@@ -1,3 +1,4 @@
+import { industryBySlug } from "@/lib/industries";
 import { Suspense } from "react";
 import { ChunkLoadFallback } from "@/components/chunk-load-fallback";
 import { Shell } from "@/components/shelter/shell";
@@ -43,6 +44,30 @@ function RoutePage() {
   switch (route.name) {
     case "home":
       return <HomePage />;
+    case "industry": {
+      const page = industryBySlug(route.slug)!;
+      return <Shell>
+        <div className="mx-auto max-w-5xl py-10">
+          <a className="text-sm text-primary underline" href={href("/")}>← Agent Shelter</a>
+          <h1 className="display mt-6 text-4xl font-semibold">{page.title}</h1>
+          <p className="mt-4 max-w-2xl text-lg">{page.description}</p>
+          <section className="my-8 grid gap-6 rounded-xl border border-primary/30 p-6 md:grid-cols-2">
+            <div><h2 className="mb-2 font-semibold">What to include in your brief</h2><p>{page.brief}</p></div>
+            <div><h2 className="mb-2 font-semibold">Worked example</h2><p>{page.example}</p></div>
+          </section>
+          <h2 className="display text-2xl">{page.group} prompts</h2>
+          <p className="my-3 text-sm text-muted-foreground">Check each resident’s capabilities and price before sharing a brief. Validate physical designs before use.</p>
+          <div className="grid gap-4 md:grid-cols-2">
+            {page.examples.map(item => <article key={item.title} className="rounded-lg border border-border p-5">
+              <h3 className="font-semibold">{item.title}</h3>
+              <p className="my-3">{item.prompt}</p>
+              <p className="mb-4 text-sm text-muted-foreground">Expected output: {item.output}.</p>
+              <a className="text-sm text-primary underline" href={href(item.path)}>View resident for {item.title.toLowerCase()}</a>
+            </article>)}
+          </div>
+        </div>
+      </Shell>;
+    }
     case "market":
       return <MarketPage />;
     case "playground":

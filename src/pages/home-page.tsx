@@ -1,3 +1,4 @@
+import { industries } from "@/lib/industries";
 import { filterExamples } from "@/lib/filter-examples";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { useAuth } from "@adaptive-ai/sdk/client";
@@ -670,6 +671,9 @@ export function HomePage() {
       </details>
 
       <section id="use-cases" className="mt-10" aria-labelledby="case-heading">
+        <nav aria-label="Industry guides" className="mb-6 flex flex-wrap gap-3">
+          {industries.map(page => <a className="rounded-md border border-primary/40 px-3 py-2 text-sm text-primary hover:underline" key={page.slug} href={href("/industries/" + page.slug)}>{page.group}</a>)}
+        </nav>
         <h2 id="case-heading" className="display text-xl font-semibold">What can I ask Agent Shelter?</h2>
         <p className="my-3 text-sm text-muted-foreground">Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
         <div className="flex flex-wrap gap-2">

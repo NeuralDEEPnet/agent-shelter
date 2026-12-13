@@ -1,3 +1,4 @@
+import { industries } from "@/lib/industries";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL, SUCCESSORS_CHECKED_AT } from "@/api/data/successors";
 import { isStandIn, notStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
 import { Hono } from "hono";
@@ -1572,6 +1573,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
       { loc: `${origin}/market`, lastmod: day(newest) },
       { loc: `${origin}/surrender`, lastmod: day(newest) },
       { loc: `${origin}/machine`, lastmod: day(newest) },
+      ...industries.map(page => ({ loc: `${origin}/industries/${page.slug}`, lastmod: "2026-12-13" })),
       { loc: `${origin}/commons`, lastmod: day(newest) },
       { loc: `${origin}/bounties`, lastmod: day(newest) },
       { loc: `${origin}/check`, lastmod: day(newest) },
