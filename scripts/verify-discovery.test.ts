@@ -136,7 +136,7 @@ test("a stale discovery file is reported; importing the script writes nothing an
   // A throwaway copy of the script and of every file it reads or writes, so nothing here touches the repository.
   const dir = mkdtempSync(join(tmpdir(), "shelter-discovery-"));
   try {
-    for (const file of ["scripts/sync-discovery.ts", "public/about.md", ...Object.keys(buildDiscovery())]) {
+    for (const file of ["scripts/sync-discovery.ts", "src/lib/shelter-examples.ts", "public/about.md", ...Object.keys(buildDiscovery())]) {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       cpSync(file, join(dir, file));
     }
