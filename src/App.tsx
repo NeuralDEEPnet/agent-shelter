@@ -1,3 +1,4 @@
+import { guideQuestionLink } from "@/lib/guide-question";
 import { BriefMatch } from "@/components/shelter/brief-match";
 import { industryBySlug } from "@/lib/industries";
 import { Suspense } from "react";
@@ -64,7 +65,7 @@ function RoutePage() {
               <h3 className="font-semibold">{item.title}</h3>
               <p className="my-3">{item.prompt}</p>
               <p className="mb-4 text-sm text-muted-foreground">Expected output: {item.output}.</p>
-              <a className="text-sm text-primary underline" href={href(item.path)}>View resident for {item.title.toLowerCase()}</a>
+              <a className="text-sm text-primary underline" href={href(guideQuestionLink(item))}>Review question for {item.title.toLowerCase()}</a>
             </article>)}
           </div>
         </div>
@@ -75,7 +76,7 @@ function RoutePage() {
     case "playground":
       return <PlaygroundPage key={route.tab} initialTab={route.tab} />;
     case "resident":
-      return <ResidentPage slug={route.slug} />;
+      return <ResidentPage key={route.slug} slug={route.slug} />;
     case "surrender":
       return <SurrenderPage />;
     case "admin":

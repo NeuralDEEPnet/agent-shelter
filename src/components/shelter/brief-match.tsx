@@ -1,3 +1,4 @@
+import { guideQuestionLink } from "@/lib/guide-question";
 import { DesignPlan } from "./design-plan";
 import { useState } from "react";
 import { handoff, matchBrief, type Guide } from "@/lib/brief-match";
@@ -19,7 +20,7 @@ export function BriefMatch({ guide }: { guide: Guide }) {
       <div aria-live="polite">
         {!results.length && <p>Try naming a part, material or task from the examples below.</p>}
         {results.map(({ item }) => <article key={item.path} className="border-t border-border py-3">
-          <a className="text-primary underline" href={item.path}>View resident for {item.title.toLowerCase()}</a>
+          <a className="text-primary underline" href={guideQuestionLink(item)}>Review sample question for {item.title.toLowerCase()}</a>
           <p className="text-sm">{item.output}</p>
         </article>)}
       </div>
