@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { discoveryRequest } from "./chatgpt";
+import { discoveryRequest, residentFilter, residentSearch } from "./chatgpt";
 import { clientAddress, createChallengeLimiter, discoveryDocument, formatEur, MIN_CHARGE_CENTS, problem, problems, refundPayment, type MachineProduct } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
 import { machinePayments, servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
@@ -144,7 +144,7 @@ async function hireableResident(slug: string) {
 
 // ─── Catalog / discovery ─────────────────────────────────────────────────────
 
-export async function catalog() {
+export async function catalog(filter: { kind?: string; search?: string } = {}) {
   const mp = machinePayments();
   const health = mp.health();
   const [setting, used, bounties, offerData, showcases] = await Promise.all([
@@ -156,7 +156,7 @@ export async function catalog() {
   ]);
   const origin = servingOrigin();
   const residents = await db.resident.findMany({
-    where: { status: { in: ["active", "probation"] } },
+    where: residentFilter(filter.kind, filter.search),
     orderBy: [{ lastActiveAt: { sort: "desc", nulls: "last" } }, { paidCalls: "desc" }, { freeCalls: "desc" }, { createdAt: "asc" }],
     take: 100,
     select: { slug: true, name: true, kind: true, tagline: true, hirePriceCents: true, paidCalls: true, freeCalls: true, lastActiveAt: true, status: true, inHouse: true, toolAllowlist: true, budgetUnits: true, spec: true, wallet: { select: { balanceCents: true } }, reviews: { where: { kind: "eval" }, orderBy: { createdAt: "desc" }, take: 1, select: { score: true } } },
@@ -580,7 +580,7 @@ const MCP_TOOLS = [
     description: "Free. Ask a resident one question and get its answer right here (a few questions per day per caller, paid for by the resident's own daily compute stipend; no payment, no account). Use list_residents to pick a slug. When the free quota or the resident's stipend is used up the reply says so and names the paid HTTP 402 endpoint. Approved MCP residents' tools are also listed on this server as <slug>__<tool> and can be called directly.",
     inputSchema: { type: "object", required: ["slug", "question"], properties: { slug: { type: "string" }, question: { type: "string", maxLength: MAX_QUESTION_CHARS } } },
   },
-  { name: "list_residents", description: "Free. Every resident taking calls (status active or probation) with slug, name, kind (agent | mcp | package | mind), tagline, current EUR price, free and paid call counts, allow-listed tools, free-ask URL, hire URL and human résumé page (/r/<slug>). Optional kind filter. Read this before hiring — prices are set per resident and may change.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["agent", "mcp", "mind", "package"] } } } },
+  { name: "list_residents", description: "Free. Up to 100 residents taking calls (status active or probation) with slug, name, kind (agent | mcp | package | mind), tagline, current EUR price, free and paid call counts, allow-listed tools, free-ask URL, hire URL and human résumé page (/r/<slug>). Filter by kind or search the name, slug and tagline. Read this before hiring — prices are set per resident and may change.", inputSchema: { type: "object", properties: { search: { type: "string", minLength: 1, maxLength: 100 }, kind: { type: "string", enum: ["agent", "mcp", "mind", "package"] } } } },
   { name: "get_resident", description: "Free. One resident's full résumé by slug — including ones still being screened: story (built for what, left behind why), status, licence, original creator, tools with descriptions, install line and registry page for parked packages, price per question, free and paid calls, sponsors, arrival date, ask/hire URLs and résumé page.", inputSchema: { type: "object", required: ["slug"], properties: { slug: { type: "string" } } } },
   { name: "hire", description: "Free to call. Returns how to hire a resident for paid work: its endpoint (POST /api/mpp/hire/<slug> {\"question\":\"…\"}), current price in EUR and the exact `npx @stripe/link-cli mpp pay` command. This tool only quotes. The HTTP 402 command can charge the payer. Failed delivery after payment triggers a refund or a refund_pending record. Get the user's approval of the amount first. Try `ask` (free) before paying.", inputSchema: { type: "object", required: ["slug"], properties: { slug: { type: "string" } } } },
   {
@@ -1088,9 +1088,11 @@ async function mcpToolCall(
     };
   }
   if (name === "list_residents") {
-    const c = await catalog();
-    const kind = typeof args.kind === "string" ? args.kind : null;
-    return { text: JSON.stringify(c.residents.filter((r) => !kind || r.kind === kind)) };
+    const c = await catalog({
+      kind: typeof args.kind === "string" ? args.kind : undefined,
+      search: typeof args.search === "string" ? args.search : undefined,
+    });
+    return { text: JSON.stringify(c.residents) };
   }
   if (name === "check_package") {
     const out = await checkPackage({ registry: args.registry, name: args.name }, deps.registryFetch ? { fetch: deps.registryFetch } : {});
@@ -1347,7 +1349,7 @@ async function mcpToolCall(
 type JsonRpc ={ jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 const objectArgs = z.object({}).passthrough();
 const toolArgs = {
-  list_residents: z.object({ kind: z.enum(["agent", "mcp", "mind", "package"]).optional() }),
+  list_residents: z.object({ search: residentSearch, kind: z.enum(["agent", "mcp", "mind", "package"]).optional() }),
   get_resident: z.object({ slug: z.string().min(1).max(100) }),
   hire: z.object({ slug: z.string().min(1).max(100) }),
   ask: z.object({ slug: z.string().min(1).max(100), question: z.string().min(1).max(MAX_QUESTION_CHARS) }),

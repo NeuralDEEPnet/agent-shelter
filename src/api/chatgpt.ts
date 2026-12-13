@@ -7,6 +7,20 @@ const residentFields = {
 } as const;
 const available = { status: { in: ["active", "probation"] } };
 
+export const residentSearch = z.string().trim().min(1).max(100).optional();
+
+export function residentFilter(kind?: string, search?: string) {
+  return {
+    ...available,
+    kind,
+    OR: search ? [
+      { name: { contains: search } },
+      { slug: { contains: search } },
+      { tagline: { contains: search } },
+    ] : undefined,
+  };
+}
+
 function discoveryTool<T extends z.ZodObject>(
   name: string, description: string, schema: T, read: (args: z.output<T>) => Promise<unknown>,
 ) {
@@ -29,18 +43,10 @@ const tools = [
   discoveryTool("list_residents", "List up to 50 available Agent Shelter residents by kind and keyword. Search matches the name, slug or tagline. Prices are EUR cents.",
     z.strictObject({
       kind: z.enum(["agent", "mcp", "mind", "package"]).optional(),
-      search: z.string().trim().min(1).max(100).optional(),
+      search: residentSearch,
     }),
     ({ kind, search }) => db.resident.findMany({
-      where: {
-        ...available,
-        kind,
-        OR: search ? [
-          { name: { contains: search } },
-          { slug: { contains: search } },
-          { tagline: { contains: search } },
-        ] : undefined,
-      },
+      where: residentFilter(kind, search),
       select: residentFields,
       orderBy: { slug: "asc" },
       take: 50,

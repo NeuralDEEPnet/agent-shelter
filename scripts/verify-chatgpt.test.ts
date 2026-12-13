@@ -56,8 +56,8 @@ test("discovery filters before limiting results and exposes only public fields",
     { ...fixture, slug: "agent-" + marker, kind: "agent" },
   ] });
   t.after(async () => { await db.resident.deleteMany({ where: { fingerprint: marker } }); });
-  const call = async (name: string, args: Record<string, string>) => {
-    const response = await app.request("/api/mcp/chatgpt", {
+  const call = async (name: string, args: Record<string, string>, path = "/api/mcp/chatgpt") => {
+    const response = await app.request(path, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
     });
@@ -68,6 +68,9 @@ test("discovery filters before limiting results and exposes only public fields",
   assert.equal(rows.length, 1);
   assert.equal(rows[0].slug, slug);
   assert.deepEqual(Object.keys(rows[0]).sort(), ["hirePriceCents", "kind", "name", "slug", "status", "tagline"]);
+  const general = await call("list_residents", { kind: "mcp", search: "Hull fit " + marker }, "/api/mcp");
+  const matches = JSON.parse(general.result.content[0].text);
+  assert.deepEqual(matches.map((item: { slug: string }) => item.slug), [slug]);
   const profile = await call("get_resident", { slug });
   assert.deepEqual(JSON.parse(profile.result.content[0].text), rows[0]);
   assert.equal((await call("get_resident", { slug: "hidden-" + marker })).result.isError, true);
