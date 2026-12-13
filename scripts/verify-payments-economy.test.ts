@@ -664,3 +664,41 @@ test("6. Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mp
     await db.shelterSetting.update({ where: { id: "shelter" }, data: { paused: false, pauseReason: null } });
   }
 });
+
+test("MCP checkout and wallet: fake funding, one debit, identical replay and changed-payload refusal", async () => {
+  const resident = await seedTestResident({ slugSuffix: "mcp-roundtrip", hirePriceCents: 100 });
+  const invoke = async <T>(name: string, args: Record<string, unknown>, refused = false) => {
+    const response = await app.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+    const envelope = await response.json() as { result: { isError: boolean; content: { text: string }[] } };
+    assert.equal(envelope.result.isError, refused, name);
+    return JSON.parse(envelope.result.content[0]!.text) as T;
+  };
+  const top = await invoke<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", { amountCents: 100, agentName: TAG + "-journey" });
+  const row = await db.prepaidTopUp.findUniqueOrThrow({ where: { id: top.topUpId } });
+  createdUserIds.push(row.userId);
+  const session = fakeSessions.get(row.checkoutSessionId!)!;
+  assert.equal(session.amount_total, 100);
+  const balance = async () => (await invoke<{ balanceCents: number }>("check_prepaid_wallet", { walletToken: top.walletToken })).balanceCents;
+  assert.equal(await balance(), 0);
+  session.status = "complete";
+  session.payment_status = "paid";
+  assert.equal(await balance(), 100);
+  assert.equal(await balance(), 100);
+  const request = { walletToken: top.walletToken, slug: resident.slug, mode: "micro", question: "Check the panel gap.", requestId: "test-" + TAG };
+  const paidCount = () => db.funnelEvent.count({ where: { event: "hire", door: "mcp", outcome: "paid" } });
+  const start = await paidCount();
+  type Reply = { answer: string; paid: { replayed: boolean; chargedCents: number } };
+  const first = await invoke<Reply>("hire_resident_with_wallet", request);
+  assert.equal(first.paid.chargedCents, 1);
+  assert.equal(first.paid.replayed, false);
+  const retry = await invoke<Reply>("hire_resident_with_wallet", request);
+  assert.equal(retry.paid.replayed, true);
+  assert.equal(retry.answer, first.answer);
+  await invoke("hire_resident_with_wallet", { ...request, question: "Another job" }, true);
+  assert.equal(await balance(), 99);
+  assert.equal(await paidCount(), start + 1);
+  const checkout = await invoke<{ checkoutSessionId: string }>("checkout_sponsor_or_hire", { kind: "hire", slug: resident.slug, question: request.question });
+  assert.equal(fakeSessions.get(checkout.checkoutSessionId)?.payment_status, "unpaid");
+  assert.equal(await balance(), 99);
+});

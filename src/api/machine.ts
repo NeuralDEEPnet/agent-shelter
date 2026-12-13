@@ -1406,7 +1406,7 @@ async function mcpToolCall(
       requestId: typeof args.requestId === "string" ? args.requestId : undefined,
       runtime: deps.runtime,
     });
-    await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "mcp", caller });
+    await recordFunnel({ event: "hire", outcome: out.ok ? (out.replayed ? "replayed" : "paid") : out.code, door: "mcp", caller });
     if (!out.ok) return { text: JSON.stringify({ answered: false, code: out.code, detail: out.detail, balanceCents: out.balanceCents ?? null }), isError: true };
     return {
       text: JSON.stringify({
@@ -1510,7 +1510,7 @@ async function mcpToolCall(
         requestId: typeof args.requestId === "string" ? args.requestId : null,
         runtime: deps.runtime,
       });
-      await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "mcp", caller });
+      await recordFunnel({ event: "hire", outcome: out.ok ? (out.replayed ? "replayed" : "paid") : out.code, door: "mcp", caller });
       if (!out.ok) {
         return { text: JSON.stringify({ purchased: false, code: out.code, detail: out.detail, balanceCents: out.balanceCents ?? null }), isError: true };
       }
@@ -2435,7 +2435,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
         requestId,
         runtime: deps.runtime,
       });
-      await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "http", caller: callerKey(c.req.raw) });
+      await recordFunnel({ event: "hire", outcome: out.ok ? (out.replayed ? "replayed" : "paid") : out.code, door: "http", caller: callerKey(c.req.raw) });
       if (!out.ok) {
         if (out.code === "insufficient-balance") {
           return problem(402, "insufficient-prepaid-balance", "Prepaid wallet balance too low", out.detail, {
@@ -3035,7 +3035,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
         requestId: typeof raw.requestId === "string" ? raw.requestId : c.req.header("idempotency-key") ?? null,
         runtime: deps.runtime,
       });
-      await recordFunnel({ event: "hire", outcome: out.ok ? "paid" : out.code, door: "http", caller: callerKey(c.req.raw) });
+      await recordFunnel({ event: "hire", outcome: out.ok ? (out.replayed ? "replayed" : "paid") : out.code, door: "http", caller: callerKey(c.req.raw) });
       if (!out.ok) {
         if (out.code === "not-found") return problems.notFound(out.detail);
         if (out.code === "frozen") return problem(403, "wallet-frozen", "Prepaid wallet frozen", out.detail);

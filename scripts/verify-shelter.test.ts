@@ -555,6 +555,13 @@ test("mcp door: tools/list, surrender tool with a refused spec, get_resident, hi
       "transfer_agent_funds",
     ],
   );
+  const intake = await rpc("tools/call", { name: "surrender", arguments: agentInput("MCP proof " + TAG) });
+  const result = intake?.result as { content: { text: string }[]; isError: boolean };
+  assert.equal(result.isError, false);
+  const accepted = JSON.parse(result.content[0]!.text) as { accepted: boolean; residentId: string; slug: string };
+  assert.equal(accepted.accepted, true);
+  created.push(accepted.residentId);
+  assert.equal((await db.resident.findUniqueOrThrow({ where: { id: accepted.residentId } })).slug, accepted.slug);
   const bad = await rpc("tools/call", { name: "surrender", arguments: agentInput("Leaky2", { spec: { kind: "agent", systemPrompt: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" } }) });
   assert.equal((bad?.result as { isError: boolean }).isError, true);
   const got = await rpc("tools/call", { name: "get_resident", arguments: { slug: residentSlug } });

@@ -124,6 +124,7 @@ test("/api/mcp/free exposes only the 9 free tools with correct annotations, inst
     "estimate_task_cost",
     "create_workflow",
     "check_task_status",
+    "overflow_submit", "overflow_get", "overflow_cancel",
     `${slug}__echo`,
     "constructor",
   ]) {
