@@ -20,3 +20,19 @@ test("alternate vocabulary and handoff order", () => {
   assert.ok(draft.includes(brief));
   assert.match(draft, /SketchMonkey.*Review —.*3D DJ/s);
 });
+
+test("request verbs alone do not recommend unrelated residents", () => {
+  for (const guide of industries) {
+    for (const query of ["Find a jazz concert near my hotel", "Summarize yesterday's football match", "Compare train fares to Dublin", "Draft a birthday invitation"]) {
+      assert.deepEqual(matchBrief(guide, query), []);
+    }
+    for (const example of guide.examples) {
+      assert.equal(matchBrief(guide, example.title)[0]?.item.path, example.path);
+    }
+  }
+});
+
+test("specific cavity evidence outweighs a generic robot title", () => {
+  const guide = industryBySlug("robotics")!;
+  assert.equal(matchBrief(guide, "Can the motor squeeze into the robot cavity?")[0]?.item.title, "Servo packaging");
+});

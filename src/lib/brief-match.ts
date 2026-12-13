@@ -16,14 +16,24 @@ function terms(text: string) {
     .map(t => Object.hasOwn(synonyms, t) ? synonyms[t] : t));
 }
 
+// Generic request verbs alone do not identify a capability.
+const requestWords = new Set("find summarize compare check review plan draft give explain estimate list identify measure describe suggest show calculate".split(" "));
+
 export function matchBrief(guide: Guide, brief: string) {
   const query = terms(brief.slice(0, 1200));
   const seen = new Set<string>();
-  return guide.examples.map(item => {
-    const title = terms(item.title);
-    const body = terms(item.prompt + " " + item.output);
+  const docs = guide.examples.map(item => ({
+    item, title: terms(item.title), body: terms(item.prompt + " " + item.output)
+  }));
+  const counts = new Map<string, number>();
+  for (const { title, body } of docs) {
+    for (const term of new Set([...title, ...body])) counts.set(term, (counts.get(term) ?? 0) + 1);
+  }
+  return docs.map(({ item, title, body }) => {
     const hits = [...query].filter(t => title.has(t) || body.has(t));
-    return { item, score: hits.reduce((n, t) => n + (title.has(t) ? 3 : 1), 0) };
+    if (hits.every(t => requestWords.has(t))) return { item, score: 0 };
+    const score = hits.reduce((n, t) => n + (title.has(t) ? 2 : 1) / (counts.get(t) ?? 1), 0);
+    return { item, score };
   }).sort((a, b) => b.score - a.score).filter(({ item, score }) => {
     if (!score || !item.path.startsWith("/r/") || seen.has(item.path)) return false;
     seen.add(item.path);
