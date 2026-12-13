@@ -11,7 +11,7 @@ export function callerHash(caller: string | null | undefined): string | null {
 }
 
 /** Write one funnel step. Best-effort by design: measuring a door must never be the reason it fails. */
-export async function recordFunnel(step: { event: "surrender" | "ask" | "hire"; outcome: string; door: FunnelDoor; caller?: string | null; residentId?: string | null }): Promise<void> {
+export async function recordFunnel(step: { event: "surrender" | "ask" | "hire" | "guide_ask"; outcome: string; door: FunnelDoor; caller?: string | null; residentId?: string | null }): Promise<void> {
   await db.funnelEvent
     .create({ data: { event: step.event, outcome: step.outcome.slice(0, 40), door: step.door, caller: callerHash(step.caller), residentId: step.residentId ?? null } })
     .catch(() => undefined);
