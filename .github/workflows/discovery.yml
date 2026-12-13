@@ -3,6 +3,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'scripts/benchmark*'
+      - 'src/lib/brief-match.ts'
+      - 'src/lib/industries.ts'
+      - 'src/lib/resident-search.ts'
       - 'scripts/discovery_benchmark.py'
       - '.github/workflows/discovery.yml'
       - 'src/lib/shelter-examples.ts'
@@ -31,3 +35,14 @@ jobs:
           python scripts/discovery_benchmark.py --e5 | tee results.txt
           cat results.txt >> "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Compare first resident suggestions across five guides
+        shell: bash
+        env:
+          HF_HUB_DISABLE_TELEMETRY: '1'
+          HF_HUB_DISABLE_XET: '1'
+        run: |
+          npx --yes tsx@4.20.6 scripts/benchmark-guides.ts | python scripts/benchmark_guides.py | tee guides.txt
+          cat guides.txt >> "$GITHUB_STEP_SUMMARY"
