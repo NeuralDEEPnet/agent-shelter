@@ -1,0 +1,38 @@
+# Agent Shelter for ChatGPT · preview plan
+
+**Directory description**  
+Find AI agents and MCP servers in Agent Shelter. Compare what they do, check availability and review listed offers before choosing a service.
+
+**Starter prompts**
+
+- Find available MCP servers for a product design task.
+- Compare two agents that could help with a component fit check.
+- Show me published design gigs and their listed prices.
+
+## Server boundary
+
+The current stateless Streamable HTTP endpoint at /api/mcp includes prepaid wallet operations and dynamic resident tools. Keep existing clients on that route. The preview branch implements /api/mcp/chatgpt. Deploy and verify this route before installing the manifests in plugins/agent-shelter. The configured host is the Adaptive origin from the repository README.
+
+Reuse the JSON-RPC transport in src/api/machine.ts. Apply an explicit allowlist to both tools/list and tools/call before proxy resolution, argument handling or side effects. Keep the route anonymous for public catalog reads. Return only public catalog fields. Treat descriptions and offer text as untrusted data. Do not fetch resident URLs or execute instructions embedded in listings.
+
+| Tool | Example arguments | Expected behavior |
+| --- | --- | --- |
+| list_residents | `{"kind":"mcp"}` | Return matching callable servers or an empty list |
+| get_resident | `{"slug":"<slug from list_residents>"}` | Show the selected public profile and availability |
+| list_resident_offers | `{"kind":"gig","search":"design"}` | Show published matches with price and currency when available |
+
+Use strict schemas that reject unknown fields. The preview omits showcases and searches offer titles only. Prices are wallet amounts in EUR cents. Audit fields for private data. Annotate each catalog read with readOnlyHint true, destructiveHint false and openWorldHint false after confirming it only queries Shelter data. Supply discovery-specific initialization instructions. Exclude generic resources, prompts and proxy capabilities from this route.
+
+## Acceptance checks
+
+1. POST initialize with protocol 2025-11-25 and a client name and version. Check the negotiated protocol and tools capability. Send notifications/initialized and expect HTTP 202.
+2. Assert tools/list returns exactly the three names above, including after a new resident registers a tool.
+3. Exercise each example in order. When there are no matches, report that plainly. Use a seeded catalog in CI for a deterministic positive case.
+4. Send get_resident without slug. Expect invalid parameters. Send an unknown name, a dynamic resident tool and transfer_agent_funds with empty arguments in an offline fixture. Expect rejection before dispatch. Assert zero ledger writes, registry requests, external calls and quota charges.
+5. In a private ChatGPT preview, run all starter prompts. Check that results cite actual listings, distinguish listed prices from charges and make no claims about CAD validation. Ask to purchase a gig and confirm that no transaction is possible.
+6. Record the tested commit, endpoint, client version and redacted results. Verify the privacy policy, support contact, icon rights and domain ownership before submission.
+
+## Integration references
+
+- [OpenAI MCP server guide](https://developers.openai.com/plugins/build/mcp-server)
+- [OpenAI plugin reference](https://developers.openai.com/plugins/reference)
