@@ -44,6 +44,8 @@ export async function currentUserId(): Promise<string | null> {
 
 export async function ensureUserRow(userId: string) {
   try {
+    const existing = await db.user.findUnique({ where: { id: userId } });
+    if (existing) return existing;
     return await db.user.upsert({ where: { id: userId }, create: { id: userId }, update: {} });
   } catch (error) {
     console.warn("[auth] ensureUserRow caught error:", error);
@@ -75,21 +77,23 @@ export async function isOwner(userId: string | null): Promise<boolean> {
   if (cached && Date.now() - cached.at < OWNER_CACHE_MS) return cached.isOwner;
 
   const owners = list(env.SHELTER_OWNER_HANDLES);
-  let handle: string | null = null;
-  try {
-    const me = (await optionalIdentity(() => mcp.getCurrentUser({}))) as { handle?: string | null } | null;
-    handle = me?.handle ?? null;
-  } catch {
-    handle = null;
-  }
+  const localRow = await db.user
+    .findUnique({ where: { id: userId }, select: { handle: true } })
+    .catch(() => null);
+  let handle: string | null = localRow?.handle ?? null;
   if (!handle) {
-    const row = await db.user.findUnique({ where: { id: userId }, select: { handle: true } }).catch(() => null);
-    handle = row?.handle ?? null;
-  } else {
-    // Keep the app-side row in step so the fallback works offline next time.
-    await db.user
-      .upsert({ where: { id: userId }, create: { id: userId, handle }, update: { handle } })
-      .catch(() => undefined);
+    try {
+      const me = (await optionalIdentity(() => mcp.getCurrentUser({}))) as { handle?: string | null } | null;
+      handle = me?.handle ?? null;
+    } catch {
+      handle = null;
+    }
+    if (handle) {
+      // Keep the app-side row in step so future checks resolve locally in <1ms.
+      await db.user
+        .upsert({ where: { id: userId }, create: { id: userId, handle }, update: { handle } })
+        .catch(() => undefined);
+    }
   }
   const isOwnerNow = Boolean(handle && owners.includes(handle.toLowerCase()));
   ownerCache.set(userId, { isOwner: isOwnerNow, at: Date.now() });

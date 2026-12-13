@@ -33,14 +33,7 @@ export default function CyberSubpageWebGL({
     const host = hostRef.current;
     if (!host || typeof document === "undefined") return;
 
-    let glOk = false;
-    try {
-      const c = document.createElement("canvas");
-      glOk = Boolean(c.getContext("webgl2") || c.getContext("webgl"));
-    } catch {
-      glOk = false;
-    }
-    if (!glOk) {
+    if (typeof WebGLRenderingContext === "undefined") {
       cbRef.current?.();
       return;
     }
@@ -450,37 +443,38 @@ export default function CyberSubpageWebGL({
     el.addEventListener("pointerup", onUp);
     el.addEventListener("pointerleave", onUp);
 
+    let lastW = 0;
+    let lastH = 0;
+    let resizeRaf = 0;
     const syncSize = () => {
-      const w = Math.max(220, host.clientWidth);
-      const h = Math.max(170, host.clientHeight);
+      const w = Math.max(220, Math.round(host.clientWidth));
+      const h = Math.max(170, Math.round(host.clientHeight));
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
     };
     syncSize();
-    const ro = new ResizeObserver(() => syncSize());
+    const ro = new ResizeObserver(() => {
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        syncSize();
+      });
+    });
     ro.observe(host);
 
     let inView = true;
-    const io =
-      typeof IntersectionObserver !== "undefined"
-        ? new IntersectionObserver(
-            (entries) => {
-              inView = entries[0]?.isIntersecting ?? true;
-            },
-            { threshold: 0.05 },
-          )
-        : null;
-    io?.observe(host);
-
     let raf = 0;
     let prev = performance.now();
     const tick = (now: number) => {
-      raf = window.requestAnimationFrame(tick);
       if (document.hidden || !inView) {
-        prev = now;
+        raf = 0;
         return;
       }
+      raf = window.requestAnimationFrame(tick);
       const dt = Math.min(0.05, (now - prev) / 1000);
       prev = now;
 
@@ -502,10 +496,37 @@ export default function CyberSubpageWebGL({
 
       renderer.render(scene, camera);
     };
-    raf = window.requestAnimationFrame(tick);
+
+    const syncLoop = () => {
+      if (!document.hidden && inView) {
+        if (!raf) {
+          prev = performance.now();
+          raf = window.requestAnimationFrame(tick);
+        }
+      } else if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+
+    const io =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              inView = entries[0]?.isIntersecting ?? true;
+              syncLoop();
+            },
+            { threshold: 0.05 },
+          )
+        : null;
+    io?.observe(host);
+    document.addEventListener("visibilitychange", syncLoop);
+    syncLoop();
 
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (raf) window.cancelAnimationFrame(raf);
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+      document.removeEventListener("visibilitychange", syncLoop);
       ro.disconnect();
       io?.disconnect();
       el.removeEventListener("pointerdown", onDown);

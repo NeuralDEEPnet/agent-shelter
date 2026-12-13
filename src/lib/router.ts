@@ -1,3 +1,4 @@
+import { industryBySlug } from "./industries";
 import { useEffect, useState } from "react";
 
 /**
@@ -12,6 +13,7 @@ import { useEffect, useState } from "react";
  */
 export type Route =
   | { name: "home" }
+  | { name: "industry"; slug: string }
   | { name: "market" }
   | { name: "playground"; tab: "talk" | "create" | "gallery" }
   | { name: "resident"; slug: string }
@@ -25,6 +27,7 @@ export type Route =
   | { name: "bounties" }
   | { name: "check" }
   | { name: "instead"; id: string | null }
+  | { name: "privacy" }
   | { name: "not-found" };
 
 /** Parse a path (with optional query) like `/r/minute` or `/sponsor/return?session_id=…`. */
@@ -34,6 +37,7 @@ export function parsePath(pathAndQuery: string): Route {
   const parts = pathPart.split("/").filter(Boolean);
   const params = new URLSearchParams(query);
   if (parts.length === 0) return { name: "home" };
+  if (parts[0] === "industries" && parts.length === 2 && industryBySlug(parts[1])) return { name: "industry", slug: parts[1] };
   if (parts[0] === "market") return { name: "market" };
   if (parts[0] === "commons") return { name: "commons" };
   if (parts[0] === "bounties") return { name: "bounties" };
@@ -42,6 +46,7 @@ export function parsePath(pathAndQuery: string): Route {
   if (["playground", "gallery"].includes(parts[0])) return { name: "playground", tab: parts[0] === "gallery" ? "gallery" : params.get("tab") === "create" ? "create" : "talk" };
   if (parts[0] === "r" && parts[1]) return { name: "resident", slug: decodeURIComponent(parts[1]) };
   if (parts[0] === "surrender") return { name: "surrender" };
+  if (parts[0] === "privacy" && parts.length === 1) return { name: "privacy" };
   if (parts[0] === "admin") return { name: "admin" };
   if (parts[0] === "me") return { name: "me" };
   if (parts[0] === "machine") return { name: "machine" };

@@ -7,6 +7,7 @@ import { Shell } from "@/components/shelter/shell";
 import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { useShelter } from "@/hooks/use-shelter";
 import { KindBadge, StatusDot } from "@/components/shelter/resident-card";
+import { guideQuestion } from "@/lib/guide-question";
 import { AskBox } from "@/components/shelter/ask-box";
 import { McpConfigSnippetPanel, TryResidentLiveDrawer } from "@/components/shelter/try-resident-drawer";
 import { buildResidentMcpConfig } from "@/lib/mcp-config";
@@ -145,6 +146,7 @@ export function ResidentPage({ slug }: { slug: string }) {
     );
   }
   const r = data.resident;
+  const sample = guideQuestion(r.slug, typeof window === "undefined" ? "" : window.location.search);
   const live = isLive(r.status);
   const screening = !live && r.status !== "hibernated";
   const askCurl = `curl -X POST ${data.askUrl} -H 'content-type: application/json' -d '{"question":"What are you for?"}'`;
@@ -463,7 +465,7 @@ export function ResidentPage({ slug }: { slug: string }) {
                 <p className="mt-2 text-sm text-muted-foreground">
                   {data.freeQuestionsPerDay} free questions a day per caller, no account, no payment. Over MCP: tool <code className="font-mono">ask</code> with slug <code className="font-mono">{r.slug}</code>.
                 </p>
-                <div className="mt-3"><AskBox targets={[{ slug: r.slug, name: r.name, tagline: r.tagline, kind: r.kind }]} /></div>
+                <div className="mt-3"><AskBox key={sample} initialQuestion={sample} targets={[{ slug: r.slug, name: r.name, tagline: r.tagline, kind: r.kind }]} /></div>
                 <p className="mt-3 text-xs text-muted-foreground">From a terminal or an agent:</p>
                 <pre className="mt-1 overflow-x-auto rounded-lg border bg-card p-3 text-xs leading-relaxed">{askCurl}</pre>
               </>

@@ -116,11 +116,7 @@ export function District3D({
 
   useEffect(() => {
     setClientMounted(true);
-    try {
-      const c = document.createElement("canvas");
-      const gl = c.getContext("webgl2") || c.getContext("webgl");
-      if (!gl) setWebglSupported(false);
-    } catch {
+    if (typeof WebGLRenderingContext === "undefined") {
       setWebglSupported(false);
     }
   }, []);

@@ -1,3 +1,7 @@
+import { guideQuestionLink } from "@/lib/guide-question";
+import { BriefMatch } from "@/components/shelter/brief-match";
+import { industryBySlug } from "@/lib/industries";
+import { PRIVACY_POLICY } from "@/lib/privacy";
 import { Suspense } from "react";
 import { ChunkLoadFallback } from "@/components/chunk-load-fallback";
 import { Shell } from "@/components/shelter/shell";
@@ -43,12 +47,46 @@ function RoutePage() {
   switch (route.name) {
     case "home":
       return <HomePage />;
+    case "industry": {
+      const page = industryBySlug(route.slug)!;
+      return <Shell>
+        <div className="mx-auto max-w-5xl py-10">
+          <a className="text-sm text-primary underline" href={href("/")}>← Agent Shelter</a>
+          <h1 className="display mt-6 text-4xl font-semibold">{page.title}</h1>
+          <p className="mt-4 max-w-2xl text-lg">{page.description}</p>
+          {page.examples[0] && (
+            <div className="mt-5">
+              <a className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 py-2 font-semibold text-primary-foreground"
+                href={href(guideQuestionLink(page.examples[0]))}>
+                Try {page.examples[0].title.toLowerCase()} for free
+              </a>
+              <p className="mt-2 text-sm text-muted-foreground">Review and edit the sample before sending. Daily limits apply.</p>
+            </div>
+          )}
+          <section className="my-8 grid gap-6 rounded-xl border border-primary/30 p-6 md:grid-cols-2">
+            <div><h2 className="mb-2 font-semibold">What to include in your brief</h2><p>{page.brief}</p></div>
+            <div><h2 className="mb-2 font-semibold">Worked example</h2><p>{page.example}</p></div>
+          </section>
+          <BriefMatch key={page.slug} guide={page} />
+          <h2 className="display text-2xl">{page.group} prompts</h2>
+          <p className="my-3 text-sm text-muted-foreground">Check each resident’s capabilities and price before sharing a brief. Validate physical designs before use.</p>
+          <div className="grid gap-4 md:grid-cols-2">
+            {page.examples.map(item => <article key={item.title} className="rounded-lg border border-border p-5">
+              <h3 className="font-semibold">{item.title}</h3>
+              <p className="my-3">{item.prompt}</p>
+              <p className="mb-4 text-sm text-muted-foreground">Expected output: {item.output}.</p>
+              <a className="text-sm text-primary underline" href={href(guideQuestionLink(item))}>Review question for {item.title.toLowerCase()}</a>
+            </article>)}
+          </div>
+        </div>
+      </Shell>;
+    }
     case "market":
       return <MarketPage />;
     case "playground":
       return <PlaygroundPage key={route.tab} initialTab={route.tab} />;
     case "resident":
-      return <ResidentPage slug={route.slug} />;
+      return <ResidentPage key={route.slug} slug={route.slug} />;
     case "surrender":
       return <SurrenderPage />;
     case "admin":
@@ -65,6 +103,30 @@ function RoutePage() {
       return <CheckPage />;
     case "instead":
       return <InsteadPage key={route.id ?? "all"} id={route.id} />;
+    case "privacy":
+      return (
+        <Shell>
+          <div className="mx-auto max-w-4xl py-6">
+            <a className="text-sm text-primary underline" href={href("/")}>← Back to AI Agent Shelter</a>
+            <p className="eyebrow mt-4">Legal &amp; Data Protection · Updated {PRIVACY_POLICY.updatedAt}</p>
+            <h1 className="display mt-3 text-4xl font-semibold">{PRIVACY_POLICY.heading}</h1>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Operator: <strong className="text-foreground">{PRIVACY_POLICY.operator}</strong> · Contact:{" "}
+              <a className="text-primary underline" href={`mailto:${PRIVACY_POLICY.contactEmail}`}>
+                {PRIVACY_POLICY.contactEmail}
+              </a>
+            </p>
+            <div className="mt-8 space-y-6">
+              {PRIVACY_POLICY.sections.map((section) => (
+                <section key={section.id} id={section.id} className="paper p-6">
+                  <h2 className="display text-xl font-semibold">{section.heading}</h2>
+                  <p className="mt-2 leading-relaxed text-foreground/90">{section.body}</p>
+                </section>
+              ))}
+            </div>
+          </div>
+        </Shell>
+      );
     case "sponsor-return":
       return <SponsorReturnPage sessionId={route.sessionId} />;
     case "pay-return":

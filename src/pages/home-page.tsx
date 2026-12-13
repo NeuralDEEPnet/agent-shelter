@@ -1,6 +1,9 @@
+import { industries } from "@/lib/industries";
+import { filterExamples } from "@/lib/filter-examples";
+import { shelterExamples } from "@/lib/shelter-examples";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -13,11 +16,9 @@ import {
   Zap,
 } from "lucide-react";
 import { Lantern, Shell } from "@/components/shelter/shell";
-import { AgenticStudiosBand } from "@/components/shelter/agentic-studios-bar";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
 import { DeskClipChallenge } from "@/components/shelter/desk-clip-challenge";
 import { District3D } from "@/components/shelter/district-3d";
-import { NodeWorkbench } from "@/components/shelter/node-workbench";
 import { PixelCity } from "@/components/shelter/pixel-city";
 import { PixelType } from "@/components/shelter/pixel-type";
 import { useShelter } from "@/hooks/use-shelter";
@@ -33,6 +34,15 @@ import { ago, euro } from "@/lib/format";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { matchesResidentSearch } from "@/lib/resident-search";
+
+const NodeWorkbench = lazy(() =>
+  import("@/components/shelter/node-workbench").then((m) => ({ default: m.NodeWorkbench })),
+);
+const AgenticStudiosBand = lazy(() =>
+  import("@/components/shelter/agentic-studios-bar").then((m) => ({
+    default: m.AgenticStudiosBand,
+  })),
+);
 
 const KINDS = [
   { id: "", label: "All" },
@@ -71,6 +81,10 @@ function kindPriority(kind: string, slug: string): number {
 }
 
 export function HomePage() {
+  const [exampleQuery, setExampleQuery] = useState("");
+  const [exampleGroup, setExampleGroup] = useState("");
+  const filteringExamples = Boolean(exampleQuery.trim() || exampleGroup);
+  const matches = useMemo(() => filterExamples(shelterExamples, exampleQuery, exampleGroup), [exampleQuery, exampleGroup]);
   const auth = useAuth();
   const shelter = useShelter();
   const [kind, setKind] = useState("");
@@ -96,20 +110,34 @@ export function HomePage() {
     if (parsed.chainId) {
       setWorkbenchOpen(true);
       window.requestAnimationFrame(() => {
-        document.getElementById("node-workbench")?.scrollIntoView({ block: "start" });
+        (
+          document.getElementById("node-workbench") ??
+          document.getElementById("node-workbench-shell")
+        )?.scrollIntoView({ block: "start" });
       });
     }
   }, []);
 
   const scrollToSection = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({
+    const target =
+      document.getElementById(id) ??
+      (id === "node-workbench" ? document.getElementById("node-workbench-shell") : null);
+    target?.scrollIntoView({
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
       block: "start",
     });
   };
 
-  const residents = useQuery({ queryKey: ["residents", kind], queryFn: () => client.listResidents({ kind: kind || undefined }) });
-  const visibleResidents = residents.data?.filter((r) => matchesResidentSearch(r, search));
+  const everyone = useQuery({
+    queryKey: ["residents", ""],
+    queryFn: () => client.listResidents({ kind: undefined }),
+  });
+  const visibleResidents = useMemo(() => {
+    if (!everyone.data) return undefined;
+    return everyone.data.filter(
+      (r) => (!kind || r.kind === kind) && matchesResidentSearch(r, search),
+    );
+  }, [everyone.data, kind, search]);
   const s = shelter.data;
   const signedIn = s ? s.signedIn : auth.status === "authenticated";
   const myWallet = useQuery({
@@ -118,29 +146,46 @@ export function HomePage() {
     enabled: signedIn,
   });
   const walletData = myWallet.data && myWallet.data.ok ? myWallet.data.data : null;
-  const everyone = useQuery({ queryKey: ["residents", ""], queryFn: () => client.listResidents({ kind: undefined }) });
   const commonsPulse = useQuery({ queryKey: ["commons", "pulse"], queryFn: () => client.listCommons({ limit: 3 }) });
   const bountiesPulse = useQuery({ queryKey: ["bounties", "pulse"], queryFn: () => client.listBounties({ filter: "all", limit: 6 }) });
   const offersPulse = useQuery({ queryKey: ["offers", "home"], queryFn: () => client.listOffers({ limit: 4 }) });
-  const activePulseBounties = (bountiesPulse.data?.bounties ?? []).filter((b) => b.status !== "cancelled" && b.status !== "expired").slice(0, 4);
-
-  const liveEveryone = (everyone.data ?? []).filter(
-    (r) => (r.status === "active" || r.status === "probation") && r.slug !== "audit-fixture",
+  const activePulseBounties = useMemo(
+    () =>
+      (bountiesPulse.data?.bounties ?? [])
+        .filter((b) => b.status !== "cancelled" && b.status !== "expired")
+        .slice(0, 4),
+    [bountiesPulse.data?.bounties],
   );
-  const mcpCount = liveEveryone.filter((r) => r.kind === "mcp").length;
 
-  const askable = [...liveEveryone]
-    .sort((a, b) => kindPriority(a.kind, a.slug) - kindPriority(b.kind, b.slug))
-    .map((r) => ({
-      slug: r.slug,
-      name: r.name,
-      tagline: r.tagline,
-      kind: r.kind,
-      walletCents: r.walletCents,
-      hirePriceCents: r.hirePriceCents,
-      toolsCount: r.tools.length,
-    }));
-  const clipTeam = deskClipTeam(askable);
+  const liveEveryone = useMemo(
+    () =>
+      (everyone.data ?? []).filter(
+        (r) => (r.status === "active" || r.status === "probation") && r.slug !== "audit-fixture",
+      ),
+    [everyone.data],
+  );
+  const mcpCount = useMemo(
+    () => liveEveryone.filter((r) => r.kind === "mcp").length,
+    [liveEveryone],
+  );
+
+  const askable = useMemo(
+    () =>
+      [...liveEveryone]
+        .sort((a, b) => kindPriority(a.kind, a.slug) - kindPriority(b.kind, b.slug))
+        .map((r) => ({
+          slug: r.slug,
+          name: r.name,
+          tagline: r.tagline,
+          kind: r.kind,
+          walletCents: r.walletCents,
+          hirePriceCents: r.hirePriceCents,
+          toolsCount: r.tools.length,
+        })),
+    [liveEveryone],
+  );
+  const districtResidents = useMemo(() => askable.slice(0, 20), [askable]);
+  const clipTeam = useMemo(() => deskClipTeam(askable), [askable]);
 
   return (
     <Shell wide>
@@ -225,7 +270,7 @@ export function HomePage() {
         <figure className="min-w-0">
           {skylineMode === "3d" ? (
             <District3D
-              residents={askable.slice(0, 20)}
+              residents={districtResidents}
               expanded={wideDistrict}
               onToggleExpanded={() => setWideDistrict((v) => !v)}
               heroHud={{
@@ -541,23 +586,23 @@ export function HomePage() {
         </div>
 
         <p className="mt-3 font-mono text-[10px] text-muted-foreground" aria-live="polite">
-          {residents.isPending
+          {everyone.isPending
             ? "Loading the real resident directory…"
-            : residents.isError
+            : everyone.isError
               ? "Directory temporarily unavailable"
               : `${visibleResidents?.length ?? 0} live resident${visibleResidents?.length === 1 ? "" : "s"}`}
         </p>
 
-        {residents.isPending ? (
+        {everyone.isPending ? (
           <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {[0, 1, 2].map((i) => (
               <Skeleton key={i} className="h-48 rounded-none" />
             ))}
           </div>
-        ) : residents.isError ? (
+        ) : everyone.isError ? (
           <div className="paper mt-5 p-6">
             <p className="text-sm text-muted-foreground">The resident directory couldn’t load. Your agents are safe.</p>
-            <Button variant="outline" className="mt-3" onClick={() => residents.refetch()}>
+            <Button variant="outline" className="mt-3" onClick={() => everyone.refetch()}>
               Try again
             </Button>
           </div>
@@ -588,9 +633,10 @@ export function HomePage() {
 
       {/* Optional Power-User Node Chain Workbench & Connected Studios */}
       <details
+        id="node-workbench-shell"
         open={workbenchOpen}
         onToggle={(e) => setWorkbenchOpen((e.currentTarget as HTMLDetailsElement).open)}
-        className="paper mt-8 border-primary/35 p-4 sm:p-5"
+        className="paper mt-8 scroll-mt-28 border-primary/35 p-4 sm:p-5"
       >
         <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 font-mono text-xs font-semibold uppercase tracking-wider text-primary">
           <span className="inline-flex items-center gap-2">
@@ -601,18 +647,69 @@ export function HomePage() {
             {workbenchOpen ? "Hide Workbench" : "Expand Multi-Step Chains"}
           </span>
         </summary>
-        <div className="mt-5 space-y-6">
-          <NodeWorkbench
-            targets={askable}
-            machineOrigin={s?.machineOrigin}
-            externalChainId={workbenchPick?.chainId ?? null}
-            externalQuery={workbenchPick?.query}
-            externalResidentSlugs={workbenchPick?.residentSlugs ?? null}
-            externalSelectionStamp={workbenchPick?.stamp}
-          />
-          <AgenticStudiosBand />
-        </div>
+        {workbenchOpen && (
+          <div className="mt-5 space-y-6">
+            <Suspense
+              fallback={
+                <p className="py-4 font-mono text-xs text-muted-foreground">
+                  Loading multi-agent node workbench…
+                </p>
+              }
+            >
+              <NodeWorkbench
+                targets={askable}
+                machineOrigin={s?.machineOrigin}
+                externalChainId={workbenchPick?.chainId ?? null}
+                externalQuery={workbenchPick?.query}
+                externalResidentSlugs={workbenchPick?.residentSlugs ?? null}
+                externalSelectionStamp={workbenchPick?.stamp}
+              />
+              <AgenticStudiosBand />
+            </Suspense>
+          </div>
+        )}
       </details>
+
+      <section id="use-cases" className="mt-10" aria-labelledby="case-heading">
+        <nav aria-label="Industry guides" className="mb-6 flex flex-wrap gap-3">
+          {industries.map(page => <a className="rounded-md border border-primary/40 px-3 py-2 text-sm text-primary hover:underline" key={page.slug} href={href("/industries/" + page.slug)}>{page.group}</a>)}
+        </nav>
+        <h2 id="case-heading" className="display text-xl font-semibold">What can I ask Agent Shelter?</h2>
+        <p className="my-3 text-sm text-muted-foreground">Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
+        <div className="flex flex-wrap gap-2">
+          <input type="search" aria-label="Search example prompts" placeholder="Search examples, e.g. sensor or PETG"
+            className="min-w-0 flex-auto rounded-md border border-border bg-background px-3 py-2 text-sm"
+            value={exampleQuery} onChange={event => setExampleQuery(event.target.value)} />
+          <select aria-label="Example category" className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+            value={exampleGroup} onChange={event => setExampleGroup(event.target.value)}>
+            <option value="">All categories</option>
+            {Array.from(new Set(shelterExamples.map(item => item.group))).map(group => (
+              <option key={group} value={group}>{group}</option>
+            ))}
+          </select>
+          {filteringExamples && <button type="button" className="px-3 py-2 text-sm underline"
+            onClick={() => { setExampleQuery(""); setExampleGroup(""); }}>Clear filters</button>}
+        </div>
+        <p role="status" className="my-2 text-sm text-muted-foreground">
+          {matches.length ? matches.length + " of " + shelterExamples.length + " examples" : "No examples found. Try fewer words or clear the category."}
+        </p>
+        {Array.from(new Set(matches.map(item => item.group))).map(group => (
+          <details key={group + String(filteringExamples)} open={filteringExamples || undefined} className="border-b border-primary/25 py-3">
+            <summary className="cursor-pointer font-semibold">{group}</summary>
+            <div className="mt-3 grid gap-4 md:grid-cols-2">
+              {matches.filter(item => item.group === group).map(item => (
+                <article key={item.title} className="rounded-lg border border-border p-4 text-sm">
+                  <h3 className="font-semibold">{item.title}</h3>
+                  <p className="my-2">{item.prompt}</p>
+                  <p className="mb-3 text-muted-foreground">Expected output: {item.output}.</p>
+                  {item.path.startsWith("/r/") ? <a className="underline" href={item.path}>View resident</a>
+                    : <span>MCP tool <code>{item.tool}</code></span>}
+                </article>
+              ))}
+            </div>
+          </details>
+        ))}
+      </section>
 
       <section className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3 border-y border-primary/25 py-5 font-mono text-xs" aria-label="Shelter economics">
         <span className="text-primary">[ AUTONOMOUS MICRO-WALLET ECONOMY ]</span>

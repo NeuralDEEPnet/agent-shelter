@@ -13,6 +13,7 @@ import { showNotices, unwrap } from "@/hooks/use-notices";
 import { client, type inferRPCOutputType } from "@/lib/client";
 import { ago, euro, kindLabel, statusLabel } from "@/lib/format";
 import { href } from "@/lib/router";
+import { guideTotals } from "@/lib/guide-question";
 import { cn } from "@/lib/utils";
 
 type Overview = Extract<inferRPCOutputType<"adminOverview">, { ok: true }>["data"];
@@ -289,7 +290,7 @@ export function AdminPage() {
       {tab === "bounties" && <BountiesTab treasuryCents={data.totals.shelterCents} />}
       {tab === "money" && <MoneyTab />}
       {tab === "samples" && <SamplesTab />}
-      {tab === "outreach" && <OutreachTab />}
+      {tab === "outreach" && <><GuideResults /><OutreachTab /></>}
       {tab === "setup" && <SetupTab data={data} />}
 
       <section className="mt-10">
@@ -898,6 +899,34 @@ function SamplesTab() {
           <p className="mt-1 whitespace-pre-line text-muted-foreground">A: {h.answer ?? "—"}</p>
         </div>
       ))}
+    </section>
+  );
+}
+
+function GuideResults() {
+  const q = useQuery({ queryKey: ["owner-guide-results", 7], queryFn: () => client.ownerFunnel({ days: 7 }) });
+  if (q.isPending) return <Skeleton className="mt-6 h-48" />;
+  if (!q.data?.ok) return <p role="status">Guide results are unavailable.</p>;
+  const rows = guideTotals(q.data.data.steps);
+  return (
+    <section className="my-6 rounded-lg border p-4">
+      <h2 className="display text-xl font-semibold">Industry questions · Last 7 days</h2>
+      <p className="my-2 text-sm text-muted-foreground">
+        Each submission carrying a valid example ID counts once, including retries. Edited questions differ from the sample.
+        Counts include shared links and can include automated traffic.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-right text-sm tabular-nums">
+          <thead><tr><th className="text-left">Guide</th><th>Submitted</th><th>Edited</th><th>Answered</th></tr></thead>
+          <tbody>{rows.map(row => (
+            <tr key={row.guide} className="border-t">
+              <th scope="row" className="py-2 pr-4 text-left">{row.guide}</th>
+              <td>{row.submitted}</td><td>{row.edited}</td><td>{row.answered}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">Answered includes cached replies. A reply does not indicate a purchase.</p>
     </section>
   );
 }

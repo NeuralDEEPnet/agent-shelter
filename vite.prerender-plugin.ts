@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
+import { PRIVACY_POLICY, renderPrivacyFragmentHtml } from "./src/lib/privacy";
 
 /**
  * Crawlable human pages.
@@ -54,7 +55,24 @@ export function staticDiscovery(pathname: string, publicDir: string): { body: Bu
 }
 
 export function outageFragment(path: string): Fragment {
-  const pathname = new URL(path, "https://agent-shelter-neuraldeepnet.on.adaptive.ai").pathname;
+  const pathname = new URL(path, "https://agent-shelter-neuraldeepnet.on.adaptive.ai").pathname.replace(/\/+$/, "") || "/";
+  if (pathname === "/privacy") {
+    const canonical = "https://agent-shelter-neuraldeepnet.on.adaptive.ai/privacy";
+    return {
+      status: 200,
+      title: PRIVACY_POLICY.title,
+      description: PRIVACY_POLICY.description,
+      canonical,
+      html: renderPrivacyFragmentHtml(),
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        name: PRIVACY_POLICY.title,
+        description: PRIVACY_POLICY.description,
+        url: canonical,
+      },
+    };
+  }
   const publicPage = ["/", "/market", "/directory", "/surrender", "/machine", "/playground", "/gallery"].includes(pathname);
   const serverdexFooter = publicPage
     ? '<footer><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a></p></footer>'

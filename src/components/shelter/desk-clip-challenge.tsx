@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowRight, RotateCcw, Scan } from "lucide-react";
 import { deskClipBrief } from "@/lib/desk-clip";
 
@@ -17,6 +17,43 @@ export function DeskClipChallenge({
   const [reset, setReset] = useState(0);
   const [section, setSection] = useState(false);
   const [modelReady, setModelReady] = useState(false);
+  const [stageActive, setStageActive] = useState(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof window === "undefined") return;
+    let cancelled = false;
+    let timer = 0;
+    const activate = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        if (!cancelled) setStageActive(true);
+      }, 60);
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      activate();
+      return () => {
+        cancelled = true;
+        if (timer) window.clearTimeout(timer);
+      };
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          io.disconnect();
+          activate();
+        }
+      },
+      { rootMargin: "120px" },
+    );
+    io.observe(el);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+      io.disconnect();
+    };
+  }, []);
   const brief = deskClipBrief(Number(desk), Number(cord));
   const d = Number(desk), c = Number(cord);
   const height = 50 + d + c;
@@ -60,7 +97,7 @@ export function DeskClipChallenge({
           </p>
         </form>
       </div>
-      <div className="clip-stage">
+      <div ref={stageRef} className="clip-stage">
         {brief && <>
           <svg aria-hidden="true" viewBox={`-10 0 ${w+28} ${height-23}`} className={iso ? "invisible" : ""}>
             <rect x="-7" y={y} width={w+7} height={d} fill="#153448" stroke="#48718c" strokeWidth=".35"/>
@@ -71,9 +108,11 @@ export function DeskClipChallenge({
             </g>)}
             <path d={`M${w+5} ${y} h6 m-3 0 v${d} m-3 0 h6`} stroke="#8ac4d5" strokeWidth=".4"/>
           </svg>
-          <div hidden={section} className="absolute inset-0">
-            <Suspense fallback={null}><ClipModel desk={d} cord={c} reset={reset} onReady={setModelReady} /></Suspense>
-          </div>
+          {stageActive && (
+            <div hidden={section} className="absolute inset-0">
+              <Suspense fallback={null}><ClipModel desk={d} cord={c} reset={reset} onReady={setModelReady} /></Suspense>
+            </div>
+          )}
         </>}
         <div className="clip-readout"><span>PETG &nbsp; / &nbsp; 02</span><span>{brief ? `${desk} mm · 2 × Ø${cord}` : "Edit size"}</span></div>
         <div className="clip-views">

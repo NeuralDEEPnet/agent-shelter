@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DeskClipChallenge } from "../src/components/shelter/desk-clip-challenge";
+import {
+  installResizeObserverErrorGuard,
+  isBenignResizeObserverError,
+} from "../src/lib/chunk-load";
 import { deskClipBrief, deskClipTeam, parseDeskClipBrief } from "../src/lib/desk-clip";
 
 test("desk clip remix accepts only exact briefs with valid millimetres", () => {
@@ -45,4 +49,42 @@ test("shared dimensions render in editable fields and do not initiate work", () 
   const offline = render(false, 0);
   assert.doesNotMatch(offline, /Forge|PrintReady|two free asks/);
   assert.match(offline, /above the current daily limit/);
+});
+
+test("ResizeObserver loop guard suppresses only benign W3C loop notifications and lets real errors propagate", () => {
+  assert.equal(
+    isBenignResizeObserverError("ResizeObserver loop completed with undelivered notifications."),
+    true,
+  );
+  assert.equal(
+    isBenignResizeObserverError(new Error("ResizeObserver loop limit exceeded")),
+    true,
+  );
+  assert.equal(
+    isBenignResizeObserverError(new TypeError("Cannot read properties of undefined")),
+    false,
+  );
+
+  const target = new EventTarget();
+  const propagated: string[] = [];
+  const dispose = installResizeObserverErrorGuard(target);
+  target.addEventListener("error", (ev) => {
+    propagated.push((ev as Event & { message?: string }).message ?? "unknown");
+  });
+
+  const benign = Object.assign(new Event("error", { cancelable: true }), {
+    message: "ResizeObserver loop completed with undelivered notifications.",
+  });
+  target.dispatchEvent(benign);
+  assert.equal(benign.defaultPrevented, true);
+  assert.deepEqual(propagated, []);
+
+  const real = Object.assign(new Event("error", { cancelable: true }), {
+    message: "ReferenceError: missingSymbol is not defined",
+  });
+  target.dispatchEvent(real);
+  assert.equal(real.defaultPrevented, false);
+  assert.deepEqual(propagated, ["ReferenceError: missingSymbol is not defined"]);
+
+  dispose();
 });

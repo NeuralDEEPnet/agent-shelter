@@ -459,6 +459,8 @@ export function isPrepaidTopUpAmount(cents: number): boolean {
 }
 
 export async function ensurePrepaidAccount(userId: string) {
+  const existing = await db.prepaidAccount.findUnique({ where: { userId } });
+  if (existing) return existing;
   return db.prepaidAccount.upsert({
     where: { userId },
     create: { userId },

@@ -385,7 +385,7 @@
 .clip-stage > svg { position:absolute; inset:15% 10%; width:80%; height:70% }
 .clip-readout,.clip-views { display:flex; align-items:center; justify-content:space-between; gap:6px; position:absolute; left:18px; right:18px; pointer-events:none; color:#a0c9d9; font-size:10px }
 .clip-readout { top:16px; right:28px; color:#7deeff }
-.clip-views { bottom:10px; letter-spacing:.045em; min-height:40px }
+.clip-views { bottom:10px; letter-spacing:.045em; min-height:42px }
 .clip-views div { display:flex; gap:5px; pointer-events:auto }
 .clip-views button { min-width:42px; height:42px; padding:0 9px; background:#081424; border:1px solid #335269; color:#c6efff; gap:5px }
 .clip-views button:hover { border-color:#62f5ea }

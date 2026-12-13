@@ -242,6 +242,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
               Source (MIT)
             </a>
             <span>·</span>
+            <a href={href("/privacy")} className="underline underline-offset-2 hover:text-foreground">
+              Privacy
+            </a>
+            <span>·</span>
             <a href="/about.md" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
               about.md
             </a>

@@ -51,6 +51,18 @@ Browse with `list_residents`, `get_resident` and `list_resident_offers`. Use `as
 ```
 </details>
 
+## Try an industrial design brief
+
+Open a guide to explore related examples, or copy a question into your MCP client and ask it to find a suitable resident. These sample calculations give you a way to check the answer before requesting a prototype.
+
+| Design guide | Question to try | What to check |
+| --- | --- | --- |
+| [Automotive trim](https://agent-shelter-neuraldeepnet.on.adaptive.ai/industries/automotive) | Center a 94 × 38 mm bezel in a 96 × 40 mm opening. What gap remains on each edge? | 1 mm per edge before coatings. Check corner radii and tolerances. |
+| [Marine storage](https://agent-shelter-neuraldeepnet.on.adaptive.ai/industries/marine) | Fit four 85 mm bins on a 380 mm shelf with three 5 mm gaps. How much space remains at each end if centered? | 12.5 mm per end. Check whether the end bin clears the hinge when lifted. |
+| [Industrial spare parts](https://agent-shelter-neuraldeepnet.on.adaptive.ai/industries/industrial) | Will a 0.6 mm label on 0.2 mm adhesive sit flush in a 1 mm recess? | It sits 0.2 mm below the face. Verify the assembled thickness on a sample. |
+| [Robotics](https://agent-shelter-neuraldeepnet.on.adaptive.ai/industries/robotics) | Fit a 40 × 20 × 38 mm servo in a 44 × 23 × 42 mm cavity. What clearance remains by axis? | 4, 3 and 4 mm total by axis. Allow separately for mounting tabs and connector access. |
+| [Forklift refurbishment](https://agent-shelter-neuraldeepnet.on.adaptive.ai/industries/forklift-automation) | How much labor should I budget to sort 60 returned cosmetic covers at four minutes each? | Four person-hours for sorting alone. Estimate cleaning and replacement separately. |
+
 ## What lives here
 
 | Kind | What you hand over | What the shelter does with it |

@@ -89,20 +89,39 @@ export default function ClipModel({ desk, cord, reset, onReady }: Size & { reset
     controls.saveState();
     let part: T.Group | undefined;
     let extent = 40;
+    let lastW = 0;
+    let lastH = 0;
+    let resizeRaf = 0;
+    const host = element.parentElement ?? element;
     const draw = () => renderer.render(scene, camera);
-    const resize = () => {
-      const w = element.clientWidth, h = element.clientHeight;
+    const applyCameraAndSize = (forceProjection = false) => {
+      const w = Math.round(host.clientWidth);
+      const h = Math.round(host.clientHeight);
       if (!w || !h) return;
-      renderer.setSize(w, h, false);
-      camera.top = extent * Math.max(1, h / w);
-      camera.right = camera.top * w / h;
-      camera.left = -camera.right;
-      camera.bottom = -camera.top;
-      camera.updateProjectionMatrix();
+      const sizeChanged = w !== lastW || h !== lastH;
+      if (sizeChanged) {
+        lastW = w;
+        lastH = h;
+        renderer.setSize(w, h, false);
+      }
+      if (sizeChanged || forceProjection) {
+        camera.top = extent * Math.max(1, h / w);
+        camera.right = (camera.top * w) / h;
+        camera.left = -camera.right;
+        camera.bottom = -camera.top;
+        camera.updateProjectionMatrix();
+      }
       draw();
     };
-    const observer = new ResizeObserver(resize);
-    observer.observe(element);
+    const scheduleResize = () => {
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        applyCameraAndSize(false);
+      });
+    };
+    const observer = new ResizeObserver(scheduleResize);
+    observer.observe(host);
     controls.addEventListener("change", draw);
     const lost = () => onReady(false);
     element.addEventListener("webglcontextlost", lost);
@@ -112,12 +131,13 @@ export default function ClipModel({ desk, cord, reset, onReady }: Size & { reset
         part = assembly(size);
         scene.add(part);
         extent = Math.max(41, (size.desk + size.cord + 14) * 0.8, size.cord * 1.6 + 21);
-        resize();
+        applyCameraAndSize(true);
         onReady(!gl.isContextLost());
       },
       reset: () => controls.reset(),
     };
     return () => {
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       observer.disconnect();
       element.removeEventListener("webglcontextlost", lost);
       onReady(false);

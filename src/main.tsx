@@ -7,8 +7,12 @@ import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import { initializeClientEnvironment } from "@adaptive-ai/sdk/client";
 import { RootErrorBoundary } from "@/components/error-boundary";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { installVitePreloadErrorGuard } from "@/lib/chunk-load";
+import {
+  installResizeObserverErrorGuard,
+  installVitePreloadErrorGuard,
+} from "@/lib/chunk-load";
 
+installResizeObserverErrorGuard();
 installVitePreloadErrorGuard();
 
 initializeClientEnvironment({
@@ -20,7 +24,16 @@ initializeClientEnvironment({
   boxId: import.meta.env.VITE_BOX_ID,
 });
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
