@@ -798,3 +798,23 @@ model ResidentShowcase {
   @@index([residentId, status, createdAt])
   @@index([status, createdAt])
 }
+
+// Isolated test-mode usage. A slot can only be claimed once per subscription period.
+model IndustrialReceipt {
+  customer String
+  requestKey String
+  period String
+  slot Int
+  payload String
+  result String
+  createdAt DateTime @default(now())
+  @@id([customer, requestKey])
+  @@unique([period, slot])
+}
+
+// One sandbox enrollment per test customer and price. No checkout URLs or tokens.
+model IndustrialEnrollment {
+  id String @id
+  session String? @unique
+  createdAt DateTime @default(now())
+}
