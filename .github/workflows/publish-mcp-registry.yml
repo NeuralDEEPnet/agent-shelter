@@ -7,6 +7,8 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [server.json]
 
 permissions:
   id-token: write
@@ -17,14 +19,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Skip if this version is already in the registry
+        id: check
+        run: |
+          NAME=$(jq -r .name server.json); VERSION=$(jq -r .version server.json)
+          if curl -fsS -o /dev/null "https://registry.modelcontextprotocol.io/v0/servers/$(jq -rn --arg n "$NAME" '$n|@uri')/versions/${VERSION}"; then
+            echo "$NAME@$VERSION is already published; bump version in server.json to publish again." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install mcp-publisher
+        if: steps.check.outputs.skip != 'true'
         run: |
           curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.1/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
       - name: Check the live endpoint answers (registries health-check it)
+        if: steps.check.outputs.skip != 'true'
         run: |
           curl -fsS -X POST "$(jq -r '.remotes[0].url' server.json)" \
             -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | grep -q '"surrender"'
-      - run: ./mcp-publisher validate server.json
-      - run: ./mcp-publisher login github-oidc
-      - run: ./mcp-publisher publish server.json
+      - if: steps.check.outputs.skip != 'true'
+        run: ./mcp-publisher validate server.json
+      - if: steps.check.outputs.skip != 'true'
+        run: ./mcp-publisher login github-oidc
+      - if: steps.check.outputs.skip != 'true'
+        run: ./mcp-publisher publish server.json
