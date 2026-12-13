@@ -1,3 +1,4 @@
+import { DesignPlan } from "./design-plan";
 import { useState } from "react";
 import { handoff, matchBrief, type Guide } from "@/lib/brief-match";
 
@@ -33,6 +34,7 @@ export function BriefMatch({ guide }: { guide: Guide }) {
           }}>Copy draft</button>
         <span role="status" className="ml-3 text-sm">{status}</span>
       </details>
+      <DesignPlan key={brief} guide={guide} brief={brief} />
     </>}
   </section>;
 }
