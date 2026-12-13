@@ -1,4 +1,5 @@
 import { industries, industryBySlug } from "@/lib/industries";
+import { PRIVACY_POLICY, renderPrivacyFragmentHtml } from "@/lib/privacy";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL as REPLACEMENT_KIND, SUCCESSORS_CHECKED_AT, type Replacement } from "@/api/data/successors";
 import { isStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
@@ -252,7 +253,7 @@ ${forAgents(origin)}
 <li><a href="https://bounties-neuraldeepnet.adaptive.ai" rel="noopener">Bounties</a> — Open CAD, developer &amp; AI agent bounty radar.</li>
 </ul>
 </section>
-<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a></p></footer>
+<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/privacy">privacy</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a></p></footer>
 </main>`);
 
   return {
@@ -751,6 +752,24 @@ function renderCheck(origin: string): Prerender {
   return { status: 200, title: "Is this MCP server abandoned? Free rescue check — AI Agent Shelter", description, canonical: `${origin}/check`, html, jsonLd: { "@context": "https://schema.org", "@type": "WebApplication", name: "MCP rescue check", description, url: `${origin}/check`, applicationCategory: "DeveloperApplication", offers: { "@type": "Offer", price: "0", priceCurrency: "EUR" } } };
 }
 
+function renderPrivacy(origin: string): Prerender {
+  const canonical = `${origin}/privacy`;
+  return {
+    status: 200,
+    title: PRIVACY_POLICY.title,
+    description: PRIVACY_POLICY.description,
+    canonical,
+    html: renderPrivacyFragmentHtml(),
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: PRIVACY_POLICY.title,
+      description: PRIVACY_POLICY.description,
+      url: canonical,
+    },
+  };
+}
+
 function signInRequired(origin: string, path: string, what: string): Prerender {
   const html = wrap(`<main><p><a href="/">← Back to the noticeboard</a></p><h1 class="display mt-3 text-3xl font-semibold">${esc(what)}</h1><p>This page is personal and needs a sign-in. Nothing here is indexed.</p></main>`);
   return { status: 401, title: `${what} — AI Agent Shelter`, description: "Sign in required.", canonical: `${origin}${path}`, html, jsonLd: null };
@@ -788,6 +807,7 @@ ${page.examples.map(item => `<article><h3>${esc(item.title)}</h3><p>${esc(item.p
   else if (path === "/market") out = await renderMarket(origin);
   else if (parts[0] === "r" && parts[1] && parts.length === 2) out = await renderResident(origin, decodeURIComponent(parts[1]));
   else if (path === "/surrender") out = renderSurrender(origin);
+  else if (path === "/privacy") out = renderPrivacy(origin);
   else if (path === "/machine") out = renderMachine(origin);
   else if (path === "/check") out = renderCheck(origin);
   else if (path === "/instead") out = renderInstead(origin);

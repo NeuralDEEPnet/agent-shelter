@@ -1,6 +1,7 @@
 import { guideQuestionLink } from "@/lib/guide-question";
 import { BriefMatch } from "@/components/shelter/brief-match";
 import { industryBySlug } from "@/lib/industries";
+import { PRIVACY_POLICY } from "@/lib/privacy";
 import { Suspense } from "react";
 import { ChunkLoadFallback } from "@/components/chunk-load-fallback";
 import { Shell } from "@/components/shelter/shell";
@@ -102,6 +103,30 @@ function RoutePage() {
       return <CheckPage />;
     case "instead":
       return <InsteadPage key={route.id ?? "all"} id={route.id} />;
+    case "privacy":
+      return (
+        <Shell>
+          <div className="mx-auto max-w-4xl py-6">
+            <a className="text-sm text-primary underline" href={href("/")}>← Back to AI Agent Shelter</a>
+            <p className="eyebrow mt-4">Legal &amp; Data Protection · Updated {PRIVACY_POLICY.updatedAt}</p>
+            <h1 className="display mt-3 text-4xl font-semibold">{PRIVACY_POLICY.heading}</h1>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Operator: <strong className="text-foreground">{PRIVACY_POLICY.operator}</strong> · Contact:{" "}
+              <a className="text-primary underline" href={`mailto:${PRIVACY_POLICY.contactEmail}`}>
+                {PRIVACY_POLICY.contactEmail}
+              </a>
+            </p>
+            <div className="mt-8 space-y-6">
+              {PRIVACY_POLICY.sections.map((section) => (
+                <section key={section.id} id={section.id} className="paper p-6">
+                  <h2 className="display text-xl font-semibold">{section.heading}</h2>
+                  <p className="mt-2 leading-relaxed text-foreground/90">{section.body}</p>
+                </section>
+              ))}
+            </div>
+          </div>
+        </Shell>
+      );
     case "sponsor-return":
       return <SponsorReturnPage sessionId={route.sessionId} />;
     case "pay-return":
