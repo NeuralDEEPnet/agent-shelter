@@ -1,0 +1,33 @@
+name: Discovery comparison
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/discovery_benchmark.py'
+      - '.github/workflows/discovery.yml'
+      - 'src/lib/shelter-examples.ts'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --quiet torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --quiet sentence-transformers==5.1.2 transformers==4.57.3
+      - name: Compare example retrieval
+        env:
+          HF_HUB_DISABLE_TELEMETRY: '1'
+          HF_HUB_DISABLE_XET: '1'
+        run: |
+          python scripts/discovery_benchmark.py --e5 | tee results.txt
+          cat results.txt >> "$GITHUB_STEP_SUMMARY"
+        shell: bash

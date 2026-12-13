@@ -44,3 +44,15 @@ regression:
     reports:
       junit: test-results.xml
     expire_in: 7 days
+
+discovery-benchmark:
+  stage: verify
+  image: python:3.12-slim
+  inherit:
+    default: false
+  script:
+    - python scripts/discovery_benchmark.py > discovery-results.txt
+    - cat discovery-results.txt
+  artifacts:
+    paths: [discovery-results.txt]
+    expire_in: 7 days
