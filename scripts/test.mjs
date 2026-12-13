@@ -64,5 +64,9 @@ const suites = explicit.length
 
 console.log(`[test] ${suites.length} suite(s):\n  ${suites.join("\n  ")}`);
 // One suite at a time: they share the throwaway database and the global daily compute ceiling.
-const status = run(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", ...suites]);
+const report = process.argv.includes("--junit")
+  ? ["--test-reporter=spec", "--test-reporter-destination=stdout",
+     "--test-reporter=junit", "--test-reporter-destination=test-results.xml"]
+  : [];
+const status = run(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", ...report, ...suites]);
 process.exit(status);

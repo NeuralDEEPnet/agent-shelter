@@ -1,0 +1,46 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
+default:
+  image: node:24-bookworm
+  interruptible: true
+
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - .npm/
+  before_script:
+    - unset DB_FILE_NAME QUEUE_DB_FILE_NAME ERRORS_DB_FILE_NAME INDUSTRIAL_STRIPE_TEST_KEY INDUSTRIAL_AGENTS INDUSTRIAL_ENABLE_PROVIDERS INDUSTRIAL_3DJ_TOKEN INDUSTRIAL_SKETCH_TOKEN INDUSTRIAL_AGENT_TOKEN
+    - npm_config_cache="$CI_PROJECT_DIR/.npm" node scripts/install-public.mjs --force
+
+stages: [verify, regression]
+
+gateway:
+  timeout: 15m
+  stage: verify
+  script:
+    - npm run check:types
+    - node scripts/test.mjs --junit scripts/verify-industrial.test.ts
+    - node scripts/check-industrial-stdio.mjs
+  artifacts:
+    when: always
+    reports:
+      junit: test-results.xml
+    expire_in: 7 days
+
+regression:
+  timeout: 15m
+  stage: regression
+  script:
+    - node scripts/test.mjs --junit
+  artifacts:
+    when: always
+    reports:
+      junit: test-results.xml
+    expire_in: 7 days
