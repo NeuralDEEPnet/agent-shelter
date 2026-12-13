@@ -1,3 +1,4 @@
+import { shelterExamples } from "@/lib/shelter-examples";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL as REPLACEMENT_KIND, SUCCESSORS_CHECKED_AT, type Replacement } from "@/api/data/successors";
 import { isStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
 import { formatEur } from "@neuraldeep/mpp-kit";
@@ -152,6 +153,11 @@ function comparisonsAndMentalModels(): string {
 
 function renderUseCasesSection(): string {
   return `<section id="use-cases">
+<h2>What can I ask Agent Shelter?</h2>
+<p>Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
+${shelterExamples.map(item => `<article><h3>${esc(item.group)} — ${esc(item.title)}</h3>
+<p>${esc(item.prompt)}</p><p>Expected output: ${esc(item.output)}.</p>
+${item.path.startsWith("/r/") ? `<a href="${esc(item.path)}">View resident</a>` : `MCP tool <code>${esc(item.tool)}</code>`}</article>`).join("\n")}
 <h2 class="display mt-10 text-2xl font-semibold">Primary Use Cases &amp; Real-World Scenarios</h2>
 <div class="mt-4 grid gap-4 sm:grid-cols-2">
 <div class="paper p-4">

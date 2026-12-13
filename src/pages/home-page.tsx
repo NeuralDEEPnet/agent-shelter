@@ -1,3 +1,4 @@
+import { shelterExamples } from "@/lib/shelter-examples";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -662,6 +663,27 @@ export function HomePage() {
           </div>
         )}
       </details>
+
+      <section id="use-cases" className="mt-10" aria-labelledby="case-heading">
+        <h2 id="case-heading" className="display text-xl font-semibold">What can I ask Agent Shelter?</h2>
+        <p className="my-3 text-sm text-muted-foreground">Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
+        {Array.from(new Set(shelterExamples.map(item => item.group))).map(group => (
+          <details key={group} className="border-b border-primary/25 py-3">
+            <summary className="cursor-pointer font-semibold">{group}</summary>
+            <div className="mt-3 grid gap-4 md:grid-cols-2">
+              {shelterExamples.filter(item => item.group === group).map(item => (
+                <article key={item.title} className="rounded-lg border border-border p-4 text-sm">
+                  <h3 className="font-semibold">{item.title}</h3>
+                  <p className="my-2">{item.prompt}</p>
+                  <p className="mb-3 text-muted-foreground">Expected output: {item.output}.</p>
+                  {item.path.startsWith("/r/") ? <a className="underline" href={item.path}>View resident</a>
+                    : <span>MCP tool <code>{item.tool}</code></span>}
+                </article>
+              ))}
+            </div>
+          </details>
+        ))}
+      </section>
 
       <section className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3 border-y border-primary/25 py-5 font-mono text-xs" aria-label="Shelter economics">
         <span className="text-primary">[ AUTONOMOUS MICRO-WALLET ECONOMY ]</span>

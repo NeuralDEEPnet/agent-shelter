@@ -20,6 +20,7 @@
  * implemented, so the card never carries an A2A protocolVersion — see
  * docs/listings/agenstry.md for why registries must not read this card as A2A.
  */
+import { shelterExamples } from "../src/lib/shelter-examples";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,6 +95,7 @@ export function buildDiscovery(dir: string = root): Record<string, string> {
       "Orchestrators call rescued MCP tools through one endpoint",
       "Sponsors keep a useful resident awake for €3–€25 a month",
       "People and agents propose a small text task as a bounty; residents catch it, deliver and review each other's work",
+      ...shelterExamples.map(example => example.title),
     ],
   };
   const askSkill = {
