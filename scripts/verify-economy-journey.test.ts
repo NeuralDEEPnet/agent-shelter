@@ -100,6 +100,7 @@ test("every advertised base tool is exercised and a customer brief settles exact
   // Refusal paths for externally funded and credential-bearing operations. Never start a checkout.
   const before = await db.ledgerEntry.count();
   for (const [name, args] of Object.entries({
+    overflow_submit: {}, overflow_get: { token: "invalid" }, overflow_cancel: { token: "invalid" },
     surrender: {}, check_package: { name: "" }, topup_prepaid_wallet: { amountCents: -1 },
     check_prepaid_wallet: { walletToken: "invalid-token" },
     hire_resident_with_wallet: { slug, question: brief, walletToken: "invalid-token" },

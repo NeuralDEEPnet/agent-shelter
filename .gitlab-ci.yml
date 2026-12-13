@@ -19,7 +19,7 @@ default:
     - unset DB_FILE_NAME QUEUE_DB_FILE_NAME ERRORS_DB_FILE_NAME INDUSTRIAL_STRIPE_TEST_KEY INDUSTRIAL_AGENTS INDUSTRIAL_ENABLE_PROVIDERS INDUSTRIAL_3DJ_TOKEN INDUSTRIAL_SKETCH_TOKEN INDUSTRIAL_AGENT_TOKEN
     - npm_config_cache="$CI_PROJECT_DIR/.npm" node scripts/install-public.mjs --force
 
-stages: [verify, regression]
+stages: [verify, regression, deploy]
 
 gateway:
   timeout: 15m
@@ -38,7 +38,8 @@ regression:
   timeout: 15m
   stage: regression
   script:
-    - node scripts/test.mjs --junit
+    - npm run lint
+    - npm test -- --junit
   artifacts:
     when: always
     reports:
@@ -56,3 +57,30 @@ discovery-benchmark:
   artifacts:
     paths: [discovery-results.txt]
     expire_in: 7 days
+
+manifests:
+  stage: verify
+  needs: []
+  script:
+    - node -e 'const fs=require("fs");const fsp=require("path");const files=["server.json","glama.json",...fs.readdirSync("public/.well-known").filter(f=>f.endsWith(".json")).map(f=>fsp.join("public/.well-known",f))];for(const f of files){JSON.parse(fs.readFileSync(f,"utf8"));console.log("ok",f)}'
+    - curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.1/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+    - ./mcp-publisher validate server.json
+    - node --test .github/scripts/surrender-intake.test.cjs
+    - node --test .github/scripts/bounty-intake.test.cjs
+
+pages:
+  stage: deploy
+  needs: [regression, manifests]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - npx tsx scripts/build-pages.ts pages-out
+    # GitLab Pages publishes the `public` artifact; the repository's own public/ (Vite assets) is
+    # not needed past this point in this throwaway checkout.
+    - rm -rf public && mv pages-out public
+  artifacts:
+    paths: [public]
+    expire_in: 30 days
+  environment:
+    name: pages
+    url: $CI_PAGES_URL

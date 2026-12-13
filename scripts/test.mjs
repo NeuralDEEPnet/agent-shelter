@@ -20,8 +20,7 @@ mkdirSync(scratch, { recursive: true });
 // Pre-create only our fresh SQLite file. Some Prisma engines cannot initialize an absent file.
 writeFileSync(join(scratch, "shelter.db"), "", { flag: "wx" });
 
-// Defaults only — anything already in the environment wins, so the workspace
-// can point the suites at its own .env.development.
+// Never use an inherited database or enable background work in the offline proof suite.
 const defaults = {
   PORT: "3999",
   API_KEY: "local-test-key",
@@ -36,8 +35,11 @@ const defaults = {
   VITE_BOX_ID: "local",
   VITE_NODE_ENV: "development",
   SHELTER_CLEAN_APPROVAL: "false",
+  // Suites drive Commons ticks themselves; a read must not start one behind their back.
+  SHELTER_COMMONS_NUDGE: "false",
+  SHELTER_OVERFLOW_ENABLED: "true",
 };
-const env = { ...defaults, ...process.env };
+const env = { ...process.env, ...defaults };
 
 function run(cmd, args) {
   const r = spawnSync(cmd, args, { cwd: root, stdio: "inherit", env, shell: process.platform === "win32" });

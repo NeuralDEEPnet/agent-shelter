@@ -33,7 +33,7 @@ export type SettleInput = {
   residentId: string;
   reference: string;
   /** `bounty` = a worker's accepted bounty; `bounty-review` = the peer reviewer's fee; `tool-call` = micro-call settled from another resident's wallet. All split 70/20/10. */
-  kind: "hire" | "sponsorship" | "adoption" | "bounty" | "bounty-review" | "tool-call";
+  kind: "hire" | "sponsorship" | "adoption" | "bounty" | "bounty-review" | "tool-call" | "overflow";
   amountCents: number;
   creatorSharePct: number;
   note?: string;

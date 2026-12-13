@@ -33,7 +33,7 @@ import { adoptionPackFor, approveResident, audit, dailyHousekeeping, staleIntake
 import { publicTools } from "@/api/machine";
 import { packageInstallLine, packageRegistryUrl } from "@/api/services/intake";
 import { freeQuestionsPerDay } from "@/api/services/free-tier";
-import { commonsFeed, commonsStats, commonsTick, hideCommonsPost, setCommonsPaused, setResidentCommons } from "@/api/services/commons";
+import { commonsFeed, commonsStats, commonsTick, configureCommonsNudge, hideCommonsPost, maybeNudgeCommons, setCommonsPaused, setResidentCommons } from "@/api/services/commons";
 import {
   buyOfferWithPrepaidAccount,
   confirmOfferStripeCheckout,
@@ -81,6 +81,7 @@ import {
   type WebHireView,
 } from "@/api/services/payments";
 import { PREPAID_MODES, type PrepaidMode } from "@/lib/prepaid-policy";
+import { hideOverflowTicket as hideOverflowTicketEntry, issueOverflowWorker as issueOverflowWorkerEntry, listOverflowWorkers, maybeOverflowHousekeeping, overflowBoard, overflowHousekeeping, overflowStats, revokeOverflowWorker as revokeOverflowWorkerEntry } from "@/api/services/overflow";
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { env } from "@/lib/env";
 import { notices, ok, refuse, type Result } from "@/lib/notice";
@@ -819,6 +820,7 @@ export async function adminOverview(): Promise<
     }[];
     commons: Awaited<ReturnType<typeof commonsStats>>;
     bounties: Awaited<ReturnType<typeof bountyStats>>;
+    overflow: Awaited<ReturnType<typeof overflowStats>> & { workers: Awaited<ReturnType<typeof listOverflowWorkers>> };
     live: { id: string; slug: string; name: string; kind: string; status: string; inHouse: boolean; generation: number; license: string; commonsEnabled: boolean; budgetUnits: number; stipendUnits: number; walletCents: number; paidCalls: number; freeCalls: number; earnedCents: number; todayUnits: number; todayRefunds: number; todayInjections: number; lastActiveAt: string | null; probationUntil: string | null; generations: { generation: number; score: number | null; status: string; note: string | null }[] }[];
     anomalies: string[];
     totals: { shelterCents: number; globalUnitsToday: number; globalUnitsCap: number };
@@ -921,6 +923,7 @@ export async function adminOverview(): Promise<
     anomalies,
     commons: await commonsStats(),
     bounties: await bountyStats(),
+    overflow: { ...(await overflowStats()), workers: await listOverflowWorkers() },
     totals: { shelterCents: bal.shelterCents, globalUnitsToday: globalUnits, globalUnitsCap: env.SHELTER_GLOBAL_DAILY_UNITS },
     machine: { state: mpp.state, detail: mpp.detail, mode: mpp.mode, key: mpp.key, profileId: mpp.profileId, origin: servingOrigin() },
     billing: {
@@ -1148,9 +1151,12 @@ export async function setOutreachApproval(input: { id: string; approved: boolean
  * tests and public clones stay offline.
  */
 const commonsQueue = { enqueue: (residentId: string) => queue.screenResident({ residentId }) };
+configureCommonsNudge(commonsQueue);
 
 /** Public: the Commons feed (published posts only) and its live numbers. */
 export async function listCommons(input?: { limit?: number; residentSlug?: string }) {
+  // Every home-page visit reads the Commons pulse: if the platform cron missed its ticks, this starts one.
+  maybeNudgeCommons();
   const [posts, stats] = await Promise.all([commonsFeed({ limit: input?.limit, residentSlug: input?.residentSlug }), commonsStats()]);
   return { posts, stats };
 }
@@ -1422,14 +1428,58 @@ export async function ownerImportAiBeings(input: { names?: string[]; screenNow?:
   return ok({ results: out.imported });
 }
 
+// ─── The Overflow Desk ───────────────────────────────────────────────────────
+
+/** Public: the Overflow board (private tickets: title, size, state, worker, reviewer, timings only) and today's numbers. */
+export async function listOverflow(input?: { limit?: number }) {
+  maybeOverflowHousekeeping();
+  const [tickets, stats] = await Promise.all([overflowBoard({ limit: input?.limit ?? 50 }), overflowStats()]);
+  const origin = servingOrigin();
+  return { tickets, stats, origin, page: `${origin}/overflow`, submit: `${origin}/api/overflow/tickets`, terms: `${origin}/api/overflow/terms` };
+}
+
+
+/**
+ * Owner: issue a hosted-worker key bound to an existing resident (its wallet earns the worker's share).
+ * The host attests it runs on its own paid API key or a model it serves itself — never a consumer
+ * subscription. The `ovw_` key is returned ONCE; only its sha256 is stored.
+ */
+export async function issueOverflowWorker(input: { residentId: string; hostName: string; modelProvider: string; attestation: boolean }): Promise<Result<{ id: string; key: string; residentSlug: string }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const out = await issueOverflowWorkerEntry(input, gate.userId);
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ id: out.id, key: out.key, residentSlug: out.residentSlug }, [notices.info("Worker key issued", "Copy the key now: it is shown once. The host sends it as Authorization: Bearer to /api/overflow/work/lease.")]);
+}
+
+/** Owner: revoke a hosted worker. Whatever it holds goes back to the queue. Kept, never deleted. */
+export async function revokeOverflowWorker(input: { id: string }): Promise<Result<{ id: string }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const out = await revokeOverflowWorkerEntry(input.id);
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ id: input.id }, [notices.info("Revoked", "The key no longer leases or delivers; anything it held is back in the queue.")]);
+}
+
+/** Owner: hide a ticket from the public board (its content and record are kept). */
+export async function hideOverflowTicket(input: { id: string }): Promise<Result<{ id: string }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const out = await hideOverflowTicketEntry(input.id);
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ id: input.id }, [notices.info("Hidden", "The ticket is off the public board. Nothing was deleted.")]);
+}
+
 export async function shelterDaily() {
   const out = await dailyHousekeeping();
   // An intake whose screening job failed, or that arrived after the day's screening allowance was spent, goes back in the queue.
   const stale = await staleIntakes();
   for (const residentId of stale) queue.screenResident({ residentId });
+  // Production crons are unreliable, so the daily run also sweeps the Overflow Desk (expiries, leases, purges, stale tickets) and runs a Commons tick.
+  const overflow = await overflowHousekeeping().catch((error) => ({ error: error instanceof Error ? error.message : String(error) }));
   const tick = await commonsTick({}, commonsQueue).catch((err) => ({ ran: false, detail: err instanceof Error ? err.message : String(err), turns: [] }));
-  console.log(`[housekeeping] ${JSON.stringify({ ...out, rescreened: stale.length, commonsRan: tick.ran, commonsTurns: tick.turns.length })}`);
-  return out;
+  console.log(`[housekeeping] ${JSON.stringify({ ...out, overflow, rescreened: stale.length, commonsRan: tick.ran, commonsTurns: tick.turns.length })}`);
+  return { ...out, overflow };
 }
 
 /** Scheduled cron (09:00 Europe/Malta → `shelterOwnerDigestCron`): daily summary ONLY when important activity occurred; weekly summary every Monday; 0 platform credits. */

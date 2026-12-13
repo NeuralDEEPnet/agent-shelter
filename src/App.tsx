@@ -32,6 +32,7 @@ const InsteadPage = lazyPage(() => import("@/pages/instead-page").then(m => ({ d
 const MePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MePage })));
 const SponsorReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.SponsorReturnPage })));
 const PayReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.PayReturnPage })));
+const OverflowPage = lazyPage(() => import("@/pages/overflow-page").then(m => ({ default: m.OverflowPage })));
 
 function PageLoading() {
   return <Shell><p role="status" className="mono py-10 text-sm text-muted-foreground">Opening shelter door…</p></Shell>;
@@ -99,6 +100,8 @@ function RoutePage() {
       return <CommonsPage />;
     case "bounties":
       return <BountiesPage />;
+    case "overflow":
+      return <OverflowPage />;
     case "check":
       return <CheckPage />;
     case "instead":
