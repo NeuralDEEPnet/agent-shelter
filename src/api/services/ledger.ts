@@ -41,6 +41,23 @@ export type SettleInput = {
 
 export type SettleOutcome = { outcome: "settled"; split: Split } | { outcome: "duplicate" } | { outcome: "invalid"; detail: string };
 
+/** Caller owns the transaction. A duplicate or failed posting must roll back the status change too. */
+export async function settleInTransaction(tx: Pick<typeof db, "ledgerEntry" | "wallet" | "resident">, input: SettleInput) {
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) throw new Error("Invalid settlement amount");
+  const split = splitCents(input.amountCents, input.creatorSharePct);
+  await Promise.all([
+    tx.ledgerEntry.create({ data: { residentId: input.residentId, reference: input.reference, party: "resident", kind: input.kind, amountCents: split.resident, note: input.note } }),
+    tx.ledgerEntry.create({ data: { residentId: input.residentId, reference: input.reference, party: "shelter", kind: input.kind, amountCents: split.shelter, note: input.note } }),
+    tx.ledgerEntry.create({ data: { residentId: input.residentId, reference: input.reference, party: "creator", kind: input.kind, amountCents: split.creator, note: input.note } }),
+    tx.wallet.upsert({
+      where: { residentId: input.residentId },
+      create: { residentId: input.residentId, balanceCents: split.resident },
+      update: { balanceCents: { increment: split.resident } },
+    }),
+    tx.resident.update({ where: { id: input.residentId }, data: { earnedCents: { increment: input.amountCents } } }),
+  ]);
+}
+
 /** Records one paid event and credits the resident's wallet. Idempotent by reference. */
 export async function settle(input: SettleInput): Promise<SettleOutcome> {
   if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
@@ -50,17 +67,7 @@ export async function settle(input: SettleInput): Promise<SettleOutcome> {
   if (existing) return { outcome: "duplicate" };
   const split = splitCents(input.amountCents, input.creatorSharePct);
   try {
-    await db.$transaction([
-      db.ledgerEntry.create({ data: { residentId: input.residentId, reference: input.reference, party: "resident", kind: input.kind, amountCents: split.resident, note: input.note } }),
-      db.ledgerEntry.create({ data: { residentId: input.residentId, reference: input.reference, party: "shelter", kind: input.kind, amountCents: split.shelter, note: input.note } }),
-      db.ledgerEntry.create({ data: { residentId: input.residentId, reference: input.reference, party: "creator", kind: input.kind, amountCents: split.creator, note: input.note } }),
-      db.wallet.upsert({
-        where: { residentId: input.residentId },
-        create: { residentId: input.residentId, balanceCents: split.resident },
-        update: { balanceCents: { increment: split.resident } },
-      }),
-      db.resident.update({ where: { id: input.residentId }, data: { earnedCents: { increment: input.amountCents } } }),
-    ]);
+    await db.$transaction(async tx => { await settleInTransaction(tx, input); });
   } catch (error) {
     if ((error as { code?: string }).code === "P2002") return { outcome: "duplicate" };
     throw error;
@@ -77,10 +84,10 @@ export async function settle(input: SettleInput): Promise<SettleOutcome> {
  * shelter's 20 % flows back, so a funded bounty costs the treasury 80 % of
  * its reward in the end.
  */
-export async function escrowBounty(input: { bountyId: string; amountCents: number; title: string }): Promise<"escrowed" | "duplicate" | "invalid"> {
+export async function escrowBounty(input: { bountyId: string; amountCents: number; title: string }, tx: Pick<typeof db, "ledgerEntry"> = db): Promise<"escrowed" | "duplicate" | "invalid"> {
   if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) return "invalid";
   try {
-    await db.ledgerEntry.create({ data: { residentId: null, reference: `bounty:${input.bountyId}:escrow`, party: "shelter", kind: "bounty-escrow", amountCents: -input.amountCents, note: `Escrow for bounty "${input.title.slice(0, 80)}"` } });
+    await tx.ledgerEntry.create({ data: { residentId: null, reference: `bounty:${input.bountyId}:escrow`, party: "shelter", kind: "bounty-escrow", amountCents: -input.amountCents, note: `Escrow for bounty "${input.title.slice(0, 80)}"` } });
     return "escrowed";
   } catch (error) {
     if ((error as { code?: string }).code === "P2002") return "duplicate";
@@ -229,8 +236,8 @@ export async function recordPayout(input: { residentId: string | null; party: "c
 }
 
 /** Balances per party: sum of ledger rows. Creator balances are grouped per resident. */
-export async function balances() {
-  const rows = await db.ledgerEntry.groupBy({ by: ["party", "residentId"], _sum: { amountCents: true } });
+export async function balances(tx: Pick<typeof db, "ledgerEntry"> = db) {
+  const rows = await tx.ledgerEntry.groupBy({ by: ["party", "residentId"], _sum: { amountCents: true } });
   const perResident = new Map<string, { resident: number; creator: number }>();
   let shelter = 0;
   for (const r of rows) {

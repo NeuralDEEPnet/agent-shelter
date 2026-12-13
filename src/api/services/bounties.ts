@@ -13,6 +13,7 @@ import {
   refundBountyEscrow,
   refundResidentBountyEscrow,
   settle,
+  settleInTransaction,
 } from "@/api/services/ledger";
 import { moderatePlaygroundText } from "@/api/services/playground";
 import { utcDay } from "@/api/services/runtime";
@@ -190,31 +191,34 @@ export async function postBounty(raw: unknown, ctx: { posterName?: string } = {}
   const bad = moderateBountyText(textsOf(input));
   if (bad) return { ok: false, reason: "refused", detail: `The bounty text failed the static gate (${bad}). Remove credentials, instructions to residents and private URLs.` };
   const now = new Date();
-  const bounty = await db.bounty.create({
-    data: {
-      title: input.title,
-      brief: input.brief,
-      criteria: input.criteria?.trim() || null,
-      skills: JSON.stringify(input.skills),
-      rewardCents: input.rewardCents,
-      reviewFeeCents: input.review === "peer" ? reviewFeeFor(input.rewardCents) : 0,
-      status: "open",
-      review: input.review,
-      funder: "shelter",
-      funderName: ctx.posterName ?? "the shelter",
-      posterKind: "owner",
-      posterName: ctx.posterName ?? "the shelter",
-      fundedAt: now,
-      expiresAt: new Date(now.getTime() + input.expiresInDays * 86_400_000),
-    },
+  const bounty = await db.$transaction(async tx => {
+    const bounty = await tx.bounty.create({
+      data: {
+        title: input.title,
+        brief: input.brief,
+        criteria: input.criteria?.trim() || null,
+        skills: JSON.stringify(input.skills),
+        rewardCents: input.rewardCents,
+        reviewFeeCents: input.review === "peer" ? reviewFeeFor(input.rewardCents) : 0,
+        status: "open",
+        review: input.review,
+        funder: "shelter",
+        funderName: ctx.posterName ?? "the shelter",
+        posterKind: "owner",
+        posterName: ctx.posterName ?? "the shelter",
+        fundedAt: now,
+        expiresAt: new Date(now.getTime() + input.expiresInDays * 86_400_000),
+      },
+    });
+    if (await escrowBounty({ bountyId: bounty.id, amountCents: bounty.rewardCents, title: bounty.title }, tx) !== "escrowed") throw new Error("Bounty escrow failed");
+    return bounty;
   });
-  await escrowBounty({ bountyId: bounty.id, amountCents: bounty.rewardCents, title: bounty.title });
   await audit({ actor: "owner", action: "bounty-posted", detail: `${bounty.id} "${bounty.title}" ${formatEur(bounty.rewardCents)} (${bounty.review} review)` });
   return { ok: true, bounty };
 }
 
-export async function autoFundedTodayCents(now = new Date()): Promise<number> {
-  const agg = await db.bounty.aggregate({
+export async function autoFundedTodayCents(now = new Date(), tx: Pick<typeof db, "bounty"> = db): Promise<number> {
+  const agg = await tx.bounty.aggregate({
     where: {
       funder: "treasury-auto",
       fundedAt: { gte: startOfUtcDay(now) },
@@ -289,29 +293,35 @@ export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "a
     bounty.rewardCents <= env.SHELTER_BOUNTY_AUTOFUND_MAX_CENTS
   ) {
     const now = new Date();
-    const [spentToday, bal] = await Promise.all([autoFundedTodayCents(now), balances()]);
-    if (
-      spentToday + bounty.rewardCents <= env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS &&
-      bal.shelterCents >= bounty.rewardCents
-    ) {
-      const upd = await db.bounty.updateMany({
-        where: { id: bounty.id, status: "proposed" },
-        data: {
-          status: "open",
-          funder: "treasury-auto",
-          funderName: "shelter treasury (auto)",
-          review: "peer",
-          reviewFeeCents: reviewFeeFor(bounty.rewardCents),
-          fundedAt: now,
-          expiresAt: new Date(now.getTime() + 14 * 86_400_000),
-        },
-      });
-      if (upd.count > 0) {
-        await escrowBounty({ bountyId: bounty.id, amountCents: bounty.rewardCents, title: bounty.title });
-        await audit({ actor: "system", action: "bounty-autofunded", detail: `${bounty.id} "${bounty.title}" ${formatEur(bounty.rewardCents)} from treasury` });
-        const refreshed = await db.bounty.findUnique({ where: { id: bounty.id } });
-        if (refreshed) return { ok: true, bounty: refreshed };
+    const funded = await db.$transaction(async tx => {
+      const [spentToday, bal] = await Promise.all([autoFundedTodayCents(now, tx), balances(tx)]);
+      if (
+        spentToday + bounty.rewardCents <= env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS &&
+        bal.shelterCents >= bounty.rewardCents
+      ) {
+        const upd = await tx.bounty.updateMany({
+          where: { id: bounty.id, status: "proposed" },
+          data: {
+            status: "open",
+            funder: "treasury-auto",
+            funderName: "shelter treasury (auto)",
+            review: "peer",
+            reviewFeeCents: reviewFeeFor(bounty.rewardCents),
+            fundedAt: now,
+            expiresAt: new Date(now.getTime() + 14 * 86_400_000),
+          },
+        });
+        if (upd.count > 0) {
+          if (await escrowBounty({ bountyId: bounty.id, amountCents: bounty.rewardCents, title: bounty.title }, tx) !== "escrowed") throw new Error("Bounty escrow failed");
+          return true;
+        }
       }
+      return false;
+    });
+    if (funded) {
+      await audit({ actor: "system", action: "bounty-autofunded", detail: `${bounty.id} "${bounty.title}" ${formatEur(bounty.rewardCents)} from treasury` });
+      const refreshed = await db.bounty.findUnique({ where: { id: bounty.id } });
+      if (refreshed) return { ok: true, bounty: refreshed };
     }
   }
 
@@ -567,12 +577,16 @@ export async function fundBounty(id: string, input: { rewardCents?: number; revi
   const days = input.expiresInDays ?? 14;
   if (!Number.isInteger(days) || days < 1 || days > 60) return { ok: false, detail: "Expiry must be 1–60 days." };
   const now = new Date();
-  const upd = await db.bounty.updateMany({
-    where: { id, status: "proposed" },
-    data: { status: "open", funder: "shelter", funderName: "the shelter", rewardCents: reward, reviewFeeCents: review === "peer" ? reviewFeeFor(reward) : 0, review, fundedAt: now, expiresAt: new Date(now.getTime() + days * 86_400_000), statusNote: null },
+  const upd = await db.$transaction(async tx => {
+    const upd = await tx.bounty.updateMany({
+      where: { id, status: "proposed" },
+      data: { status: "open", funder: "shelter", funderName: "the shelter", rewardCents: reward, reviewFeeCents: review === "peer" ? reviewFeeFor(reward) : 0, review, fundedAt: now, expiresAt: new Date(now.getTime() + days * 86_400_000), statusNote: null },
+    });
+    if (!upd.count) return upd;
+    if (await escrowBounty({ bountyId: id, amountCents: reward, title: b.title }, tx) !== "escrowed") throw new Error("Bounty escrow failed");
+    return upd;
   });
   if (!upd.count) return { ok: false, detail: "The bounty changed before it could be funded." };
-  await escrowBounty({ bountyId: id, amountCents: reward, title: b.title });
   await audit({ actor: "owner", action: "bounty-funded", detail: `${id} "${b.title}" ${formatEur(reward)} (${review} review)` });
   return { ok: true };
 }
@@ -837,14 +851,14 @@ export async function recordReview(attemptId: string, v: { accept: boolean; note
       if (!marked.count) throw new StaleState();
       const at = await tx.bountyAttempt.updateMany({ where: { id: a.id, status: "submitted" }, data: { status: "accepted", reviewerId: reviewer?.id ?? null, reviewedBy: v.by, reviewNote: v.note.slice(0, 400), reviewedAt: now, paidCents: workerCents } });
       if (!at.count) throw new StaleState();
+      await settleInTransaction(tx, { residentId: worker.id, reference: `bounty:${a.bountyId}:work`, kind: "bounty", amountCents: workerCents, creatorSharePct: worker.creatorSharePct, note: `Bounty "${a.bounty.title.slice(0, 80)}" accepted` });
+      if (fee > 0 && reviewer) {
+        await settleInTransaction(tx, { residentId: reviewer.id, reference: `bounty:${a.bountyId}:review`, kind: "bounty-review", amountCents: fee, creatorSharePct: reviewer.creatorSharePct, note: `Reviewed bounty "${a.bounty.title.slice(0, 80)}"` });
+      }
     });
   } catch (error) {
     if (error instanceof StaleState) return { ok: false, detail: "That delivery was already decided." };
     throw error;
-  }
-  await settle({ residentId: worker.id, reference: `bounty:${a.bountyId}:work`, kind: "bounty", amountCents: workerCents, creatorSharePct: worker.creatorSharePct, note: `Bounty "${a.bounty.title.slice(0, 80)}" accepted` });
-  if (fee > 0 && reviewer) {
-    await settle({ residentId: reviewer.id, reference: `bounty:${a.bountyId}:review`, kind: "bounty-review", amountCents: fee, creatorSharePct: reviewer.creatorSharePct, note: `Reviewed bounty "${a.bounty.title.slice(0, 80)}"` });
   }
   await audit({ residentId: worker.id, actor: v.by === "owner" ? "owner" : "system", action: "bounty-accepted", detail: `${a.bountyId} "${a.bounty.title}": ${formatEur(workerCents)} to ${worker.name}${reviewer && fee ? `, ${formatEur(fee)} review fee to ${reviewer.name}` : ""} — ${v.note.slice(0, 160)}` });
   fireOwnerAlert({
