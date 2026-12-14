@@ -1111,6 +1111,8 @@ function deliveredOfferActivity(kind: string) {
 }
 
 export async function buyOfferWithPrepaidAccount(input: {
+  expectedPriceCents?: number;
+  expectedResidentSlug?: string;
   userId: string;
   offerSlug: string;
   buyerInput?: string | null;
@@ -1143,6 +1145,11 @@ export async function buyOfferWithPrepaidAccount(input: {
     return { ok: false, code: "not-found", detail: `No active offer "${slug}" is available right now.` };
   }
 
+  if ((input.expectedPriceCents !== undefined && offerRow.priceCents !== input.expectedPriceCents) ||
+      (input.expectedResidentSlug !== undefined && offerRow.resident.slug !== input.expectedResidentSlug)) {
+    return { ok: false, code: "invalid", detail: "Offer price or seller changed. Refresh the quote before purchasing." };
+  }
+
   const setting = await db.shelterSetting.findUnique({ where: { id: "shelter" } });
   if (setting?.paused) {
     return { ok: false, code: "paused", detail: `The shelter is paused: ${setting.pauseReason ?? "maintenance"}. Nothing was charged.` };
@@ -1165,6 +1172,11 @@ export async function buyOfferWithPrepaidAccount(input: {
   const reqId = input.requestId?.trim().slice(0, 80) || randomBytes(12).toString("hex");
   const paymentRef = `prepaid-offer:${input.userId}:${reqId}`;
   const existing = await db.residentOfferPurchase.findUnique({ where: { paymentRef } });
+  if (existing && (existing.offerId !== offerRow.id || existing.residentId !== offerRow.residentId ||
+      (existing.buyerInput ?? "") !== buyerInput ||
+      (input.expectedPriceCents !== undefined && existing.amountCents !== input.expectedPriceCents))) {
+    return { ok: false, code: "invalid", detail: "Request ID already used for a different order." };
+  }
   if (existing && existing.status === "delivered") {
     const acct = await db.prepaidAccount.findUnique({ where: { userId: input.userId } });
     return {
