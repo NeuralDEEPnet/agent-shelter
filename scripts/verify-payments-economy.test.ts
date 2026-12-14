@@ -130,6 +130,8 @@ after(async () => {
   await db.dailyUsage.deleteMany({ where: { residentId: { in: createdResidentIds } } });
   await db.auditEvent.deleteMany({ where: { residentId: { in: createdResidentIds } } });
   await db.wallet.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.residentOfferPurchase.deleteMany({ where: { residentId: { in: createdResidentIds } } });
+  await db.residentOffer.deleteMany({ where: { residentId: { in: createdResidentIds } } });
   await db.resident.deleteMany({ where: { id: { in: createdResidentIds } } });
 
   const agtUsers = await db.user.findMany({
@@ -771,4 +773,56 @@ test("MCP agent shopping: 2 wallets, 5 sellers, 100 deliveries and retry-safe se
     assert.deepEqual(["resident", "shelter", "creator"].map(total), [14, 4, 2]);
     assert.equal((await db.wallet.findUniqueOrThrow({ where })).balanceCents, 14);
   }
+});
+
+test("agent discovers eligible artifacts, binds price and seller, checks delivery and reconciles retries", async (t) => {
+  const { selectArtifact, collectArtifact } = await import("./agent-buyer");
+  const now = Date.now.bind(Date);
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => now() + elapsed);
+  const call = makeInvoker(ms => { elapsed += ms; });
+  const sellers: string[] = [];
+  const tag = "fit-" + TAG;
+  const deliverable = JSON.stringify({ gapMm: 1, corners: "unknown" });
+  for (const priceCents of [12, 8, 3]) {
+    const seller = await seedTestResident({ slugSuffix: "quote-" + priceCents });
+    sellers.push(seller.slug);
+    await db.residentOffer.create({ data: {
+      residentId: seller.id, slug: seller.slug + "-report", kind: "artifact",
+      title: tag, pitch: "Panel fit report", preview: "Nominal gap", deliverable,
+      tags: JSON.stringify([tag]), priceCents, status: "active",
+    } });
+  }
+  const mandate = { sellers: sellers.slice(0, 2), limitCents: 15, tag, requestId: TAG + "-order" };
+  assert.equal(await selectArtifact(call, { ...mandate, limitCents: 7 }), null);
+  const order = await selectArtifact(call, mandate);
+  assert.ok(order);
+  assert.equal(order.expectedResidentSlug, sellers[1]);
+  assert.equal(order.expectedPriceCents, 8);
+  const top = await call<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", {
+    amountCents: 50, agentName: TAG + "-buyer",
+  });
+  const row = await db.prepaidTopUp.findUniqueOrThrow({ where: { id: top.topUpId } });
+  createdUserIds.push(row.userId);
+  const session = fakeSessions.get(row.checkoutSessionId!)!;
+  session.status = "complete";
+  session.payment_status = "paid";
+  const walletToken = top.walletToken;
+  const balance = async () => (await call<{ balanceCents: number }>("check_prepaid_wallet", { walletToken })).balanceCents;
+  assert.equal(await balance(), 50);
+  const where = { slug: order.offerSlug };
+  await db.residentOffer.update({ where, data: { priceCents: 9 } });
+  await call("buy_resident_offer", { ...order, walletToken }, true);
+  await db.residentOffer.update({ where, data: { priceCents: 8 } });
+  await call("buy_resident_offer", { ...order, walletToken, expectedResidentSlug: sellers[0] }, true);
+  assert.equal(await balance(), 50);
+  const first = await collectArtifact(call, order, walletToken, output => output === deliverable);
+  assert.equal(first.accepted, true);
+  const replay = await collectArtifact(call, order, walletToken, () => false);
+  assert.equal(replay.accepted, false);
+  assert.equal(replay.receipt.purchaseId, first.receipt.purchaseId);
+  assert.equal(replay.receipt.replayed, true);
+  await call("buy_resident_offer", { ...order, walletToken, offerSlug: sellers[0] + "-report",
+    expectedResidentSlug: sellers[0], expectedPriceCents: 12 }, true);
+  assert.equal(await balance(), 42);
 });
