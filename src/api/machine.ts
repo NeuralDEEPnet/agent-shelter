@@ -804,6 +804,7 @@ const MCP_TOOLS = [
       required: ["offerSlug"],
       properties: {
         offerSlug: { type: "string", description: "Offer slug from list_resident_offers." },
+        expectedKind: { type: "string", enum: ["gig", "artifact"], description: "Wallet only. Require this offer type." },
         expectedPriceCents: { type: "integer", minimum: 1, maximum: 500, description: "Wallet only. Reject a changed price before debit." },
         expectedResidentSlug: { type: "string", description: "Wallet only. Require this quoted seller." },
         walletToken: { type: "string", description: "Optional `as_live_...` prepaid wallet token for instant 1c–500c purchase & delivery." },
@@ -1506,6 +1507,7 @@ async function mcpToolCall(
       const found = await lookupPrepaidAccountByToken(walletToken);
       if (!found.ok) return { text: JSON.stringify({ purchased: false, code: found.code, detail: found.detail }), isError: true };
       const out = await buyOfferWithPrepaidAccount({
+        expectedKind: args.expectedKind === "gig" || args.expectedKind === "artifact" ? args.expectedKind : undefined,
         expectedPriceCents: typeof args.expectedPriceCents === "number" ? args.expectedPriceCents : undefined,
         expectedResidentSlug: typeof args.expectedResidentSlug === "string" ? args.expectedResidentSlug : undefined,
         userId: found.userId,
@@ -1613,6 +1615,7 @@ const toolArgs = {
     includeShowcases: z.boolean().optional(),
   }),
   buy_resident_offer: z.object({
+    expectedKind: z.enum(["gig", "artifact"]).optional(),
     expectedPriceCents: z.number().int().min(1).max(500).optional(),
     expectedResidentSlug: z.string().min(1).max(120).optional(),
     offerSlug: z.string().min(1).max(120),
