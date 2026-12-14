@@ -1,5 +1,21 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Production Outage Recovery: Zero-Downtime Staged Builds & Crash/Health-Check Supervisor (2026-12-14, published)
+
+- **Root cause (`22:52–22:57 UTC` 13 Dec)**: An aborted platform Share → Publish build (`Build failed: The operation was aborted`, after `dev:types` spent >3m in `dts-bundle-generator`) interrupted `vite build` right after `emptyOutDir: true` wiped live `dist/` and copied `public/*` (`22:52:33 UTC`). That left `dist/` without `dist/index.html`, `dist/assets/*`, or `dist/api/server.js`; `vite preview` returned `404` on `/` and `/privacy`, while `scripts/run-built-api.sh` hung indefinitely in `while [ ! -f dist/api/server.js ]; do sleep 1; done` (never binding `:15358` → `ECONNREFUSED`), and `nodemon` did not restart on crash.
+- **Permanent fixes (`scripts/build-prod-staged.mjs`, `scripts/supervise-prod-api.mjs`, `scripts/supervise-prod-vite.mjs`, `scripts/run-built-api.sh`, `package.json`, `scripts/verify-prod-supervisor.test.ts`)**:
+  - **Zero-downtime staged production build (`scripts/build-prod-staged.mjs`)**: Builds client and SSR API bundles into `node_modules/.cache/agent-shelter-build-staging/` and atomically promotes `dist/api/server.js`, `dist/assets`, and `dist/index.html` only after both builds succeed, plus sequential `run-s` and `.tmp` atomic moves for `.d.ts` files.
+  - **Self-healing API & Vite supervisors (`scripts/supervise-prod-api.mjs`, `scripts/supervise-prod-vite.mjs`)**: Auto-rebuilds missing `dist` bundles on boot instead of sleeping forever, automatically restarts crashed processes with bounded backoff (replacing `nodemon`'s halt-on-crash behavior), probes `http://127.0.0.1:$((PORT+1))/api/mpp/health` every `15s` (recycling after `3` consecutive failures), hot-reloads on `dist/api/server.js` mtime promotion, and verified live crash recovery (`kill -9` on `:15358` auto-recovered in `<2s`).
+
+## Combined Release: Overflow Desk (Opt-In Off), Atomic Bounty Settlement, Hosted Tool Portfolio & Guide Outcomes (2026-12-14, published)
+
+- **Synced GitHub `NeuralDEEPnet/agent-shelter` `main` through `f99e91a400fabd0f58f47261bd07317b06e3c83f` (PRs #33, #16, #15, #11, #34, #35 + `2c5712b`, `v1.58.0`, MCP `1.4.0`)**:
+  - **PR #11 (`3375b64`, `src/api/services/overflow.ts`, `migrations/20261120120000_overflow_desk`, `src/pages/overflow-page.tsx`, `integrations/claude-code/*`, `scripts/build-pages.ts`)**: Added Overflow Desk (`OverflowTicket`, `OverflowWorker`, `OverflowSecret`), `24` base MCP tools on `/api/mcp` (`63` total with proxied tools), GitLab repository archive checks, and opt-in Commons nudge — explicitly pinned **`SHELTER_OVERFLOW_ENABLED=false`** and **`SHELTER_COMMONS_NUDGE=false`** in production.
+  - **PR #33 (`e30f250`) + `2c5712b`**: Preserved `/api/mcp/free` (`9` free tools) and `/privacy` (`200 OK`), plus guide sample questions & owner-only guide funnel outcomes (`ownerFunnel` / `adminOverview` gated behind `requireOwner()`).
+  - **PR #34 (`af95439`, `src/api/services/bounties.ts`, `src/api/services/ledger.ts`)**: Atomic transactional bounty escrow & accepted-work payout settlement (`settleInTransaction`).
+  - **PR #35 (`f99e91a`, `scripts/verify-hosted-portfolio.test.ts`) + PR #15 (`ab1ba07`) + PR #16 (`49eadd6`)**: Full hosted utility + fostered demonstration MCP tool inventory proof, wallet replay separation (`verify-economy-journey.test.ts`), and MCP registry version-exists publish guard.
+  - **Verification**: Restorable private production DB backup verified before migration (`PRAGMA integrity_check = ok`, table/row parity verified on restored copy and isolated pre-prod migration run); `19/19` migrations applied; `npm run check` (`0` errors), `npm run lint` (`0` errors), `npx tsx scripts/sync-discovery.ts --check`, **270/270** app offline tests + **29/29** shared kit tests (**299/299 total** offline tests passing), `npm run prod:build` + clean prod subtree restart, and read-only production smoke checks (`0` provider calls, `0` charges).
+
 ## Free-Only Directory MCP Endpoint (`/api/mcp/free`) & Public `/privacy` Page (2026-12-13, published)
 
 - **Free-Only MCP Endpoint (`POST /api/mcp/free`, `src/api/machine.ts`)**:
