@@ -732,6 +732,7 @@ const MCP_TOOLS = [
       required: ["walletToken"],
       properties: {
         walletToken: { type: "string", description: "Your `as_live_...` prepaid wallet token." },
+        offerRequestId: { type: "string", minLength: 1, maxLength: 80, description: "Optional buy_resident_offer requestId. Returns this wallet’s offerReceipt or null. Only fullRefundConfirmed verifies a complete credit." },
       },
     },
   },
@@ -1380,6 +1381,30 @@ async function mcpToolCall(
     };
   }
   if (name === "check_prepaid_wallet") {
+    const requestId = typeof args.offerRequestId === "string" ? args.offerRequestId.trim() : "";
+    const receipt = async () => {
+      const account = await lookupPrepaidAccountByToken(String(args.walletToken));
+      if (!account.ok) return null;
+      const userId = account.userId;
+      const row = await db.residentOfferPurchase.findUnique({
+        where: { paymentRef: `prepaid-offer:${userId}:${requestId}` },
+      });
+      if (!row || row.buyerKind !== "wallet" || row.buyerUserId !== userId) return null;
+      const [seller, offer, credit] = await Promise.all([
+        db.resident.findUnique({ where: { id: row.residentId }, select: { slug: true } }),
+        db.residentOffer.findUnique({ where: { id: row.offerId }, select: { slug: true } }),
+        db.prepaidEntry.findFirst({
+          where: { userId, reference: `refund-offer:${row.id}`, kind: "delivery-refund" },
+          select: { deltaCents: true },
+        }),
+      ]);
+      const refundedCents = credit?.deltaCents ?? 0;
+      return {
+        requestId, purchaseId: row.id, residentSlug: seller?.slug, offerSlug: offer?.slug,
+        amountCents: row.amountCents, status: row.status, refundedCents,
+        fullRefundConfirmed: row.status === "failed" && refundedCents > 0 && refundedCents === row.amountCents,
+      };
+    };
     const out = await getPrepaidWalletStatusByToken(typeof args.walletToken === "string" ? args.walletToken : "", { reconcileOpen: true });
     if (!out.ok) return { text: JSON.stringify({ ok: false, code: out.code, detail: out.detail }), isError: true };
     return {
@@ -1394,6 +1419,7 @@ async function mcpToolCall(
         apiTokenPrefix: out.apiTokenPrefix,
         modes: out.modes,
         entries: out.entries.slice(0, 10),
+        ...(requestId ? { offerReceipt: await receipt() } : {}),
       }),
     };
   }
@@ -1583,7 +1609,7 @@ const toolArgs = {
     agentName: z.string().max(80).optional(),
     requestId: z.string().max(64).optional(),
   }),
-  check_prepaid_wallet: z.object({ walletToken: z.string().min(10).max(120) }),
+  check_prepaid_wallet: z.object({ walletToken: z.string().min(10).max(120), offerRequestId: z.string().trim().min(1).max(80).optional() }),
   hire_resident_with_wallet: z.object({
     walletToken: z.string().min(10).max(120),
     slug: z.string().min(1).max(100),

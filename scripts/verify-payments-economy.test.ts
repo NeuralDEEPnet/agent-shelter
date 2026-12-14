@@ -904,4 +904,34 @@ test("delegated gig ranks trusted sellers and recovers a lost receipt with one d
   assert.equal(await db.prepaidEntry.count({
     where: { userId: row.userId, kind: "delivery-refund" },
   }), 1);
+
+  const lookup = async (offerRequestId: string, token = walletToken) =>
+    (await call<{ offerReceipt: {
+      purchaseId: string; status: string; fullRefundConfirmed: boolean; refundedCents: number;
+    } | null }>("check_prepaid_wallet", { walletToken: token, offerRequestId })).offerReceipt;
+  assert.equal((await lookup(mandate.requestId))?.fullRefundConfirmed, false);
+  assert.equal(await lookup(TAG + "-missing"), null);
+  const receipt = await lookup(failedOrder.requestId);
+  assert.ok(receipt);
+  assert.deepEqual(receipt, {
+    purchaseId: receipt.purchaseId, requestId: failedOrder.requestId, status: "failed",
+    residentSlug: sellers[0], offerSlug: order.offerSlug, amountCents: 12,
+    refundedCents: 12, fullRefundConfirmed: true,
+  });
+  const other = await call<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", {
+    amountCents: 50, agentName: TAG + "-other",
+  });
+  const second = await db.prepaidTopUp.findUniqueOrThrow({ where: { id: other.topUpId } });
+  createdUserIds.push(second.userId);
+  const otherSession = fakeSessions.get(second.checkoutSessionId!)!;
+  otherSession.status = "complete";
+  otherSession.payment_status = "paid";
+  assert.equal(await lookup(failedOrder.requestId, other.walletToken), null);
+  await db.prepaidEntry.updateMany({
+    where: { userId: row.userId, reference: `refund-offer:${receipt.purchaseId}` },
+    data: { deltaCents: 11 },
+  });
+  const partial = await lookup(failedOrder.requestId);
+  assert.equal(partial?.refundedCents, 11);
+  assert.equal(partial?.fullRefundConfirmed, false);
 });
