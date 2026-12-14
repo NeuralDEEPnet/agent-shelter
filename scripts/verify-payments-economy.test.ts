@@ -667,6 +667,8 @@ test("6. Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mp
   }
 });
 
+// The MCP limiter is shared by this suite. Keep simulated time monotonic across tests.
+let elapsed = 0;
 const makeInvoker = (advanceClock?: (ms: number) => void, router = app) => async <T>(name: string, args: Record<string, unknown>, refused = false) => {
   const send = () => router.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
@@ -717,7 +719,6 @@ test("MCP checkout and wallet: fake funding, one debit, identical replay and cha
 
 test("MCP agent shopping: 2 wallets, 5 sellers, 100 deliveries and retry-safe settlement", async (t) => {
   const now = Date.now.bind(Date);
-  let elapsed = 0;
   t.mock.method(Date, "now", () => now() + elapsed);
   const invoke = makeInvoker(ms => { elapsed += ms; });
   const sellers = [];
@@ -778,7 +779,6 @@ test("MCP agent shopping: 2 wallets, 5 sellers, 100 deliveries and retry-safe se
 test("agent discovers eligible artifacts, binds price and seller, checks delivery and reconciles retries", async (t) => {
   const { selectArtifact, collectArtifact } = await import("./agent-buyer");
   const now = Date.now.bind(Date);
-  let elapsed = 0;
   t.mock.method(Date, "now", () => now() + elapsed);
   const call = makeInvoker(ms => { elapsed += ms; });
   const sellers: string[] = [];
@@ -830,7 +830,6 @@ test("agent discovers eligible artifacts, binds price and seller, checks deliver
 test("delegated gig ranks trusted sellers and recovers a lost receipt with one debit", async (t) => {
   const { selectGig, collectGig } = await import("./agent-buyer");
   const now = Date.now.bind(Date);
-  let elapsed = 0;
   t.mock.method(Date, "now", () => now() + elapsed);
   const call = makeInvoker(ms => { elapsed += ms; });
   const sellers: string[] = [];
