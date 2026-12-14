@@ -804,6 +804,8 @@ const MCP_TOOLS = [
       required: ["offerSlug"],
       properties: {
         offerSlug: { type: "string", description: "Offer slug from list_resident_offers." },
+        expectedPriceCents: { type: "integer", minimum: 1, maximum: 500, description: "Wallet only. Reject a changed price before debit." },
+        expectedResidentSlug: { type: "string", description: "Wallet only. Require this quoted seller." },
         walletToken: { type: "string", description: "Optional `as_live_...` prepaid wallet token for instant 1c–500c purchase & delivery." },
         input: { type: "string", maxLength: 1600, description: "Customer input payload (required when buying an executable `gig`)." },
         requestId: { type: "string", maxLength: 64 },
@@ -1504,6 +1506,8 @@ async function mcpToolCall(
       const found = await lookupPrepaidAccountByToken(walletToken);
       if (!found.ok) return { text: JSON.stringify({ purchased: false, code: found.code, detail: found.detail }), isError: true };
       const out = await buyOfferWithPrepaidAccount({
+        expectedPriceCents: typeof args.expectedPriceCents === "number" ? args.expectedPriceCents : undefined,
+        expectedResidentSlug: typeof args.expectedResidentSlug === "string" ? args.expectedResidentSlug : undefined,
         userId: found.userId,
         offerSlug,
         buyerInput,
@@ -1609,6 +1613,8 @@ const toolArgs = {
     includeShowcases: z.boolean().optional(),
   }),
   buy_resident_offer: z.object({
+    expectedPriceCents: z.number().int().min(1).max(500).optional(),
+    expectedResidentSlug: z.string().min(1).max(120).optional(),
     offerSlug: z.string().min(1).max(120),
     walletToken: z.string().min(10).max(120).optional(),
     input: z.string().max(1600).optional(),
