@@ -1111,6 +1111,7 @@ function deliveredOfferActivity(kind: string) {
 }
 
 export async function buyOfferWithPrepaidAccount(input: {
+  expectedKind?: OfferKind;
   expectedPriceCents?: number;
   expectedResidentSlug?: string;
   userId: string;
@@ -1145,9 +1146,10 @@ export async function buyOfferWithPrepaidAccount(input: {
     return { ok: false, code: "not-found", detail: `No active offer "${slug}" is available right now.` };
   }
 
-  if ((input.expectedPriceCents !== undefined && offerRow.priceCents !== input.expectedPriceCents) ||
+  if ((input.expectedKind !== undefined && input.expectedKind !== offerRow.kind) ||
+      (input.expectedPriceCents !== undefined && offerRow.priceCents !== input.expectedPriceCents) ||
       (input.expectedResidentSlug !== undefined && offerRow.resident.slug !== input.expectedResidentSlug)) {
-    return { ok: false, code: "invalid", detail: "Offer price or seller changed. Refresh the quote before purchasing." };
+    return { ok: false, code: "invalid", detail: "Offer kind, price or seller changed. Refresh the quote before purchasing." };
   }
 
   const setting = await db.shelterSetting.findUnique({ where: { id: "shelter" } });
@@ -1190,6 +1192,10 @@ export async function buyOfferWithPrepaidAccount(input: {
       toolUsed: existing.toolUsed,
       replayed: true,
     };
+  }
+
+  if (existing) {
+    return { ok: false, code: "failed", detail: "Order already recorded. Check its status before placing another order." };
   }
 
   const priceCents = offerRow.priceCents;
