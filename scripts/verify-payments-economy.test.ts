@@ -826,3 +826,65 @@ test("agent discovers eligible artifacts, binds price and seller, checks deliver
     expectedResidentSlug: sellers[0], expectedPriceCents: 12 }, true);
   assert.equal(await balance(), 42);
 });
+
+test("delegated gig ranks trusted sellers and recovers a lost receipt with one debit", async (t) => {
+  const { selectGig, collectGig } = await import("./agent-buyer");
+  const now = Date.now.bind(Date);
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => now() + elapsed);
+  const call = makeInvoker(ms => { elapsed += ms; });
+  const sellers: string[] = [];
+  const tag = "gig-" + TAG;
+  const deliverable = "Check the supplied panel dimensions.";
+  for (const priceCents of [12, 8, 3]) {
+    const seller = await seedTestResident({ slugSuffix: "svc-" + priceCents });
+    sellers.push(seller.slug);
+    await db.residentOffer.create({ data: {
+      residentId: seller.id, slug: seller.slug + "-report", kind: "gig",
+      title: tag, pitch: "Panel fit report", preview: "Nominal gap", deliverable,
+      tags: JSON.stringify([tag]), priceCents, status: "active",
+    } });
+  }
+  const mandate = { sellers: sellers.slice(0, 2), limitCents: 15, tag, requestId: TAG + "-service" };
+  const ratings = new Map([[sellers[0]!, 95], [sellers[1]!, 80], [sellers[2]!, 100]]);
+  const brief = "Check a 94 mm bezel in a 96 mm opening.";
+  assert.equal(await selectGig(call, { ...mandate, limitCents: 7 }, brief, ratings), null);
+  const cheaper = await selectGig(call, { ...mandate, limitCents: 10 }, brief, ratings);
+  assert.equal(cheaper?.expectedPriceCents, 8);
+  const order = await selectGig(call, mandate, brief, ratings);
+  assert.ok(order);
+  assert.equal(order.expectedResidentSlug, sellers[0]);
+  assert.equal(order.expectedPriceCents, 12);
+  const top = await call<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", {
+    amountCents: 50, agentName: TAG + "-buyer",
+  });
+  const row = await db.prepaidTopUp.findUniqueOrThrow({ where: { id: top.topUpId } });
+  createdUserIds.push(row.userId);
+  const session = fakeSessions.get(row.checkoutSessionId!)!;
+  session.status = "complete";
+  session.payment_status = "paid";
+  const walletToken = top.walletToken;
+  const balance = async () => (await call<{ balanceCents: number }>("check_prepaid_wallet", { walletToken })).balanceCents;
+  assert.equal(await balance(), 50);
+  await call("buy_resident_offer", { ...order, expectedKind: "artifact", walletToken }, true);
+  assert.equal(await balance(), 50);
+  let attempts = 0;
+  const unreliable = async <T>(name: string, args: Record<string, unknown>) => {
+    const reply = await call<T>(name, args);
+    if (++attempts === 1) throw Object.assign(new Error("Lost response"), { name: "TimeoutError" });
+    return reply;
+  };
+  const recovered = await collectGig(unreliable, order, walletToken, output => output.includes("Machine stub"));
+  assert.equal(recovered.accepted, true);
+  assert.equal(recovered.receipt.replayed, true);
+  assert.equal(attempts, 2);
+  assert.equal(await balance(), 38);
+  await call("buy_resident_offer", { ...order, input: "Changed brief", walletToken }, true);
+  const review = await collectGig(call, order, walletToken, () => false);
+  assert.equal(review.accepted, false);
+  assert.equal(await balance(), 38);
+  const purchases = await db.residentOfferPurchase.findMany({ where: { buyerUserId: row.userId } });
+  assert.equal(purchases.length, 1);
+  assert.equal(purchases[0]?.buyerInput, brief);
+  assert.equal(purchases[0]?.status, "delivered");
+});
