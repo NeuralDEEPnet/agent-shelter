@@ -667,8 +667,8 @@ test("6. Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mp
   }
 });
 
-const makeInvoker = (advanceClock?: (ms: number) => void) => async <T>(name: string, args: Record<string, unknown>, refused = false) => {
-  const send = () => app.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
+const makeInvoker = (advanceClock?: (ms: number) => void, router = app) => async <T>(name: string, args: Record<string, unknown>, refused = false) => {
+  const send = () => router.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
   let response = await send();
   if (response.status === 429 && advanceClock) {
@@ -887,4 +887,22 @@ test("delegated gig ranks trusted sellers and recovers a lost receipt with one d
   assert.equal(purchases.length, 1);
   assert.equal(purchases[0]?.buyerInput, brief);
   assert.equal(purchases[0]?.status, "delivered");
+
+  const unavailable = machineRoutes({
+    enqueueScreen: () => undefined,
+    runtime: { modelAvailable: () => false, complete: (async () => { throw new Error("offline"); }) as never },
+  });
+  const failedCall = makeInvoker(ms => { elapsed += ms; }, unavailable);
+  const failedOrder = { ...order, walletToken, requestId: TAG + "-unavailable" };
+  await failedCall("buy_resident_offer", failedOrder, true);
+  await call("buy_resident_offer", failedOrder, true);
+  const account = await db.prepaidAccount.findUniqueOrThrow({ where: { userId: row.userId } });
+  assert.equal(account.balanceCents, 38);
+  assert.equal(account.heldCents, 0);
+  assert.equal(await db.residentOfferPurchase.count({
+    where: { buyerUserId: row.userId, status: "failed" },
+  }), 1);
+  assert.equal(await db.prepaidEntry.count({
+    where: { userId: row.userId, kind: "delivery-refund" },
+  }), 1);
 });
