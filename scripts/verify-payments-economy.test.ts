@@ -665,15 +665,24 @@ test("6. Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mp
   }
 });
 
-const invoke = async <T>(name: string, args: Record<string, unknown>, refused = false) => {
-  const response = await app.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
+const makeInvoker = (advanceClock?: (ms: number) => void) => async <T>(name: string, args: Record<string, unknown>, refused = false) => {
+  const send = () => app.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+  let response = await send();
+  if (response.status === 429 && advanceClock) {
+    const seconds = Number(response.headers.get("retry-after"));
+    assert.ok(seconds > 0 && seconds <= 60);
+    advanceClock(seconds * 1000 + 1);
+    response = await send();
+  }
+  assert.equal(response.status, 200, name);
   const envelope = await response.json() as { result: { isError: boolean; content: { text: string }[] } };
   assert.equal(envelope.result.isError, refused, name);
   return JSON.parse(envelope.result.content[0]!.text) as T;
 };
 
 test("MCP checkout and wallet: fake funding, one debit, identical replay and changed-payload refusal", async () => {
+  const invoke = makeInvoker();
   const resident = await seedTestResident({ slugSuffix: "mcp-roundtrip", hirePriceCents: 100 });
   const top = await invoke<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", { amountCents: 100, agentName: TAG + "-journey" });
   const row = await db.prepaidTopUp.findUniqueOrThrow({ where: { id: top.topUpId } });
@@ -704,7 +713,11 @@ test("MCP checkout and wallet: fake funding, one debit, identical replay and cha
   assert.equal(await balance(), 99);
 });
 
-test("MCP agent shopping: 2 wallets, 5 sellers, 100 deliveries and retry-safe settlement", async () => {
+test("MCP agent shopping: 2 wallets, 5 sellers, 100 deliveries and retry-safe settlement", async (t) => {
+  const now = Date.now.bind(Date);
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => now() + elapsed);
+  const invoke = makeInvoker(ms => { elapsed += ms; });
   const sellers = [];
   for (let i = 0; i < 5; i++) {
     sellers.push(await seedTestResident({ slugSuffix: TAG.slice(-4) + "-shop-" + i, hirePriceCents: 100 }));
