@@ -665,15 +665,16 @@ test("6. Stripe Agentic Commerce Delegated Checkout Hooks (`GET` & `POST /api/mp
   }
 });
 
+const invoke = async <T>(name: string, args: Record<string, unknown>, refused = false) => {
+  const response = await app.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+  const envelope = await response.json() as { result: { isError: boolean; content: { text: string }[] } };
+  assert.equal(envelope.result.isError, refused, name);
+  return JSON.parse(envelope.result.content[0]!.text) as T;
+};
+
 test("MCP checkout and wallet: fake funding, one debit, identical replay and changed-payload refusal", async () => {
   const resident = await seedTestResident({ slugSuffix: "mcp-roundtrip", hirePriceCents: 100 });
-  const invoke = async <T>(name: string, args: Record<string, unknown>, refused = false) => {
-    const response = await app.request(PATHS.mcp, { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
-    const envelope = await response.json() as { result: { isError: boolean; content: { text: string }[] } };
-    assert.equal(envelope.result.isError, refused, name);
-    return JSON.parse(envelope.result.content[0]!.text) as T;
-  };
   const top = await invoke<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", { amountCents: 100, agentName: TAG + "-journey" });
   const row = await db.prepaidTopUp.findUniqueOrThrow({ where: { id: top.topUpId } });
   createdUserIds.push(row.userId);
@@ -701,4 +702,60 @@ test("MCP checkout and wallet: fake funding, one debit, identical replay and cha
   const checkout = await invoke<{ checkoutSessionId: string }>("checkout_sponsor_or_hire", { kind: "hire", slug: resident.slug, question: request.question });
   assert.equal(fakeSessions.get(checkout.checkoutSessionId)?.payment_status, "unpaid");
   assert.equal(await balance(), 99);
+});
+
+test("MCP agent shopping: 2 wallets, 5 sellers, 100 deliveries and retry-safe settlement", async () => {
+  const sellers = [];
+  for (let i = 0; i < 5; i++) {
+    sellers.push(await seedTestResident({ slugSuffix: TAG.slice(-4) + "-shop-" + i, hirePriceCents: 100 }));
+  }
+  type Reply = { answer: string; paid: { replayed: boolean; chargedCents: number } };
+  const hire = "hire_resident_with_wallet";
+  const sales = () => db.funnelEvent.count({ where: { event: "hire", door: "mcp", outcome: "paid" } });
+  const beforeSales = await sales();
+  const tokens = new Set<string>();
+  for (const buyer of ["planner", "reviewer"]) {
+    const top = await invoke<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", {
+      amountCents: 50, agentName: TAG + "-" + buyer,
+    });
+    const row = await db.prepaidTopUp.findUniqueOrThrow({ where: { id: top.topUpId } });
+    createdUserIds.push(row.userId);
+    const session = fakeSessions.get(row.checkoutSessionId!)!;
+    assert.equal(session.amount_total, 50);
+    session.status = "complete";
+    session.payment_status = "paid";
+    const walletToken = top.walletToken;
+    tokens.add(walletToken);
+    const balance = async () => (await invoke<{ balanceCents: number }>("check_prepaid_wallet", { walletToken })).balanceCents;
+    assert.equal(await balance(), 50);
+    for (let i = 0; i < 50; i++) {
+      const request = {
+        walletToken, slug: sellers[i % sellers.length]!.slug, mode: "micro",
+        question: "Check panel clearance for " + buyer + " job " + i,
+        requestId: TAG + "-" + buyer + "-" + i,
+      };
+      const order = await invoke<Reply>(hire, request);
+      assert.ok(order.answer.trim());
+      assert.equal(order.paid.chargedCents, 1);
+      assert.equal(order.paid.replayed, false);
+      if (i < 5) {
+        const retry = await invoke<Reply>(hire, request);
+        assert.equal(retry.paid.replayed, true);
+        assert.equal(retry.answer, order.answer);
+      }
+    }
+    assert.equal(await balance(), 0);
+    await invoke(hire, { walletToken, slug: sellers[0]!.slug, mode: "micro",
+      question: "Check another panel", requestId: TAG + "-" + buyer + "-over" }, true);
+    assert.equal(await balance(), 0);
+  }
+  assert.equal(tokens.size, 2);
+  assert.equal(await sales(), beforeSales + 100);
+  for (const seller of sellers) {
+    const where = { residentId: seller.id };
+    const ledger = await db.ledgerEntry.findMany({ where });
+    const total = (party: string) => ledger.filter(row => row.party === party).reduce((sum, row) => sum + row.amountCents, 0);
+    assert.deepEqual(["resident", "shelter", "creator"].map(total), [14, 4, 2]);
+    assert.equal((await db.wallet.findUniqueOrThrow({ where })).balanceCents, 14);
+  }
 });
