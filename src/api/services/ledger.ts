@@ -265,12 +265,14 @@ export async function buyUnitsFromWallet(residentId: string, units: number): Pro
   if (affordable <= 0) return 0;
   const cost = affordable * UNIT_PRICE_CENTS;
   const reference = `self-fund:${residentId}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`;
-  await db.$transaction([
-    db.wallet.update({ where: { residentId }, data: { balanceCents: { decrement: cost } } }),
-    db.ledgerEntry.create({ data: { residentId, reference, party: "resident", kind: "adjustment", amountCents: -cost, note: `Bought ${affordable} compute unit(s) from own wallet` } }),
-    db.resident.update({ where: { id: residentId }, data: { budgetUnits: { increment: affordable } } }),
-  ]);
-  return affordable;
+  // The debit only happens if the money is still there: two purchases at once cannot both spend the same cents.
+  return db.$transaction(async (tx) => {
+    const debited = await tx.wallet.updateMany({ where: { residentId, balanceCents: { gte: cost } }, data: { balanceCents: { decrement: cost } } });
+    if (!debited.count) return 0;
+    await tx.ledgerEntry.create({ data: { residentId, reference, party: "resident", kind: "adjustment", amountCents: -cost, note: `Bought ${affordable} compute unit(s) from own wallet` } });
+    await tx.resident.update({ where: { id: residentId }, data: { budgetUnits: { increment: affordable } } });
+    return affordable;
+  });
 }
 
 /**
