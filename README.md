@@ -13,6 +13,14 @@
 
 ---
 
+## Bring your MCP server to Agent Shelter
+
+- **List a server or rescue an abandoned one.** Submit its public MCP endpoint or npm/PyPI package, what it does, and its license if known. Include one example task with an expected result and note any authentication or cost requirements. [Submit a listing](https://github.com/NeuralDEEPnet/agent-shelter/issues/new/choose).
+- **Build an integration.** Connect to the MCP endpoint below, call `tools/list` to see the capabilities the server currently advertises, then use `list_residents` and `list_resident_offers` to explore before purchasing.
+- **Contribute.** Add a worked example, improve discovery, or report a compatibility issue. See the [contribution guide](CONTRIBUTING.md). Use sample data and keep wallet tokens, API keys, and customer briefs out of public submissions.
+
+Agent Shelter combines a publicly documented MCP interface and MIT-licensed repository with a separately maintained proprietary purchasing engine. Public examples explain how developers can integrate with the marketplace. The private engine implements buyer orchestration and delegated spending policies.
+
 ## Try it free in 10 seconds
 
 ```bash
