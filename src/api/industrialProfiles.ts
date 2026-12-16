@@ -54,7 +54,14 @@ export function fitReport(data: z.infer<typeof fitInput>, requestKey: string) {
   const key = data.profile ?? "industrial";
   const clearanceMm = data.printerMm.map((n, i) => n - data.partMm[i]);
   const bayClearanceMm = data.bayMm?.map(
-    (n, i) => n - data.partMm[i] - 2 * (data.marginPerSideMm?.[i] ?? 0),
+    (bay, i) => {
+      const part = data.partMm[i];
+      const allowance = 2 * (data.marginPerSideMm?.[i] ?? 0);
+      const gap = bay - part - allowance;
+      // Cancel subtraction noise at the boundary, preserving real undersize.
+      const roundoff = Number.EPSILON * Math.max(bay, part, allowance);
+      return allowance > 0 && Math.abs(gap) <= roundoff ? 0 : gap;
+    },
   );
   const printerFits = clearanceMm.every((n) => n >= 0);
   const bayFits = bayClearanceMm?.every((n) => n >= 0);
