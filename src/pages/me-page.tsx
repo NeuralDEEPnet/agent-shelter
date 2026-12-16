@@ -1,3 +1,4 @@
+import { paid } from "../paidAds";
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
 import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
@@ -434,9 +435,10 @@ export function PayReturnPage({
 
   useEffect(() => {
     if (topupQ.data?.ok && topupQ.data.data.status === "credited") {
+      if (id) void paid({ id, amount: topupQ.data.data.amountCents, currency: "EUR" });
       qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
     }
-  }, [topupQ.data, qc]);
+  }, [topupQ.data, qc, id]);
 
   if (kind === "hire") {
     const view = hireQ.data ? unwrap(hireQ.data) : null;
@@ -712,3 +714,4 @@ function Block({ title, lines }: { title: string; lines: string[] }) {
     </section>
   );
 }
+import { paid } from "../paidAds";
