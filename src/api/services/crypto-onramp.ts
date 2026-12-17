@@ -270,6 +270,9 @@ export async function createOnrampSession(
 export type OnrampWebhookOutcome = { status: 200 | 400 | 503; outcome: "applied" | "ignored" | "duplicate" | "rejected"; detail: string };
 
 const KNOWN_STATUSES = new Set(["initialized", "rejected", "requires_payment", "fulfillment_processing", "fulfillment_complete"]);
+/** Forward order of onramp statuses; the two terminal ones share the top rank so neither replaces the other. */
+const ONRAMP_RANK: Record<string, number> = { initialized: 0, requires_payment: 1, fulfillment_processing: 2, fulfillment_complete: 3, rejected: 3 };
+const ONRAMP_ORDER = Object.keys(ONRAMP_RANK);
 
 /**
  * `crypto.onramp_session.updated`, signed with STRIPE_ONRAMP_WEBHOOK_SECRET.
@@ -314,18 +317,26 @@ export async function handleOnrampWebhook(
   }
   const row = await db.onrampSession.findUnique({ where: { id } });
   if (!row) return record("ignored", `unknown onramp session ${id}`);
-  if (!KNOWN_STATUSES.has(status)) console.warn(`[onramp] unrecognised onramp status "${status}" for ${id}`);
+  if (!KNOWN_STATUSES.has(status)) {
+    console.warn(`[onramp] unrecognised onramp status "${status}" for ${id}`);
+    return record("ignored", `unrecognised status ${status}`);
+  }
 
   const td = (obj.transaction_details ?? {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === "string" && v.length <= 64 ? v : null);
-  await db.onrampSession.update({
-    where: { id },
+  // Stripe doesn't guarantee event order: only move forward, never out of a terminal state.
+  const earlier = ONRAMP_ORDER.filter((s) => (ONRAMP_RANK[s] ?? 0) < (ONRAMP_RANK[status] ?? 0));
+  const terminal = status === "fulfillment_complete" || status === "rejected";
+  const moved = await db.onrampSession.updateMany({
+    where: { id, status: { in: earlier } },
     data: {
       status,
       destinationAmount: str(td.destination_amount) ?? row.destinationAmount,
       sourceTotal: str(td.source_amount) ?? row.sourceTotal,
+      ...(terminal ? { finishedAt: new Date() } : {}),
     },
   });
+  if (moved.count === 0) return record("ignored", `stale or out-of-order: ${status} after ${row.status}`);
   console.log(`[onramp] session ${id}: ${row.status} → ${status}`);
   return record("applied", `${row.status} → ${status}`);
 }

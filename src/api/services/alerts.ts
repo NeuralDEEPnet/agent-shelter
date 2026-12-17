@@ -548,7 +548,8 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     hibernating,
     walletAgg,
     callsInWindow,
-    onrampByStatus,
+    onrampOpenedCount,
+    onrampFinishedByStatus,
   ] = await Promise.all([
     db.resident.findMany({
       where: { status: { in: ["screened", "submitted"] } },
@@ -601,13 +602,14 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     db.resident.count({ where: { status: "hibernated" } }),
     db.wallet.aggregate({ _sum: { balanceCents: true } }),
     db.hireCall.count({ where: { createdAt: { gte: since }, outcome: "ok" } }),
-    db.onrampSession.groupBy({ by: ["status"], where: { createdAt: { gte: since } }, _count: { _all: true } }),
+    db.onrampSession.count({ where: { createdAt: { gte: since } } }),
+    db.onrampSession.groupBy({ by: ["status"], where: { finishedAt: { gte: since } }, _count: { _all: true } }),
   ]);
-  const onrampCount = (status?: string) =>
-    onrampByStatus.filter((r) => !status || r.status === status).reduce((sum, r) => sum + r._count._all, 0);
-  const onrampOpened = onrampCount();
-  const onrampCompleted = onrampCount("fulfillment_complete");
-  const onrampRejected = onrampCount("rejected");
+  // Openings count by creation time; outcomes by when they happened, so a session opened before the window still counts.
+  const onrampFinished = (status: string) => onrampFinishedByStatus.find((r) => r.status === status)?._count._all ?? 0;
+  const onrampOpened = onrampOpenedCount;
+  const onrampCompleted = onrampFinished("fulfillment_complete");
+  const onrampRejected = onrampFinished("rejected");
 
   const payoutResidentMap = new Map<string, string>();
   if (pendingPayouts.length > 0) {
@@ -689,7 +691,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   }
   lines.push(`• Paid wallet / hire / top-up movements: ${paidMovements} (${formatEur(paidGrossCents)})`);
   lines.push(`• Resident turns answered (${mode === "weekly" ? "7d" : "24h"}): ${callsInWindow}`);
-  if (onrampOpened > 0) {
+  if (onrampOpened + onrampCompleted + onrampRejected > 0) {
     lines.push(`• Crypto onramp (Stripe test mode): ${onrampOpened} opened · ${onrampCompleted} delivered · ${onrampRejected} rejected → ${origin}/admin#onramp`);
   }
   lines.push("");

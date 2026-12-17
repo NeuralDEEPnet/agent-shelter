@@ -12,7 +12,9 @@ CREATE TABLE "OnrampSession" (
   "walletHint" TEXT,
   "callerHash" TEXT NOT NULL,
   "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "updatedAt" DATETIME NOT NULL
+  "updatedAt" DATETIME NOT NULL,
+  "finishedAt" DATETIME
 );
 CREATE INDEX "OnrampSession_callerHash_createdAt_idx" ON "OnrampSession"("callerHash", "createdAt");
 CREATE INDEX "OnrampSession_createdAt_idx" ON "OnrampSession"("createdAt");
+CREATE INDEX "OnrampSession_finishedAt_idx" ON "OnrampSession"("finishedAt");

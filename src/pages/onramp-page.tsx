@@ -37,7 +37,7 @@ function loadScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const el = existing ?? document.createElement("script");
     el.addEventListener("load", () => { el.dataset.loaded = "true"; resolve(); }, { once: true });
-    el.addEventListener("error", () => reject(new Error(`Could not load ${src}`)), { once: true });
+    el.addEventListener("error", () => { el.remove(); reject(new Error(`Could not load ${src}. Please try again.`)); }, { once: true });
     if (!existing) { el.src = src; el.async = true; document.head.appendChild(el); }
   });
 }

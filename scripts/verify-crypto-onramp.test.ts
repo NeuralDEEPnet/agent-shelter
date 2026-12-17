@@ -182,7 +182,7 @@ test("owner notes: live-mode session and Stripe switching the onramp off send on
 
     const ok = await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([]) });
     assert.ok(ok.ok);
-    await db.onrampSession.update({ where: { id: ok.sessionId }, data: { status: "fulfillment_complete" } });
+    await db.onrampSession.update({ where: { id: ok.sessionId }, data: { status: "fulfillment_complete", finishedAt: new Date() } });
     const preview = await alerts.previewOwnerSummaryDigest();
     assert.equal(preview.counts.onrampOpened, 1);
     assert.equal(preview.counts.onrampCompleted, 1);
@@ -214,4 +214,29 @@ test("MCP crypto_onramp_link builds a pre-filled /onramp link for a person, mint
   assert.ok(bad.isError);
   const tooMuch = await call({ amountEur: 900 });
   assert.ok(tooMuch.isError, "suggested amount above the shelter cap is refused");
+});
+
+test("webhook order: a late earlier status never undoes a terminal one; outcomes count by when they finished", async () => {
+  await db.onrampSession.deleteMany();
+  const created = await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([]) });
+  assert.ok(created.ok);
+  const send = (status: string) => {
+    const body = JSON.stringify({ id: `evt_${status}_${Date.now()}_${Math.random()}`, type: "crypto.onramp_session.updated", livemode: false, data: { object: { id: created.sessionId, livemode: false, status } } });
+    return handleOnrampWebhook(body, signForTest(body, cfg.webhookSecret!), { cfg });
+  };
+  assert.equal((await send("requires_payment")).outcome, "applied");
+  assert.equal((await send("fulfillment_complete")).outcome, "applied");
+  assert.equal((await send("fulfillment_processing")).outcome, "ignored", "late processing after complete");
+  assert.equal((await send("rejected")).outcome, "ignored", "one terminal state never replaces another");
+  assert.equal((await send("something_new")).outcome, "ignored");
+  const row = await db.onrampSession.findUniqueOrThrow({ where: { id: created.sessionId } });
+  assert.equal(row.status, "fulfillment_complete");
+  assert.ok(row.finishedAt);
+
+  // Opened two days ago, finished now: counts as delivered in today's digest, not as opened.
+  await db.onrampSession.update({ where: { id: created.sessionId }, data: { createdAt: new Date(Date.now() - 2 * 86_400_000) } });
+  const alerts = await import("../src/api/services/alerts");
+  const preview = await alerts.previewOwnerSummaryDigest();
+  assert.equal(preview.counts.onrampOpened, 0);
+  assert.equal(preview.counts.onrampCompleted, 1);
 });
