@@ -33,6 +33,7 @@ export function DesignEmployee({ liveSlugs, freeEnabled }: { liveSlugs: string[]
         <span className="text-sm text-muted-foreground">{employees.filter(role => liveSlugs.includes(role.slug)).length} of 7 residents listed live</span>
       </div>
       <p className="mt-2 text-sm text-muted-foreground">Give them a task. Review the work. Build your team. Free trials use Shelter's daily question allowance.</p>
+      <p className="mt-3 text-sm">Your permanent workforce lives in AiBeing. <a className="text-primary underline underline-offset-4" href="https://aibeing.me/#/work" target="_blank" rel="noopener noreferrer">Manage your AI employees in AiBeing</a>. Shelter is where you discover and try specialists.</p>
       <div role="group" aria-label="Choose an AI employee" className="my-5 grid grid-cols-2 gap-2 md:grid-cols-4">
         {employees.map(role => {
           const ready = freeEnabled && liveSlugs.includes(role.slug);
