@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { askEmployee, employees, type Employee, type EmployeeId } from "@/lib/design-assignment";
 import { clearProject, handoffDraft, readProject, saveProject, type Draft, type Project } from "@/lib/workforce-project";
+import { AccountProjectControls } from "@/components/shelter/account-project-controls";
 
 const button = "min-h-11 rounded-lg border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50";
 const field = "mt-2 block w-full rounded-lg border border-border bg-background p-3 text-base";
@@ -65,6 +66,7 @@ function EmployeeAssignment({ role, available, saved, refreshSaved, updateState,
   const [accepted, setAccepted] = useState(false);
   const [handoffTarget, setHandoffTarget] = useState<EmployeeId | "">("");
   const [busy, setBusy] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
@@ -77,11 +79,18 @@ function EmployeeAssignment({ role, available, saved, refreshSaved, updateState,
     try { saveProject(window.localStorage, role.id, project); refreshSaved(); setNotice("Saved on this device. Restore it when you return."); }
     catch { setNotice("Could not save on this device. Copy your work instead."); }
   }
+  const applyRestored = useCallback((previous: Project) => {
+    setBrief(previous.brief); setChanges(previous.changes); setDraft(previous.draft); setAccepted(previous.accepted);
+  }, []);
+  const closeAccountProject = useCallback(() => {
+    pending.current?.abort();
+    setBrief("");setDraft(null);setChanges("");setAccepted(false);setNotice("Account project closed on sign-out. Restore it after signing in.");
+  }, []);
   function restore() {
     try {
       const previous = readProject(window.localStorage, role.id);
       if (!previous) { setNotice("No valid saved project on this device."); refreshSaved(); return; }
-      setBrief(previous.brief); setChanges(previous.changes); setDraft(previous.draft); setAccepted(previous.accepted);
+      applyRestored(previous);
       setNotice("Saved project restored.");
     } catch { setNotice("Could not restore the saved project."); }
   }
@@ -91,7 +100,7 @@ function EmployeeAssignment({ role, available, saved, refreshSaved, updateState,
   }
 
   async function submit() {
-    if (!available || pending.current || accepted || !brief.trim() || (draft && !changes.trim())) return;
+    if (!available || pending.current || accountBusy || accepted || !brief.trim() || (draft && !changes.trim())) return;
     const controller = new AbortController();
     pending.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 60000);
@@ -121,19 +130,20 @@ function EmployeeAssignment({ role, available, saved, refreshSaved, updateState,
       <div className="mt-4 rounded-lg border border-border p-3">
         <p className="text-sm">Continue later on this device. Saving stores the brief and latest result in this browser without encryption. Use non-confidential work and avoid shared devices. Saved work is separate from the account wallet.</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <button type="button" className={button} disabled={busy || !brief.trim()} onClick={save}>{saved ? "Replace saved project" : "Save on this device"}</button>
-          <button type="button" className={button} disabled={busy || !saved || !!brief || !!draft} onClick={restore}>Restore saved project</button>
-          {saved && <button type="button" className={button} disabled={busy} onClick={clearSaved}>Remove saved copy</button>}
-          {!!brief && saved && <button type="button" className={button} disabled={busy} onClick={() => {setBrief(""); setDraft(null); setChanges(""); setAccepted(false); setNotice("Open draft cleared. Restore the saved copy if needed.");}}>Clear open draft</button>}
+          <button type="button" className={button} disabled={busy || accountBusy || !brief.trim()} onClick={save}>{saved ? "Replace saved project" : "Save on this device"}</button>
+          <button type="button" className={button} disabled={busy || accountBusy || !saved || !!brief || !!draft} onClick={restore}>Restore saved project</button>
+          {saved && <button type="button" className={button} disabled={busy || accountBusy} onClick={clearSaved}>Remove saved copy</button>}
+          {!!brief && saved && <button type="button" className={button} disabled={busy || accountBusy} onClick={() => {setBrief(""); setDraft(null); setChanges(""); setAccepted(false); setNotice("Open draft cleared. Restore the saved copy if needed.");}}>Clear open draft</button>}
         </div>
       </div>
+      <AccountProjectControls role={role.id} project={project} busy={busy} onRestore={applyRestored} onBusyChange={setAccountBusy} onAccountExit={closeAccountProject} />
       {handoff && <div className="mt-4 rounded-lg border border-primary/30 p-3">
         <label className="text-sm font-semibold">Handoff draft · edit before assigning
           <textarea className={field} rows={5} value={handoff} onChange={event => editHandoff(event.target.value)} />
         </label>
         <p className="text-xs text-muted-foreground">{handoff.length}/1000 characters. Shorten long results to the relevant constraints. No work is submitted automatically.</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <button type="button" className={button} disabled={busy || !!brief || !!draft || !handoff.trim() || handoff.length > 1000}
+          <button type="button" className={button} disabled={busy || accountBusy || !!brief || !!draft || !handoff.trim() || handoff.length > 1000}
             onClick={() => { setBrief(handoff); editHandoff(""); setNotice("Brief ready. Review it before sending."); }}>Use as assignment</button>
           <button type="button" className={button} onClick={() => editHandoff("")}>Discard handoff</button>
         </div>
@@ -142,20 +152,20 @@ function EmployeeAssignment({ role, available, saved, refreshSaved, updateState,
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
         <div>
           <label className="font-semibold">Your assignment
-            <textarea className={field} rows={4} maxLength={1000} value={brief} readOnly={busy || !!draft}
+            <textarea className={field} rows={4} maxLength={1000} value={brief} readOnly={busy || accountBusy || !!draft}
               placeholder={role.example} onChange={e => { setBrief(e.target.value); setNotice(""); }} />
           </label>
           {!draft && <div className="mt-3 flex flex-wrap gap-3">
-            <button type="button" className={button} disabled={busy || !!brief} onClick={() => setBrief(role.example)}>Try an example</button>
-            <button type="button" className={button + " bg-primary text-primary-foreground"} disabled={busy || !available || !brief.trim()} onClick={submit}>Send to {role.name}</button>
+            <button type="button" className={button} disabled={busy || accountBusy || !!brief} onClick={() => setBrief(role.example)}>Try an example</button>
+            <button type="button" className={button + " bg-primary text-primary-foreground"} disabled={busy || accountBusy || !available || !brief.trim()} onClick={submit}>Send to {role.name}</button>
           </div>}
           {draft && !accepted && <>
             <label className="mt-4 block text-sm font-semibold">What should change?
-              <textarea className={field} rows={3} maxLength={400} value={changes} disabled={busy}
+              <textarea className={field} rows={3} maxLength={400} value={changes} disabled={busy || accountBusy}
                 placeholder="Include all constraints to keep. Each pass uses the original brief and these notes only."
                 onChange={e => setChanges(e.target.value)} />
             </label>
-            <button type="button" className={button + " mt-3"} disabled={busy || !available || !changes.trim()} onClick={submit}>Request a fresh pass</button>
+            <button type="button" className={button + " mt-3"} disabled={busy || accountBusy || !available || !changes.trim()} onClick={submit}>Request a fresh pass</button>
           </>}
           {!available && <p className="mt-3 text-sm text-muted-foreground">Trial unavailable right now.</p>}
           <div className="mt-3 flex flex-wrap gap-3 text-sm">
@@ -170,15 +180,15 @@ function EmployeeAssignment({ role, available, saved, refreshSaved, updateState,
           {draft && <>
             <div className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-background p-4 text-sm leading-6 [overflow-wrap:anywhere]">{draft.answer}</div>
             <div className="mt-3 flex flex-wrap gap-2">
-              {!accepted && <button type="button" className={button + " bg-primary text-primary-foreground"} disabled={busy || !!changes.trim()}
+              {!accepted && <button type="button" className={button + " bg-primary text-primary-foreground"} disabled={busy || accountBusy || !!changes.trim()}
                 onClick={() => { setAccepted(true); setNotice("Accepted. Save the project or hand it to another employee."); }}>Accept this version</button>}
-              <button type="button" className={button} disabled={busy} onClick={async () => {
+              <button type="button" className={button} disabled={busy || accountBusy} onClick={async () => {
                 try {
                   await navigator.clipboard.writeText([role.name + " · " + role.title + " · Version " + draft.version, brief, draft.changes, draft.answer].filter(Boolean).join("\n\n"));
                   setNotice("Brief and result copied.");
                 } catch { setNotice("Select the text and copy it manually."); }
               }}>Copy brief and result</button>
-              <button type="button" className={button} disabled={busy} onClick={() => {
+              <button type="button" className={button} disabled={busy || accountBusy} onClick={() => {
                 setDraft(null); setAccepted(false); setChanges(""); setNotice("");
               }}>Discard result and edit brief</button>
             </div>
@@ -197,7 +207,7 @@ function EmployeeAssignment({ role, available, saved, refreshSaved, updateState,
                 {employees.filter(next => next.id !== role.id).map(next => <option key={next.id} value={next.id}>{next.title} · {next.name}</option>)}
               </select>
             </label>
-            <button type="button" className={button + " mt-2"} disabled={!handoffTarget || busy}
+            <button type="button" className={button + " mt-2"} disabled={!handoffTarget || busy || accountBusy}
               onClick={() => { if (handoffTarget) prepareHandoff(handoffTarget, handoffDraft(role.id, handoffTarget, project)); }}>Prepare handoff</button>
             <p className="mt-2 text-xs text-muted-foreground">Replaces any unsubmitted handoff for that role. The receiving employee's existing assignment is preserved and you review the new brief before sending.</p>
           </div>}
