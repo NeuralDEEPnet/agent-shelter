@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unused-vars -- placeholder keeps the private module's signatures but ignores the arguments */
 /**
  * Public placeholder for open-source clones outside Adaptive.
  * Contains zero proprietary campaign, slot, verification, or bonus-ledger logic.
