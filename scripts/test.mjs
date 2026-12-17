@@ -58,6 +58,7 @@ const suites = explicit.length
   ? explicit
   : [
       join("scripts", "design-assignment.test.mjs"),
+      join("scripts", "workforce-project.test.mjs"),
       ...readdirSync(join(root, "scripts")).filter((f) => /\.test\.ts$/.test(f)).map((f) => join("scripts", f)),
       ...["mpp-kit", "model-router"].flatMap((p) => {
         const dir = join(root, "packages", p, "test");
