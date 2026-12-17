@@ -1,3 +1,4 @@
+export { getMyWorkforceProject, saveMyWorkforceProject, removeMyWorkforceProject } from "@/api/procedures.workforce";
 import { issueClaimToken, openPayoutRequests, settlePayoutRequest } from "@/api/services/payouts";
 import { funnelSummary } from "@/api/services/funnel";
 import { importPublicAiBeingsBatch, type ImportAiBeingOutcome } from "@/api/services/aibeing-bridge";
