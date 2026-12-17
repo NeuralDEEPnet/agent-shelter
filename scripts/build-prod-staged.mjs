@@ -23,10 +23,10 @@ import {
   renameSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { acquireBuildLock } from "./build-lock.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cacheDir = join(root, "node_modules", ".cache");
@@ -38,11 +38,17 @@ const distDir = join(root, "dist");
 const distApiDir = join(distDir, "api");
 
 mkdirSync(cacheDir, { recursive: true });
-writeFileSync(lockFile, String(process.pid));
+let releaseBuildLock;
+try {
+  releaseBuildLock = acquireBuildLock(lockFile);
+} catch (error) {
+  console.error(`[prod:build] ${error instanceof Error ? error.message : "Could not acquire the build lock."}`);
+  process.exit(1);
+}
 
 const cleanup = () => {
   rmSync(stagingRoot, { recursive: true, force: true });
-  rmSync(lockFile, { force: true });
+  releaseBuildLock();
 };
 
 process.once("SIGINT", () => {

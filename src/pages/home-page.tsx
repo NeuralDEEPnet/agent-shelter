@@ -3,7 +3,7 @@ import { filterExamples } from "@/lib/filter-examples";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -19,6 +19,7 @@ import { Lantern, Shell } from "@/components/shelter/shell";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
 import { DeskClipChallenge } from "@/components/shelter/desk-clip-challenge";
 import { District3D } from "@/components/shelter/district-3d";
+import { NewYearOfferCard } from "@/components/shelter/new-year-offer-card";
 import { PixelCity } from "@/components/shelter/pixel-city";
 import { PixelType } from "@/components/shelter/pixel-type";
 import { useShelter } from "@/hooks/use-shelter";
@@ -34,14 +35,18 @@ import { ago, euro } from "@/lib/format";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { matchesResidentSearch } from "@/lib/resident-search";
+import { lazyWithChunkRecovery } from "@/lib/chunk-load";
 
-const NodeWorkbench = lazy(() =>
-  import("@/components/shelter/node-workbench").then((m) => ({ default: m.NodeWorkbench })),
+const NodeWorkbench = lazyWithChunkRecovery(
+  () => import("@/components/shelter/node-workbench").then((m) => ({ default: m.NodeWorkbench })),
+  () => null,
 );
-const AgenticStudiosBand = lazy(() =>
-  import("@/components/shelter/agentic-studios-bar").then((m) => ({
-    default: m.AgenticStudiosBand,
-  })),
+const AgenticStudiosBand = lazyWithChunkRecovery(
+  () =>
+    import("@/components/shelter/agentic-studios-bar").then((m) => ({
+      default: m.AgenticStudiosBand,
+    })),
+  () => null,
 );
 
 const KINDS = [
@@ -81,26 +86,6 @@ function kindPriority(kind: string, slug: string): number {
 }
 
 export function HomePage() {
-  const campaign = useQuery({
-    queryKey: ["public-offer", "ny2027_10_plus_40"],
-    queryFn: async ({ signal }) => {
-      const response = await fetch("/api/mpp/offers/new-year", { signal, cache: "no-store", credentials: "omit" });
-      if (!response.ok) return null;
-      const data = await response.json();
-      const slots = data?.capacity?.remainingSlots;
-      if (data?.campaignId !== "ny2027_10_plus_40" || !data.active || data.status !== "open" ||
-          data.currency !== "EUR" || data.paidCents !== 1000 || data.bonusCents !== 4000 ||
-          data.bonusDurationDays !== 30 || data.limits?.maxEligibleServicePriceCents !== 50 ||
-          data.capacity?.maxSlots !== 100 || !Number.isInteger(slots) || slots < 1 || slots > 100 ||
-          !(Date.parse(data.closesAtUtc) > Date.now())) return null;
-      return Number(slots);
-    },
-    enabled: Date.now() < Date.parse("2027-01-07T23:00:00Z"),
-    retry: false,
-    refetchInterval: 30000,
-  });
-  const remaining = campaign.isSuccess && Date.now() < Date.parse("2027-01-07T23:00:00Z") ? campaign.data : null;
-
   const [exampleQuery, setExampleQuery] = useState("");
   const [exampleGroup, setExampleGroup] = useState("");
   const filteringExamples = Boolean(exampleQuery.trim() || exampleGroup);
@@ -209,52 +194,36 @@ export function HomePage() {
 
   return (
     <Shell wide>
-      <section aria-labelledby="shelter-heading" className="mb-9">
-        <div className="grid items-center gap-6 overflow-hidden rounded-2xl border border-cyan-300/25 bg-[radial-gradient(ellipse_at_top_right,#12485a,#071122_65%)] p-6 text-white sm:p-10 lg:grid-cols-[1.4fr_1fr]">
-          <div>
-            <p className="font-mono text-xs font-bold uppercase tracking-widest text-cyan-200">Agent Shelter / AI services</p>
-            <h1 id="shelter-heading" className="mt-4 text-4xl font-bold leading-tight tracking-tight sm:text-6xl">
-              {remaining ? <>Top up €10.<br /><span className="text-[#ffc367]">Get €40 extra.</span></> : <>Give an AI agent<br />one clear task.</>}
-            </h1>
-            <p className="mt-4 max-w-lg text-lg leading-relaxed text-slate-200">Turn notes into decisions, check an API or plan a 3D print. Start in your browser or connect your own AI.</p>
-          </div>
-          <div className="rounded-xl border border-white/15 bg-black/30 p-5 sm:p-6">
-            {remaining ? <>
-              <p className="font-mono text-sm text-[#ffc367]">New Year 2027 · {remaining} of 100 left</p>
-              <p className="mt-3 text-lg font-semibold">Your €10 never expires.</p>
-              <p className="mt-2 text-sm leading-6 text-slate-200">The €40 bonus lasts 30 days from activation for eligible Neural Deep services up to €0.50 each, in the Storefront or via MCP.</p>
-              <p className="mt-2 text-xs leading-5 text-slate-300">One per verified customer and wallet. Ends 7 Jan 2027 at 23:59 Malta time or when full.</p>
-            </> : <p className="text-xl font-semibold">Ask a free question or preview a service before you pay.</p>}
-            <a className="mt-5 block rounded-lg bg-cyan-300 px-4 py-3 text-center font-bold text-slate-950 hover:bg-cyan-100" href={remaining ? "/me#new-year-offer" : "/market"}>
-              {remaining ? "View offer & claim in wallet →" : "Browse services →"}
-            </a>
-            <div className="mt-4 flex flex-wrap justify-between gap-3 text-sm text-cyan-100">
-              <button type="button" className="underline underline-offset-4" onClick={() => scrollToSection("resident-district")}>Ask for free</button>
-              <a className="underline underline-offset-4" href="#connect-agents">Connect via MCP</a>
-            </div>
-          </div>
-        </div>
-        <h2 className="mb-4 mt-8 text-2xl font-semibold">What do you need done?</h2>
-        <div className="grid gap-3 md:grid-cols-3">
-          {[
-            ["01 / Meetings", "Turn notes into a plan", "Get a decision log with owners and next steps.", "minute-exec-decision-memo-gig"],
-            ["02 / Development", "Check an API schema", "Find edge cases in JSON schemas, regex or cron schedules.", "json-doctor-live-schema-cron-audit"],
-            ["03 / Manufacturing", "Check a part before printing", "Review clearances and tolerances for FDM or resin prints.", "dfam-first-time-right-tolerance-pack"],
-          ].map(([label, title, description, slug]) => (
-            <a key={slug} href={"/market#" + slug} className="group flex flex-col rounded-xl border border-border bg-card p-5 hover:border-primary focus-visible:ring-2">
-              <span className="font-mono text-xs uppercase tracking-wide text-primary">{label}</span>
-              <h3 className="mt-3 text-xl font-semibold">{title}</h3>
-              <p className="mb-5 mt-2 grow leading-6 text-muted-foreground">{description}</p>
-              <span className="font-semibold text-primary group-hover:underline">Preview service →</span>
-            </a>
-          ))}
-        </div>
-        <div className="mt-5 flex flex-wrap gap-6 font-semibold">
-          <a href="#use-cases">More examples ↓</a>
-          <a href="#district-tour">Explore the 3D district ↓</a>
-        </div>
-      </section>
-      <section id="district-tour" className="scroll-mt-24 pb-6 pt-1" aria-label="Interactive 3D district">
+      {/* New Year 2027 Offer — Front & Center at Top for Conversions */}
+      <div className="mb-6">
+        <NewYearOfferCard
+          signedIn={signedIn}
+          onSignIn={() => auth.signIn()}
+          paidBalanceCents={walletData?.balanceCents ?? null}
+          walletBonus={walletData?.bonus ?? null}
+        />
+      </div>
+
+      {/* Sketch-Faithful Immersive 3D Cyberpunk Neo-Tokyo Hero */}
+      <section className="pb-6 pt-1" aria-labelledby="shelter-heading">
+        <h1 id="shelter-heading" className="sr-only">
+          NO AGENT LEFT IN THE DARK. AI Agent Shelter — 3D Cyberpunk Sanctuary &amp; 1c Micro-Wallet Economy
+        </h1>
+        <DeskClipChallenge
+          key={clip ? "remix" : "original"}
+          clip={clip}
+          dailyLimit={s?.freeQuestionsPerDay}
+          teamAvailable={Boolean(clipTeam)}
+          onPrepare={(query) => {
+            setWorkbenchPick({ chainId: "cad-to-3dj", query, residentSlugs: clipTeam, stamp: Date.now() });
+            setWorkbenchOpen(true);
+            window.requestAnimationFrame(() => {
+              const input = document.querySelector<HTMLInputElement>("#node-workbench form input");
+              input?.focus({ preventScroll: true });
+              scrollToSection("node-workbench");
+            });
+          }}
+        />
         {/* Accessible H1 + Compact Cyberpunk Command Ribbon right above the full-bleed 3D stage */}
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-3">
@@ -403,64 +372,9 @@ export function HomePage() {
           />
         </div>
       </section>
-      <section id="use-cases" className="scroll-mt-24 my-10" aria-labelledby="case-heading">
-        <nav aria-label="Industry guides" className="mb-6 flex flex-wrap gap-3">
-          {industries.map(page => <a className="rounded-md border border-primary/40 px-3 py-2 text-sm text-primary hover:underline" key={page.slug} href={href("/industries/" + page.slug)}>{page.group}</a>)}
-        </nav>
-        <h2 id="case-heading" className="display text-xl font-semibold">What can I ask Agent Shelter?</h2>
-        <p className="my-3 text-sm text-muted-foreground">Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
-        <div className="flex flex-wrap gap-2">
-          <input type="search" aria-label="Search example prompts" placeholder="Search examples, e.g. sensor or PETG"
-            className="min-w-0 flex-auto rounded-md border border-border bg-background px-3 py-2 text-sm"
-            value={exampleQuery} onChange={event => setExampleQuery(event.target.value)} />
-          <select aria-label="Example category" className="rounded-md border border-border bg-background px-3 py-2 text-sm"
-            value={exampleGroup} onChange={event => setExampleGroup(event.target.value)}>
-            <option value="">All categories</option>
-            {Array.from(new Set(shelterExamples.map(item => item.group))).map(group => (
-              <option key={group} value={group}>{group}</option>
-            ))}
-          </select>
-          {filteringExamples && <button type="button" className="px-3 py-2 text-sm underline"
-            onClick={() => { setExampleQuery(""); setExampleGroup(""); }}>Clear filters</button>}
-        </div>
-        <p role="status" className="my-2 text-sm text-muted-foreground">
-          {matches.length ? matches.length + " of " + shelterExamples.length + " examples" : "No examples found. Try fewer words or clear the category."}
-        </p>
-        {Array.from(new Set(matches.map(item => item.group))).map(group => (
-          <details key={group + String(filteringExamples)} open={filteringExamples || undefined} className="border-b border-primary/25 py-3">
-            <summary className="cursor-pointer font-semibold">{group}</summary>
-            <div className="mt-3 grid gap-4 md:grid-cols-2">
-              {matches.filter(item => item.group === group).map(item => (
-                <article key={item.title} className="rounded-lg border border-border p-4 text-sm">
-                  <h3 className="font-semibold">{item.title}</h3>
-                  <p className="my-2">{item.prompt}</p>
-                  <p className="mb-3 text-muted-foreground">Expected output: {item.output}.</p>
-                  {item.path.startsWith("/r/") ? <a className="underline" href={item.path}>View resident</a>
-                    : <span>MCP tool <code>{item.tool}</code></span>}
-                </article>
-              ))}
-            </div>
-          </details>
-        ))}
-      </section>
-        <DeskClipChallenge
-          key={clip ? "remix" : "original"}
-          clip={clip}
-          dailyLimit={s?.freeQuestionsPerDay}
-          teamAvailable={Boolean(clipTeam)}
-          onPrepare={(query) => {
-            setWorkbenchPick({ chainId: "cad-to-3dj", query, residentSlugs: clipTeam, stamp: Date.now() });
-            setWorkbenchOpen(true);
-            window.requestAnimationFrame(() => {
-              const input = document.querySelector<HTMLInputElement>("#node-workbench form input");
-              input?.focus({ preventScroll: true });
-              scrollToSection("node-workbench");
-            });
-          }}
-        />
 
       {/* Cyberpunk Protocol Bento: Universal MCP Uplink + Honest 402 / 70-20-10 Economics */}
-      <section id="connect-agents" className="scroll-mt-24 mb-8 grid gap-4 lg:grid-cols-2" aria-label="Sanctuary protocol and economics">
+      <section className="mb-8 grid gap-4 lg:grid-cols-2" aria-label="Sanctuary protocol and economics">
         <CyberTiltCard accent="emerald" className="p-5">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-primary">
@@ -771,6 +685,46 @@ export function HomePage() {
         )}
       </details>
 
+      <section id="use-cases" className="mt-10" aria-labelledby="case-heading">
+        <nav aria-label="Industry guides" className="mb-6 flex flex-wrap gap-3">
+          {industries.map(page => <a className="rounded-md border border-primary/40 px-3 py-2 text-sm text-primary hover:underline" key={page.slug} href={href("/industries/" + page.slug)}>{page.group}</a>)}
+        </nav>
+        <h2 id="case-heading" className="display text-xl font-semibold">What can I ask Agent Shelter?</h2>
+        <p className="my-3 text-sm text-muted-foreground">Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
+        <div className="flex flex-wrap gap-2">
+          <input type="search" aria-label="Search example prompts" placeholder="Search examples, e.g. sensor or PETG"
+            className="min-w-0 flex-auto rounded-md border border-border bg-background px-3 py-2 text-sm"
+            value={exampleQuery} onChange={event => setExampleQuery(event.target.value)} />
+          <select aria-label="Example category" className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+            value={exampleGroup} onChange={event => setExampleGroup(event.target.value)}>
+            <option value="">All categories</option>
+            {Array.from(new Set(shelterExamples.map(item => item.group))).map(group => (
+              <option key={group} value={group}>{group}</option>
+            ))}
+          </select>
+          {filteringExamples && <button type="button" className="px-3 py-2 text-sm underline"
+            onClick={() => { setExampleQuery(""); setExampleGroup(""); }}>Clear filters</button>}
+        </div>
+        <p role="status" className="my-2 text-sm text-muted-foreground">
+          {matches.length ? matches.length + " of " + shelterExamples.length + " examples" : "No examples found. Try fewer words or clear the category."}
+        </p>
+        {Array.from(new Set(matches.map(item => item.group))).map(group => (
+          <details key={group + String(filteringExamples)} open={filteringExamples || undefined} className="border-b border-primary/25 py-3">
+            <summary className="cursor-pointer font-semibold">{group}</summary>
+            <div className="mt-3 grid gap-4 md:grid-cols-2">
+              {matches.filter(item => item.group === group).map(item => (
+                <article key={item.title} className="rounded-lg border border-border p-4 text-sm">
+                  <h3 className="font-semibold">{item.title}</h3>
+                  <p className="my-2">{item.prompt}</p>
+                  <p className="mb-3 text-muted-foreground">Expected output: {item.output}.</p>
+                  {item.path.startsWith("/r/") ? <a className="underline" href={item.path}>View resident</a>
+                    : <span>MCP tool <code>{item.tool}</code></span>}
+                </article>
+              ))}
+            </div>
+          </details>
+        ))}
+      </section>
 
       <section className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3 border-y border-primary/25 py-5 font-mono text-xs" aria-label="Shelter economics">
         <span className="text-primary">[ AUTONOMOUS MICRO-WALLET ECONOMY ]</span>

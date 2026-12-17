@@ -1,6 +1,7 @@
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
 import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
+import { NewYearOfferCard } from "@/components/shelter/new-year-offer-card";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -88,6 +89,9 @@ export function MePage() {
   if (!signedIn) {
     return (
       <Shell>
+        <div className="mb-6">
+          <NewYearOfferCard signedIn={false} onSignIn={() => auth.signIn()} />
+        </div>
         <CyberSubpageHero3D
           variant="wallet"
           bracketTag="MY SANCTUARY // 1c MICRO-WALLET & A2A"
@@ -122,6 +126,16 @@ export function MePage() {
 
   return (
     <Shell>
+      <div className="mb-6">
+        <NewYearOfferCard
+          signedIn={signedIn}
+          onSignIn={() => auth.signIn()}
+          paidBalanceCents={w?.balanceCents ?? 0}
+          walletBonus={w?.bonus ?? null}
+          showBonusLedger
+        />
+      </div>
+
       <CyberSubpageHero3D
         variant="wallet"
         bracketTag="MY SANCTUARY // 1c WALLET & AGENTS"
@@ -432,11 +446,59 @@ export function PayReturnPage({
     },
   });
 
+  const newYearQ = useQuery({
+    queryKey: ["confirmNewYearOfferReturn", id, sessionId, token],
+    queryFn: () => client.confirmNewYearOfferReturn({ reservationId: id, sessionId, token }),
+    enabled: kind === "new-year" && Boolean(id || sessionId),
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d && d.ok && d.data.status === "open" ? 2_500 : false;
+    },
+  });
+
   useEffect(() => {
     if (topupQ.data?.ok && topupQ.data.data.status === "credited") {
       qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
     }
-  }, [topupQ.data, qc]);
+    if (newYearQ.data?.ok && newYearQ.data.data.status === "claimed") {
+      qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
+      qc.invalidateQueries({ queryKey: ["newYearOfferStatus"] });
+    }
+  }, [topupQ.data, newYearQ.data, qc]);
+
+  if (kind === "new-year") {
+    const view = newYearQ.data ? unwrap(newYearQ.data) : null;
+    return (
+      <Shell>
+        <div className="paper mx-auto max-w-lg p-8 text-center">
+          <p className="eyebrow">New Year 2027 Offer · €10 Paid + €40 Bonus</p>
+          <p className="display mt-2 text-2xl">
+            {!view
+              ? "Verifying qualifying €10.00 session & activating €40.00 bonus…"
+              : view.status === "claimed"
+                ? `Activated${view.slotNumber ? ` (Slot #${view.slotNumber})` : ""} · ${euro(view.paidBalanceCents)} paid + ${euro(view.availableBonusCents)} bonus`
+                : view.status === "rejected_duplicate"
+                  ? `Paid ${euro(view.paidBalanceCents)} preserved · Duplicate bonus declined`
+                  : `Offer status: ${view.status}`}
+          </p>
+          {view?.statusNote && <p className="mt-2 text-xs text-muted-foreground">{view.statusNote}</p>}
+          {view?.bonusExpiresAt && view.status === "claimed" && (
+            <p className="mt-2 font-mono text-xs text-muted-foreground">
+              30-day promotional bonus valid until {view.bonusExpiresAt.slice(0, 10)} on eligible ≤ €0.50 Neural Deep services.
+            </p>
+          )}
+          <div className="mt-5 flex flex-wrap justify-center gap-3">
+            <Button asChild>
+              <a href={href("/me#new-year-offer")}>Open My Wallet &amp; Bonus</a>
+            </Button>
+            <Button asChild variant="outline">
+              <a href={href("/market")}>Spend in Storefront</a>
+            </Button>
+          </div>
+        </div>
+      </Shell>
+    );
+  }
 
   if (kind === "hire") {
     const view = hireQ.data ? unwrap(hireQ.data) : null;

@@ -932,6 +932,108 @@ model IndustrialEnrollment {
   createdAt DateTime @default(now())
 }
 
+model PromoCampaignLock {
+  id        String   @id
+  seq       Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model PromoSlotReservation {
+  id                   String    @id @default(cuid())
+  campaignId           String
+  slotNumber           Int?
+  userId               String
+  requestKey           String    @unique
+  pollTokenHash        String?
+  paidAmountCents      Int
+  bonusAmountCents     Int
+  status               String    @default("creating")
+  statusNote           String?
+  checkoutSessionId    String?   @unique
+  checkoutUrl          String?
+  checkoutExpiresAt    DateTime?
+  paymentIntentId      String?   @unique
+  verifiedCustomerHash String?
+  stripeCustomerHash   String?
+  customerEmailHash    String?
+  refundedPaidCents    Int       @default(0)
+  createdAt            DateTime  @default(now())
+  claimedAt            DateTime?
+  expiredAt            DateTime?
+  revokedAt            DateTime?
+
+  @@unique([campaignId, slotNumber])
+  @@index([campaignId, status])
+  @@index([campaignId, userId])
+}
+
+model PromoBonusGrant {
+  id                   String    @id @default(cuid())
+  campaignId           String
+  reservationId        String    @unique
+  userId               String
+  verifiedCustomerHash String
+  stripeCustomerHash   String?
+  customerEmailHash    String?
+  checkoutSessionId    String    @unique
+  paymentIntentId      String?   @unique
+  grantedCents         Int
+  remainingCents       Int
+  heldCents            Int       @default(0)
+  spentCents           Int       @default(0)
+  revokedCents         Int       @default(0)
+  expiredCents         Int       @default(0)
+  status               String    @default("active")
+  activatedAt          DateTime
+  expiresAt            DateTime
+  revokedAt            DateTime?
+  revokeReason         String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([campaignId, userId])
+  @@unique([campaignId, verifiedCustomerHash])
+  @@unique([campaignId, stripeCustomerHash])
+  @@unique([campaignId, customerEmailHash])
+  @@index([userId, status, expiresAt])
+}
+
+model PromoBonusEntry {
+  id        String   @id @default(cuid())
+  grantId   String
+  userId    String
+  reference String   @unique
+  kind      String
+  deltaCents Int
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([grantId, createdAt])
+}
+
+model PromoRedemption {
+  id                 String   @id @default(cuid())
+  purchaseKind       String
+  targetId           String
+  requestKey         String   @unique
+  userId             String
+  grantId            String
+  residentSlug       String
+  offerSlug          String?
+  totalCents         Int
+  bonusCents         Int
+  paidCents          Int
+  status             String   @default("reserved")
+  restoredBonusCents Int      @default(0)
+  restoredPaidCents  Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([purchaseKind, targetId])
+  @@index([userId, createdAt])
+}
+
 /// Stripe crypto onramp sessions (test mode). Stripe is merchant of record; the
 /// shelter never holds funds. No client secret or full wallet address is stored.
 model OnrampSession {

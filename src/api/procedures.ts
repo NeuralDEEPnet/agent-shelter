@@ -81,6 +81,17 @@ import {
   type WebHireView,
 } from "@/api/services/payments";
 import { PREPAID_MODES, type PrepaidMode } from "@/lib/prepaid-policy";
+import {
+  confirmNewYearOfferCheckout,
+  getNewYearOfferPublicStatus,
+  startNewYearOfferCheckout as startNewYearOfferCheckoutService,
+} from "@/api/private/new-year-offer.private";
+import type {
+  NewYearCheckoutConfirmView,
+  NewYearCheckoutStartView,
+  NewYearOfferPublicStatus,
+  WalletBonusSummary,
+} from "@/lib/new-year-offer-contract";
 import { hideOverflowTicket as hideOverflowTicketEntry, issueOverflowWorker as issueOverflowWorkerEntry, listOverflowWorkers, maybeOverflowHousekeeping, overflowBoard, overflowHousekeeping, overflowStats, revokeOverflowWorker as revokeOverflowWorkerEntry } from "@/api/services/overflow";
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { env } from "@/lib/env";
@@ -477,9 +488,66 @@ export type PrepaidWalletView = {
   maxBalanceCents: number;
   modes: typeof PREPAID_MODES;
   terms: string;
+  bonus: WalletBonusSummary;
   entries: { id: string; kind: string; deltaCents: number; note: string | null; at: string }[];
   topUps: { id: string; amountCents: number; status: string; at: string }[];
 };
+
+/** Public: live status, remaining capacity (first 100), Malta close date, terms, and eligible Neural Deep services for the New Year 2027 offer. */
+export async function getNewYearOffer(): Promise<NewYearOfferPublicStatus> {
+  return getNewYearOfferPublicStatus();
+}
+
+/** Signed-in: reserve 1 of the 100 New Year offer slots atomically and open the dedicated €10.00 Stripe Checkout (€10 paid + €40 30-day bonus). */
+export async function startNewYearOffer(input?: { requestId?: string }): Promise<Result<NewYearCheckoutStartView>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const out = await startNewYearOfferCheckoutService({
+    userId,
+    requestId: typeof input?.requestId === "string" ? input.requestId : undefined,
+  });
+  if (!out.ok) {
+    if (out.code === "sold-out" || out.code === "cap" || out.code === "already-reserved") {
+      return refuse(notices.quota(out.detail));
+    }
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok(out.view);
+}
+
+/** Confirm the dedicated €10.00 New Year offer checkout on return from Stripe Checkout. */
+export async function confirmNewYearOfferReturn(input: {
+  reservationId?: string | null;
+  sessionId?: string | null;
+  token?: string | null;
+}): Promise<Result<NewYearCheckoutConfirmView>> {
+  const userId = await currentUserId();
+  const out = await confirmNewYearOfferCheckout({
+    reservationId: cleanParam(input?.reservationId),
+    sessionId: cleanParam(input?.sessionId),
+    userId,
+    pollToken: cleanParam(input?.token),
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That New Year offer reservation"));
+    if (out.code === "forbidden") return refuse(notices.forbidden());
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  return ok(
+    out.view,
+    out.view.status === "claimed" && !out.view.alreadyCredited
+      ? [
+          notices.info(
+            "New Year Offer activated",
+            `${formatEur(out.view.paidCents)} paid balance + ${formatEur(out.view.bonusGrantedCents)} 30-day Neural Deep bonus credited.`,
+          ),
+        ]
+      : [],
+  );
+}
 
 /** Signed-in: read the caller's Prepaid Micro-Wallet balance, `as_live_...` token prefix, top-up presets, and recent entries. */
 export async function getMyPrepaidWallets(): Promise<Result<PrepaidWalletView>> {
@@ -1537,7 +1605,10 @@ export async function buyOfferWithPrepaidWallet(input: {
   Result<{
     purchaseId: string;
     chargedCents: number;
+    paidChargedCents: number;
+    bonusChargedCents: number;
     remainingBalanceCents: number;
+    remainingBonusCents: number;
     offer: PublicOfferView;
     output: string;
     toolUsed: string | null;
@@ -1562,7 +1633,10 @@ export async function buyOfferWithPrepaidWallet(input: {
   return ok({
     purchaseId: out.purchaseId,
     chargedCents: out.chargedCents,
+    paidChargedCents: out.paidChargedCents ?? out.chargedCents,
+    bonusChargedCents: out.bonusChargedCents ?? 0,
     remainingBalanceCents: out.remainingBalanceCents,
+    remainingBonusCents: out.remainingBonusCents ?? 0,
     offer: out.offer,
     output: out.output,
     toolUsed: out.toolUsed,

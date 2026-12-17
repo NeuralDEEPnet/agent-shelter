@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   ArrowDown,
@@ -21,8 +21,21 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { lazyWithChunkRecovery } from "@/lib/chunk-load";
+import { canAttemptWebGL2 } from "@/lib/webgl";
+import type { SanctuaryWebGLProps } from "@/components/shelter/sanctuary-webgl";
 
-const SanctuaryWebGL = lazy(() => import("@/components/shelter/sanctuary-webgl"));
+function SanctuaryWebGLChunkFallback({ onWebGLUnavailable }: SanctuaryWebGLProps) {
+  useEffect(() => {
+    onWebGLUnavailable?.();
+  }, [onWebGLUnavailable]);
+  return null;
+}
+
+const SanctuaryWebGL = lazyWithChunkRecovery(
+  () => import("@/components/shelter/sanctuary-webgl"),
+  SanctuaryWebGLChunkFallback,
+);
 import {
   buildDistrictNodes,
   filterDistrictNodes,
@@ -116,7 +129,7 @@ export function District3D({
 
   useEffect(() => {
     setClientMounted(true);
-    if (typeof WebGLRenderingContext === "undefined") {
+    if (!canAttemptWebGL2()) {
       setWebglSupported(false);
     }
   }, []);

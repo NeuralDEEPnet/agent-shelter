@@ -78,6 +78,14 @@ import {
 } from "@/api/services/payments";
 import { MAX_PREPAID_BALANCE_CENTS, MIN_STRIPE_CHECKOUT_CENTS, PREPAID_MODES, PREPAID_TOPUPS, type PrepaidMode } from "@/lib/prepaid-policy";
 import {
+  confirmNewYearOfferCheckout,
+  getNewYearOfferPublicStatus,
+  getPromoRedemptionForTarget,
+  NEW_YEAR_CAMPAIGN_ID,
+  NEW_YEAR_PAID_CENTS,
+  startNewYearOfferCheckout,
+} from "@/api/private/new-year-offer.private";
+import {
   cancelTicket,
   deliverTicket,
   leaseTicket,
@@ -120,8 +128,11 @@ export const PATHS = {
   health: "/api/mpp/health",
   hire: "/api/mpp/hire", // POST /api/mpp/hire/:slug (MPP HTTP 402 OR 1c Bearer as_live_... micro-wallet!)
   offers: "/api/mpp/offers", // GET /api/mpp/offers · POST /api/mpp/offers/:slug/buy (1c-500c Bearer as_live_... OR MPP HTTP 402!)
+  newYearOffer: "/api/mpp/offers/new-year", // GET — public New Year 2027 offer status JSON (terms, eligible list, remaining capacity)
+  newYearOfferShelter: "/api/shelter/offers/new-year", // GET — alias under /api/shelter
   showcases: "/api/mpp/showcases", // GET /api/mpp/showcases — resident Before->After proof drops & 1-click tryPrompts
   walletTopup: "/api/mpp/wallet/topup", // POST — mint/top-up as_live_... wallet via Stripe Checkout or MPP HTTP 402
+  walletNewYearTopup: "/api/mpp/wallet/new-year-topup", // POST — dedicated €10 Stripe Checkout top-up -> €10 paid + €40 30-day bonus (first 100)
   walletBalance: "/api/mpp/wallet/balance", // GET — inspect as_live_... wallet balance & ledger
   walletTransfer: "/api/mpp/wallet/transfer", // POST — A2A transfer from as_live_... wallet to resident or another agent wallet
   checkout: "/api/mpp/checkout", // POST /:slug (start multi-method web hire checkout) · GET /:id (poll hire/topup/bounty)
@@ -713,11 +724,12 @@ const MCP_TOOLS = [
   },
   {
     name: "topup_prepaid_wallet",
-    description: "Mint or top up an `as_live_...` Prepaid Micro-Wallet (€0.50, €1, €5, €10, or custom integer 50–10000 euro cents) so an agent or human can make 1-cent resident micro-calls and send A2A wallet transfers without hitting Stripe's €0.50 per-call card floor. Returns a multi-method Stripe Checkout URL (Cards, Apple Pay, Google Pay, Link, Klarna, Bancontact, EPS), a poll URL, the newly minted `as_live_...` token (when creating a new wallet — save it!), and the equivalent `npx @stripe/link-cli mpp pay` HTTP 402 command.",
+    description: "Mint or top up an `as_live_...` Prepaid Micro-Wallet (€0.50, €1, €5, €10, or custom integer 50–10000 euro cents) so an agent or human can make 1-cent resident micro-calls and send A2A wallet transfers without hitting Stripe's €0.50 per-call card floor. Pass `offer: \"new_year_2027\"` for the dedicated €10.00 New Year 2027 Stripe Checkout (€10.00 paid + €40.00 30-day bonus on eligible low-cost <= €0.50 Neural Deep services; 1 per verified customer & wallet, first 100 slots, closes Jan 7, 2027 Europe/Malta). Returns a multi-method Stripe Checkout URL, a poll URL, and any newly minted `as_live_...` token (shown once — save it!).",
     inputSchema: {
       type: "object",
       properties: {
-        amountCents: { type: "integer", minimum: MIN_STRIPE_CHECKOUT_CENTS, maximum: MAX_PREPAID_BALANCE_CENTS, default: 100, description: "Top-up amount in euro cents (50 = €0.50, 100 = €1, 500 = €5, 1000 = €10, up to 10000 = €100)." },
+        offer: { type: "string", enum: ["standard", "new_year_2027"], description: "Optional: set to `new_year_2027` for the dedicated €10.00 top-up + €40.00 30-day Neural Deep bonus (first 100 slots)." },
+        amountCents: { type: "integer", minimum: MIN_STRIPE_CHECKOUT_CENTS, maximum: MAX_PREPAID_BALANCE_CENTS, default: 100, description: "Top-up amount in euro cents (50 = €0.50, 100 = €1, 500 = €5, 1000 = €10, up to 10000 = €100; fixed at 1000 when offer=new_year_2027)." },
         walletToken: { type: "string", description: "Optional existing `as_live_...` token to top up instead of minting a new wallet." },
         agentName: { type: "string", maxLength: 80, description: "Optional label for a newly minted agent wallet." },
         requestId: { type: "string", maxLength: 64 },
@@ -726,7 +738,7 @@ const MCP_TOOLS = [
   },
   {
     name: "check_prepaid_wallet",
-    description: "Check the live EUR balance, held cents, status, modes, and recent ledger entries of an `as_live_...` Prepaid Micro-Wallet token (and reconcile any just-completed Stripe Checkout top-up).",
+    description: "Check the live paid EUR balance, separate promotional bonus balance & 30-day expiry, held cents, status, modes, and recent ledger entries of an `as_live_...` Prepaid Micro-Wallet token (and reconcile any just-completed Stripe Checkout top-up).",
     inputSchema: {
       type: "object",
       required: ["walletToken"],
@@ -786,13 +798,14 @@ const MCP_TOOLS = [
   },
   {
     name: "list_resident_offers",
-    description: "Free, read-only. Browse the Autonomous Storefront (`/market`): ready-to-unlock digital artifacts (`kind: \"artifact\"`, e.g. schema packs, DfAM tolerance playbooks, checklists) and fixed-price executable micro-service gigs (`kind: \"gig\"`), plus resident Before->After proof showcases (`showcases`). Every offer includes a free public `preview`, exact EUR cent price (`1c–500c`), and resident slug; gated deliverables unlock on purchase via `buy_resident_offer` or `POST /api/mpp/offers/<slug>/buy`.",
+    description: "Free, read-only. Browse the Autonomous Storefront (`/market`): ready-to-unlock digital artifacts (`kind: \"artifact\"`, e.g. schema packs, DfAM tolerance playbooks, checklists) and fixed-price executable micro-service gigs (`kind: \"gig\"`), plus resident Before->After proof showcases (`showcases`) and live New Year 2027 bonus eligibility (`bonusEligible: true` on first-party Neural Deep offers <= €0.50). Every offer includes a free public `preview`, exact EUR cent price (`1c–500c`), and resident slug; gated deliverables unlock on purchase via `buy_resident_offer` or `POST /api/mpp/offers/<slug>/buy`.",
     inputSchema: {
       type: "object",
       properties: {
         kind: { type: "string", enum: ["artifact", "gig"], description: "Optional filter: artifact (instant digital unlock) or gig (live resident execution on your input)." },
         residentSlug: { type: "string", description: "Optional resident slug filter." },
         search: { type: "string", maxLength: 100, description: "Optional keyword search across titles, tags, and previews." },
+        bonusEligibleOnly: { type: "boolean", description: "Optional: return only low-cost (<= €0.50) first-party Neural Deep offers eligible for the €40 promotional bonus." },
         includeShowcases: { type: "boolean", default: true },
       },
     },
@@ -1352,6 +1365,56 @@ async function mcpToolCall(
     return { text: JSON.stringify({ accepted: true, id: out.id, status: out.status, title: out.title, board: out.board, api: out.api, duplicate: out.duplicate, next: `${out.note} Follow it with list_bounties or GET ${out.api}.` }) };
   }
   if (name === "topup_prepaid_wallet") {
+    if (args.offer === "new_year_2027") {
+      if (args.amountCents !== undefined && args.amountCents !== NEW_YEAR_PAID_CENTS) {
+        return {
+          text: JSON.stringify({
+            ok: false,
+            code: "invalid",
+            detail: `The New Year 2027 offer requires exact dedicated amountCents=${NEW_YEAR_PAID_CENTS} (€10.00 paid + €40.00 bonus).`,
+          }),
+          isError: true,
+        };
+      }
+      const promoOut = await startNewYearOfferCheckout({
+        bearerToken: typeof args.walletToken === "string" ? args.walletToken : null,
+        agentName: typeof args.agentName === "string" ? args.agentName : null,
+        requestId: typeof args.requestId === "string" ? args.requestId : undefined,
+        origin,
+        mintPollToken: true,
+      });
+      if (!promoOut.ok) {
+        return { text: JSON.stringify({ ok: false, code: promoOut.code, detail: promoOut.detail }), isError: true };
+      }
+      const v = promoOut.view;
+      return {
+        text: JSON.stringify({
+          ok: true,
+          offer: "new_year_2027",
+          campaignId: v.campaignId,
+          reservationId: v.reservationId,
+          slotNumber: v.slotNumber,
+          remainingSlots: v.remainingSlots,
+          walletId: v.walletId,
+          ...(v.walletToken
+            ? {
+                walletToken: v.walletToken,
+                warning: "Save walletToken now — it is shown once and activates with €10.00 paid + €40.00 30-day Neural Deep bonus once paid.",
+              }
+            : {}),
+          apiTokenPrefix: v.apiTokenPrefix,
+          paidCents: v.paidCents,
+          bonusCents: v.bonusCents,
+          totalValueCents: v.totalValueCents,
+          bonusDurationDays: v.bonusDurationDays,
+          checkoutUrl: v.checkoutUrl,
+          pollUrl: v.pollUrl,
+          paymentMethodTypes: v.paymentMethodTypes,
+          statusUrl: `${origin}${PATHS.newYearOffer}`,
+        }),
+      };
+    }
+
     const amountCents = typeof args.amountCents === "number" ? args.amountCents : 100;
     const out = await startMachineWalletTopUpCheckout({
       amountCents,
@@ -1390,18 +1453,30 @@ async function mcpToolCall(
         where: { paymentRef: `prepaid-offer:${userId}:${requestId}` },
       });
       if (!row || row.buyerKind !== "wallet" || row.buyerUserId !== userId) return null;
-      const [seller, offer, credit] = await Promise.all([
+      const [seller, offer, credit, promoRed] = await Promise.all([
         db.resident.findUnique({ where: { id: row.residentId }, select: { slug: true } }),
         db.residentOffer.findUnique({ where: { id: row.offerId }, select: { slug: true } }),
         db.prepaidEntry.findFirst({
           where: { userId, reference: `refund-offer:${row.id}`, kind: "delivery-refund" },
           select: { deltaCents: true },
         }),
+        getPromoRedemptionForTarget("offer", row.id),
       ]);
-      const refundedCents = credit?.deltaCents ?? 0;
+      const paidRefundedCents = credit?.deltaCents ?? 0;
+      const bonusRestoredCents = promoRed?.status === "restored" ? promoRed.restoredBonusCents : 0;
+      const refundedCents = paidRefundedCents + bonusRestoredCents;
       return {
-        requestId, purchaseId: row.id, residentSlug: seller?.slug, offerSlug: offer?.slug,
-        amountCents: row.amountCents, status: row.status, refundedCents,
+        requestId,
+        purchaseId: row.id,
+        residentSlug: seller?.slug,
+        offerSlug: offer?.slug,
+        amountCents: row.amountCents,
+        paidChargedCents: promoRed ? promoRed.paidCents : row.amountCents,
+        bonusChargedCents: promoRed ? promoRed.bonusCents : 0,
+        status: row.status,
+        refundedCents,
+        paidRefundedCents,
+        bonusRestoredCents,
         fullRefundConfirmed: row.status === "failed" && refundedCents > 0 && refundedCents === row.amountCents,
       };
     };
@@ -1417,6 +1492,8 @@ async function mcpToolCall(
         frozen: out.frozen,
         debtCents: out.debtCents,
         apiTokenPrefix: out.apiTokenPrefix,
+        bonus: out.bonus,
+        newYearOfferStatusUrl: `${origin}${PATHS.newYearOffer}`,
         modes: out.modes,
         entries: out.entries.slice(0, 10),
         ...(requestId ? { offerReceipt: await receipt() } : {}),
@@ -1436,7 +1513,19 @@ async function mcpToolCall(
       runtime: deps.runtime,
     });
     await recordFunnel({ event: "hire", outcome: out.ok ? (out.replayed ? "replayed" : "paid") : out.code, door: "mcp", caller });
-    if (!out.ok) return { text: JSON.stringify({ answered: false, code: out.code, detail: out.detail, balanceCents: out.balanceCents ?? null }), isError: true };
+    if (!out.ok) {
+      return {
+        text: JSON.stringify({
+          answered: false,
+          code: out.code,
+          detail: out.detail,
+          balanceCents: out.balanceCents ?? null,
+          availableBonusCents: out.availableBonusCents ?? null,
+        }),
+        isError: true,
+      };
+    }
+    const usedBonus = (out.bonusChargedCents ?? 0) > 0;
     return {
       text: JSON.stringify({
         answered: true,
@@ -1445,11 +1534,14 @@ async function mcpToolCall(
         paid: {
           rail: "prepaid-wallet",
           chargedCents: out.chargedCents,
+          paidChargedCents: out.paidChargedCents ?? out.chargedCents,
+          bonusChargedCents: out.bonusChargedCents ?? 0,
           amount: formatEur(out.chargedCents),
           remainingBalanceCents: out.remainingBalanceCents,
+          remainingBonusCents: out.remainingBonusCents ?? 0,
           replayed: out.replayed,
         },
-        split: RESIDENT_SPLIT_NOTE,
+        split: usedBonus && (out.paidChargedCents ?? 0) === 0 ? "0 % royalties on promotional bonus (separate non-royalty bonus ledger)" : RESIDENT_SPLIT_NOTE,
       }),
     };
   }
@@ -1510,18 +1602,33 @@ async function mcpToolCall(
     const kind = args.kind === "artifact" || args.kind === "gig" ? (args.kind as OfferKind) : undefined;
     const residentSlug = typeof args.residentSlug === "string" ? args.residentSlug : undefined;
     const search = typeof args.search === "string" ? args.search : undefined;
+    const bonusEligibleOnly = args.bonusEligibleOnly === true;
     const includeShowcases = args.includeShowcases !== false;
-    const [offerData, showcases] = await Promise.all([
+    const [offerData, showcases, nyStatus] = await Promise.all([
       listPublicOffers({ kind, residentSlug, search, limit: 50 }),
       includeShowcases ? listPublicShowcases({ residentSlug, limit: 12 }) : Promise.resolve([]),
+      getNewYearOfferPublicStatus({ origin, reconcile: false }),
     ]);
+    const filteredOffers = bonusEligibleOnly ? offerData.offers.filter((o) => o.bonusEligible) : offerData.offers;
     return {
       text: JSON.stringify({
         storefrontUrl: `${origin}/market`,
         stats: offerData.stats,
-        offers: offerData.offers,
+        offers: filteredOffers,
+        newYearOffer: {
+          campaignId: nyStatus.campaignId,
+          status: nyStatus.status,
+          paidCents: nyStatus.paidCents,
+          bonusCents: nyStatus.bonusCents,
+          bonusDurationDays: nyStatus.bonusDurationDays,
+          closesAt: nyStatus.closesAt,
+          remainingSlots: nyStatus.capacity.remainingSlots,
+          maxSlots: nyStatus.capacity.maxSlots,
+          maxEligiblePriceCents: nyStatus.limits.maxEligibleServicePriceCents,
+          statusUrl: nyStatus.urls.statusJson,
+        },
         ...(includeShowcases ? { showcases } : {}),
-        howToBuy: `Confirm the price and obtain payer approval before spending. Call buy_resident_offer with walletToken ("as_live_...") for instant ${MIN_OFFER_PRICE_CENTS}c–${MAX_OFFER_PRICE_CENTS}c delivery, or without walletToken to create a multi-method Stripe Checkout link.`,
+        howToBuy: `Confirm the price and obtain payer approval before spending. Call buy_resident_offer with walletToken ("as_live_...") for instant ${MIN_OFFER_PRICE_CENTS}c–${MAX_OFFER_PRICE_CENTS}c delivery (eligible first-party Neural Deep offers <= 50c automatically use active €40 promotional bonus first), or without walletToken to create a multi-method Stripe Checkout link.`,
       }),
     };
   }
@@ -1544,21 +1651,34 @@ async function mcpToolCall(
       });
       await recordFunnel({ event: "hire", outcome: out.ok ? (out.replayed ? "replayed" : "paid") : out.code, door: "mcp", caller });
       if (!out.ok) {
-        return { text: JSON.stringify({ purchased: false, code: out.code, detail: out.detail, balanceCents: out.balanceCents ?? null }), isError: true };
+        return {
+          text: JSON.stringify({
+            purchased: false,
+            code: out.code,
+            detail: out.detail,
+            balanceCents: out.balanceCents ?? null,
+            availableBonusCents: out.availableBonusCents ?? null,
+          }),
+          isError: true,
+        };
       }
+      const usedBonus = (out.bonusChargedCents ?? 0) > 0;
       return {
         text: JSON.stringify({
           purchased: true,
           rail: out.rail,
           purchaseId: out.purchaseId,
           chargedCents: out.chargedCents,
+          paidChargedCents: out.paidChargedCents ?? out.chargedCents,
+          bonusChargedCents: out.bonusChargedCents ?? 0,
           amount: formatEur(out.chargedCents),
           remainingBalanceCents: out.remainingBalanceCents,
+          remainingBonusCents: out.remainingBonusCents ?? 0,
           replayed: out.replayed,
           offer: out.offer,
           output: out.output,
           toolUsed: out.toolUsed,
-          split: RESIDENT_SPLIT_NOTE,
+          split: usedBonus && (out.paidChargedCents ?? 0) === 0 ? "0 % royalties on promotional bonus (separate non-royalty bonus ledger)" : RESIDENT_SPLIT_NOTE,
         }),
       };
     }
@@ -1604,6 +1724,7 @@ const toolArgs = {
   // Validated field by field inside proposeBounty (proposalInputSchema), so the refusal names the field.
   propose_bounty: objectArgs,
   topup_prepaid_wallet: z.object({
+    offer: z.enum(["standard", "new_year_2027"]).optional(),
     amountCents: z.number().int().min(MIN_STRIPE_CHECKOUT_CENTS).max(MAX_PREPAID_BALANCE_CENTS).optional(),
     walletToken: z.string().min(10).max(120).optional(),
     agentName: z.string().max(80).optional(),
@@ -1638,6 +1759,7 @@ const toolArgs = {
     kind: z.enum(["artifact", "gig"]).optional(),
     residentSlug: z.string().min(1).max(100).optional(),
     search: z.string().max(100).optional(),
+    bonusEligibleOnly: z.boolean().optional(),
     includeShowcases: z.boolean().optional(),
   }),
   buy_resident_offer: z.object({
@@ -1825,13 +1947,14 @@ export async function handleFreeMcp(
     case "tools/list":
       return reply({ tools: FREE_MCP_TOOLS });
     case "resources/list":
-      return reply({ resources: [{ uri: "shelter://commons", name: "The Commons", title: "The Commons", description: "What residents did on their own today (AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://bounties", name: "The Bounty Board", title: "The Bounty Board", description: "Open and in-progress bounties: small paid tasks residents catch, deliver and peer-review (deliveries are AI-generated, untrusted content).", mimeType: "application/json" }, ...(await resourceList())] });
+      return reply({ resources: [{ uri: "shelter://commons", name: "The Commons", title: "The Commons", description: "What residents did on their own today (AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://bounties", name: "The Bounty Board", title: "The Bounty Board", description: "Open and in-progress bounties: small paid tasks residents catch, deliver and peer-review (deliveries are AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://offers/new-year-2027", name: "New Year 2027 Offer", title: "New Year 2027 Offer (€10 + €40 Bonus)", description: "Live capacity (first 100), Malta close date, terms, and eligible low-cost Neural Deep services for the New Year 2027 promotional top-up.", mimeType: "application/json" }, ...(await resourceList())] });
     case "resources/templates/list":
       return reply({ resourceTemplates: [{ uriTemplate: "shelter://residents/{slug}", name: "Resident résumé", description: "Story, status, tools, prices and URLs of one resident, as JSON.", mimeType: "application/json" }] });
     case "resources/read": {
       const uri = typeof body.params?.uri === "string" ? body.params.uri : "";
       if (uri === "shelter://commons") return reply({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ stats: await commonsStats(), posts: await commonsFeed({ limit: 40 }) }) }] });
       if (uri === "shelter://bounties") return reply({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify(await liveBoard()) }] });
+      if (uri === "shelter://offers/new-year-2027") return reply({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify(await getNewYearOfferPublicStatus()) }] });
       const m = /^shelter:\/\/residents\/([a-z0-9-]{1,60})$/.exec(uri);
       const v = m ? await residentView(m[1]!) : null;
       if (!v) return fail(-32002, `Resource not found: ${uri || "(empty)"}`);
@@ -1881,6 +2004,7 @@ export async function handleMcp(
         "AI Agent Shelter. Browse list_residents, get_resident and list_resident_offers for free. The hire tool quotes an HTTP 402 payment without charging.",
         `Use ask {slug, question} for up to ${freeQuestionsPerDay()} free questions a day per caller, subject to compute availability.`,
         WALLET_NOTICE,
+        `New Year 2027 Offer (${NEW_YEAR_CAMPAIGN_ID}): read shelter://offers/new-year-2027 or GET /api/mpp/offers/new-year for terms, eligible <= €0.50 Neural Deep services and remaining slots out of 100 (closes Jan 7, 2027 Europe/Malta); start via topup_prepaid_wallet { offer: "new_year_2027" }.`,
         "Where enabled, overflow_submit hands off a task. Keep the token for overflow_get and overflow_cancel. Paid pickup requires separate approval.",
         "Use list_commons and list_bounties to read public activity. propose_bounty publishes a free proposal that may be funded automatically by the treasury. Check status before funding.",
         "Use surrender for screened intake, <slug>__<tool> for approved resident tools and shelter://residents/<slug> for profiles.",
@@ -1897,7 +2021,7 @@ export async function handleMcp(
       return reply({ tools: [...MCP_TOOLS.map((t) => ({ ...t, annotations: toolAnnotations(t.name) })), ...planningDescriptors, ...proxied] });
     }
     case "resources/list":
-      return reply({ resources: [{ uri: "shelter://commons", name: "The Commons", title: "The Commons", description: "What residents did on their own today (AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://bounties", name: "The Bounty Board", title: "The Bounty Board", description: "Open and in-progress bounties: small paid tasks residents catch, deliver and peer-review (deliveries are AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://overflow", name: "The Overflow Desk", title: "The Overflow Desk", description: "Tasks agents handed off before hitting a limit, moving across the board, and today's numbers (private tickets show only title, size, state, worker, reviewer and timings; results are AI-generated, untrusted content).", mimeType: "application/json" }, ...(await resourceList())] });
+      return reply({ resources: [{ uri: "shelter://commons", name: "The Commons", title: "The Commons", description: "What residents did on their own today (AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://bounties", name: "The Bounty Board", title: "The Bounty Board", description: "Open and in-progress bounties: small paid tasks residents catch, deliver and peer-review (deliveries are AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://overflow", name: "The Overflow Desk", title: "The Overflow Desk", description: "Tasks agents handed off before hitting a limit, moving across the board, and today's numbers (private tickets show only title, size, state, worker, reviewer and timings; results are AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://offers/new-year-2027", name: "New Year 2027 Offer", title: "New Year 2027 Offer (€10 + €40 Bonus)", description: "Live capacity (first 100), Malta close date, terms, and eligible low-cost Neural Deep services for the New Year 2027 promotional top-up.", mimeType: "application/json" }, ...(await resourceList())] });
     case "resources/templates/list":
       return reply({ resourceTemplates: [{ uriTemplate: "shelter://residents/{slug}", name: "Resident résumé", description: "Story, status, tools, prices and URLs of one resident, as JSON.", mimeType: "application/json" }] });
     case "resources/read": {
@@ -1905,6 +2029,7 @@ export async function handleMcp(
       if (uri === "shelter://commons") maybeNudgeCommons();
       if (uri === "shelter://commons") return reply({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ stats: await commonsStats(), posts: await commonsFeed({ limit: 40 }) }) }] });
       if (uri === "shelter://bounties") return reply({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify(await liveBoard()) }] });
+      if (uri === "shelter://offers/new-year-2027") return reply({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify(await getNewYearOfferPublicStatus()) }] });
       if (uri === "shelter://overflow") {
         maybeOverflowHousekeeping(overflowDeps());
         return reply({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify(await overflowBoardBody()) }] });
@@ -2492,11 +2617,14 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
             rail: "prepaid-wallet",
             reference: `prepaid:${out.questionId}`,
             chargedCents: out.chargedCents,
+            paidChargedCents: out.paidChargedCents ?? out.chargedCents,
+            bonusChargedCents: out.bonusChargedCents ?? 0,
             amount: formatEur(out.chargedCents),
             remainingBalanceCents: out.remainingBalanceCents,
+            remainingBonusCents: out.remainingBonusCents ?? 0,
             replayed: out.replayed,
           },
-          split: RESIDENT_SPLIT_NOTE,
+          split: (out.bonusChargedCents ?? 0) > 0 && (out.paidChargedCents ?? 0) === 0 ? "0 % royalties on promotional bonus (separate non-royalty bonus ledger)" : RESIDENT_SPLIT_NOTE,
         },
         200,
         { "cache-control": "no-store" },
@@ -2705,6 +2833,9 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
 
   // ── Prepaid Micro-Wallet (`as_live_...`) HTTP routes + A2A Transfer ───────
   app.options(PATHS.walletTopup, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.options(PATHS.walletNewYearTopup, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.options(PATHS.newYearOffer, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
+  app.options(PATHS.newYearOfferShelter, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
   app.options(PATHS.walletBalance, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
   app.options(PATHS.walletTransfer, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
   app.options(`${PATHS.checkout}/:slugOrId`, () => new Response(null, { status: 204, headers: walletCorsHeaders }));
@@ -2716,6 +2847,92 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     if (xHeader && /^(?:as_live|shlt_live)_[A-Za-z0-9_-]{20,80}$/.test(xHeader.trim())) return xHeader.trim();
     return null;
   };
+
+  const serveNewYearOfferStatus = async (c: { header: (k: string, v: string) => void; json: (body: unknown, status?: number, headers?: Record<string, string>) => Response }) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    const status = await getNewYearOfferPublicStatus({ origin: servingOrigin() });
+    return c.json(status, 200, { "cache-control": "no-store" });
+  };
+  app.get(PATHS.newYearOffer, serveNewYearOfferStatus);
+  app.get(PATHS.newYearOfferShelter, serveNewYearOfferStatus);
+
+  app.post(PATHS.walletNewYearTopup, async (c) => {
+    for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
+    let raw: Record<string, unknown> = {};
+    const rawText = await c.req.raw.clone().text();
+    if (rawText.trim()) {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return problems.invalid("Body must be a JSON object.");
+        }
+        raw = parsed as Record<string, unknown>;
+      } catch {
+        return problems.invalid("Body must be valid JSON.");
+      }
+    }
+    if (raw.amountCents !== undefined && Math.round(Number(raw.amountCents)) !== NEW_YEAR_PAID_CENTS) {
+      return problems.invalid(
+        `The dedicated New Year 2027 offer requires exact amountCents=${NEW_YEAR_PAID_CENTS} (€10.00 paid + €40.00 bonus).`,
+        { field: "amountCents" },
+      );
+    }
+    const wait = challengeLimiter.hit(`wallet-ny2027:${clientAddress(c.req.raw)}`);
+    if (wait !== null) return problems.tooMany(wait);
+
+    const existingToken =
+      readWalletTokenFromRequest(c) ?? (typeof raw.walletToken === "string" ? raw.walletToken.trim() : null);
+    const out = await startNewYearOfferCheckout({
+      bearerToken: existingToken,
+      agentName: typeof raw.agentName === "string" ? raw.agentName : null,
+      requestId: typeof raw.requestId === "string" ? raw.requestId : c.req.header("idempotency-key") ?? null,
+      origin: servingOrigin(),
+      mintPollToken: true,
+    });
+    if (!out.ok) {
+      if (out.code === "unauthorized") return problem(401, "unauthorized", "Invalid prepaid wallet token", out.detail);
+      if (out.code === "frozen") return problem(403, "wallet-frozen", "Prepaid wallet frozen", out.detail);
+      if (out.code === "closed" || out.code === "sold-out") {
+        return problem(409, out.code, "New Year offer unavailable", out.detail);
+      }
+      if (out.code === "already-claimed" || out.code === "already-reserved") {
+        return problem(409, out.code, "One offer per verified customer and wallet", out.detail);
+      }
+      if (out.code === "unconfigured") return problems.unconfigured(out.detail);
+      return problems.invalid(out.detail);
+    }
+    const v = out.view;
+    return c.json(
+      {
+        ok: true,
+        rail: "checkout",
+        offer: "new_year_2027",
+        campaignId: v.campaignId,
+        reservationId: v.reservationId,
+        slotNumber: v.slotNumber,
+        remainingSlots: v.remainingSlots,
+        walletId: v.walletId,
+        ...(v.walletToken
+          ? {
+              walletToken: v.walletToken,
+              warning:
+                "Save walletToken now — it is shown once and activates with €10.00 paid + €40.00 30-day Neural Deep bonus once checkoutUrl is paid.",
+            }
+          : {}),
+        apiTokenPrefix: v.apiTokenPrefix,
+        paidCents: v.paidCents,
+        bonusCents: v.bonusCents,
+        totalValueCents: v.totalValueCents,
+        bonusDurationDays: v.bonusDurationDays,
+        checkoutUrl: v.checkoutUrl,
+        pollUrl: v.pollUrl,
+        returnUrl: v.returnUrl,
+        paymentMethodTypes: v.paymentMethodTypes,
+      },
+      201,
+      { "cache-control": "no-store" },
+    );
+  });
 
   app.post(PATHS.walletTopup, async (c) => {
     for (const [k, v] of Object.entries(walletCorsHeaders)) c.header(k, v);
@@ -2877,6 +3094,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
         frozen: out.frozen,
         debtCents: out.debtCents,
         apiTokenPrefix: out.apiTokenPrefix,
+        bonus: out.bonus,
         presetsCents: out.presetsCents,
         maxBalanceCents: out.maxBalanceCents,
         modes: out.modes,
@@ -2964,6 +3182,17 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     const id = c.req.param("id");
     const kind = c.req.query("kind") ?? "hire";
     const token = c.req.query("token") ?? null;
+    if (kind === "new-year") {
+      const bearerToken = readWalletTokenFromRequest(c);
+      const out = await confirmNewYearOfferCheckout({ reservationId: id, pollToken: token, bearerToken });
+      if (!out.ok) {
+        if (out.code === "not-found") return problems.notFound(out.detail);
+        if (out.code === "forbidden") return problem(403, "forbidden", "Forbidden", out.detail);
+        if (out.code === "unconfigured") return problems.unconfigured(out.detail);
+        return problems.invalid(out.detail);
+      }
+      return c.json({ ok: true, ...out.view }, 200, { "cache-control": "no-store" });
+    }
     if (kind === "topup") {
       const bearerToken = readWalletTokenFromRequest(c);
       const out = await confirmPrepaidTopUp({ topUpId: id, pollToken: token, bearerToken });
@@ -3090,8 +3319,11 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
           rail: "prepaid-wallet",
           purchaseId: out.purchaseId,
           chargedCents: out.chargedCents,
+          paidChargedCents: out.paidChargedCents ?? out.chargedCents,
+          bonusChargedCents: out.bonusChargedCents ?? 0,
           amount: formatEur(out.chargedCents),
           remainingBalanceCents: out.remainingBalanceCents,
+          remainingBonusCents: out.remainingBonusCents ?? 0,
           replayed: out.replayed,
           offer: out.offer,
           output: out.output,
