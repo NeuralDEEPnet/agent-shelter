@@ -1,4 +1,5 @@
-import { BonusLink, useNewYearSlots } from "@/components/shelter/new-year-bonus";
+import { useNewYearSlots } from "@/lib/use-new-year-slots";
+import { BonusLink } from "@/components/shelter/new-year-bonus";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronUp, Copy, Zap } from "lucide-react";
