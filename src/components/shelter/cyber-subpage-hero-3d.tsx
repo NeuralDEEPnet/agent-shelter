@@ -1,8 +1,20 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import type { CyberHeroVariant } from "@/components/shelter/cyber-subpage-webgl";
+import { lazyWithChunkRecovery } from "@/lib/chunk-load";
+import { canAttemptWebGL2 } from "@/lib/webgl";
 import { cn } from "@/lib/utils";
 
-const CyberSubpageWebGL = lazy(() => import("@/components/shelter/cyber-subpage-webgl"));
+function CyberSubpageWebGLChunkFallback({ onUnavailable }: { onUnavailable?: () => void }) {
+  useEffect(() => {
+    onUnavailable?.();
+  }, [onUnavailable]);
+  return null;
+}
+
+const CyberSubpageWebGL = lazyWithChunkRecovery(
+  () => import("@/components/shelter/cyber-subpage-webgl"),
+  CyberSubpageWebGLChunkFallback,
+);
 
 function BlueprintFallbackSvg({ accentHex, label }: { accentHex: string; label: string }) {
   return (
@@ -88,12 +100,7 @@ export function CyberSubpageHero3D({
 
   useEffect(() => {
     setMounted(true);
-    try {
-      const c = document.createElement("canvas");
-      if (!(c.getContext("webgl2") || c.getContext("webgl"))) {
-        setWebglOk(false);
-      }
-    } catch {
+    if (!canAttemptWebGL2()) {
       setWebglOk(false);
     }
   }, []);

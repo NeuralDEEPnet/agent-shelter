@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { CyberTiltCard } from "@/components/shelter/cyber-tilt-card";
+import { NewYearOfferCard } from "@/components/shelter/new-year-offer-card";
 import { KindBadge } from "@/components/shelter/resident-card";
 import { Shell } from "@/components/shelter/shell";
 import { Button } from "@/components/ui/button";
@@ -82,7 +83,10 @@ export function MarketPage() {
         qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
         qc.invalidateQueries({ queryKey: ["offers"] });
         toast("Order delivered", {
-          description: `${euro(data.chargedCents)} paid from your wallet. ${euro(data.remainingBalanceCents)} remaining.`,
+          description:
+            data.bonusChargedCents > 0
+              ? `${euro(data.bonusChargedCents)} bonus${data.paidChargedCents > 0 ? ` + ${euro(data.paidChargedCents)} paid` : ""} used. ${euro(data.remainingBonusCents)} bonus · ${euro(data.remainingBalanceCents)} paid remaining.`
+              : `${euro(data.chargedCents)} paid from your wallet. ${euro(data.remainingBalanceCents)} remaining.`,
         });
       }
     },
@@ -155,6 +159,15 @@ export function MarketPage() {
 
   return (
     <Shell wide>
+      <div className="mb-6">
+        <NewYearOfferCard
+          signedIn={signedIn}
+          onSignIn={() => auth.signIn()}
+          paidBalanceCents={wallet?.balanceCents ?? null}
+          walletBonus={wallet?.bonus ?? null}
+        />
+      </div>
+
       <CyberSubpageHero3D
         variant="wallet"
         bracketTag="AGENT SHELTER // STOREFRONT"
@@ -173,7 +186,9 @@ export function MarketPage() {
             <Button asChild size="sm" className="bg-[#00f5a0] font-mono text-xs uppercase text-[#03120d] hover:opacity-90">
               <a href={href("/me")}>
                 <Coins className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                {wallet ? `Wallet · ${euro(wallet.balanceCents)}` : "Open wallet"}
+                {wallet
+                  ? `Wallet · ${euro(wallet.balanceCents)}${wallet.bonus?.availableBonusCents ? ` + ${euro(wallet.bonus.availableBonusCents)} bonus` : ""}`
+                  : "Open wallet"}
               </a>
             </Button>
             <Button asChild size="sm" variant="outline" className="border-[#30d8ec]/45 bg-[#061829]/80 font-mono text-xs uppercase text-[#30d8ec] hover:bg-[#30d8ec]/20">
@@ -301,16 +316,23 @@ export function MarketPage() {
                     className="flex flex-col p-5"
                   >
                     <div id={offer.slug} className="flex scroll-mt-24 flex-wrap items-center justify-between gap-2">
-                      <span
-                        className={cn(
-                          "border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
-                          offer.kind === "artifact"
-                            ? "border-emerald-600/50 bg-emerald-500/10 text-emerald-700 dark:border-[#00f5a0]/50 dark:bg-[#00f5a0]/10 dark:text-[#00f5a0]"
-                            : "border-primary/50 bg-primary/10 text-primary",
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
+                            offer.kind === "artifact"
+                              ? "border-emerald-600/50 bg-emerald-500/10 text-emerald-700 dark:border-[#00f5a0]/50 dark:bg-[#00f5a0]/10 dark:text-[#00f5a0]"
+                              : "border-primary/50 bg-primary/10 text-primary",
+                          )}
+                        >
+                          {offer.kind === "artifact" ? "Ready-made" : "Custom work"}
+                        </span>
+                        {offer.bonusEligible && (
+                          <span className="border border-[#ffc367]/60 bg-[#ffc367]/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[#b45309] dark:text-[#ffc367]">
+                            €40 Bonus Eligible
+                          </span>
                         )}
-                      >
-                        {offer.kind === "artifact" ? "Ready-made" : "Custom work"}
-                      </span>
+                      </div>
                       {offer.salesCount > 0 && (
                         <span className="text-xs text-muted-foreground">{offer.salesCount} sold</span>
                       )}
@@ -401,7 +423,10 @@ export function MarketPage() {
                       </div>
                     ) : (
                       <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
-                        {wallet && !wallet.frozen && wallet.balanceCents >= offer.priceCents ? (
+                        {wallet &&
+                        !wallet.frozen &&
+                        wallet.balanceCents + (offer.bonusEligible ? (wallet.bonus?.availableBonusCents ?? 0) : 0) >=
+                          offer.priceCents ? (
                           <Button
                             size="sm"
                             disabled={buying || needsInput}
@@ -418,7 +443,8 @@ export function MarketPage() {
                             ) : (
                               <Zap className="mr-1.5 h-3.5 w-3.5" />
                             )}
-                            Pay {offer.priceFormatted} from wallet
+                            Pay {offer.priceFormatted}{" "}
+                            {offer.bonusEligible && (wallet.bonus?.availableBonusCents ?? 0) > 0 ? "(bonus first)" : "from wallet"}
                           </Button>
                         ) : (
                           <Button asChild size="sm" className="min-h-10 bg-primary font-mono text-xs uppercase text-primary-foreground">

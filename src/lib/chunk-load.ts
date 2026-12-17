@@ -1,4 +1,4 @@
-import { lazy, type ReactNode } from "react";
+import { lazy, type ComponentProps, type ReactNode } from "react";
 
 export const CHUNK_RELOAD_GUARD = "shelter:chunk-reload";
 
@@ -104,7 +104,11 @@ export function isChunkLoadError(error: unknown): boolean {
     name === "ChunkLoadError" ||
     message.includes("Failed to fetch dynamically imported module") ||
     message.includes("error loading dynamically imported module") ||
-    message.includes("Importing a module script failed")
+    message.includes("Importing a module script failed") ||
+    message.includes("Failed to load module script") ||
+    message.includes("does not provide an export named") ||
+    message.includes("Importing binding name") ||
+    message.includes("import not found:")
   );
 }
 
@@ -204,7 +208,7 @@ export type AnyLazyComponent = Parameters<typeof lazy>[0] extends () => Promise<
  */
 export async function resolveChunkWithRecovery<C extends AnyLazyComponent>(
   load: () => Promise<{ default: C }>,
-  FallbackComponent: () => ReactNode,
+  FallbackComponent: ((props: ComponentProps<C>) => ReactNode) | (() => ReactNode),
   options: {
     retryDelayMs?: number;
     hasWindow?: boolean;
@@ -252,7 +256,7 @@ export async function resolveChunkWithRecovery<C extends AnyLazyComponent>(
  */
 export function lazyWithChunkRecovery<C extends AnyLazyComponent>(
   load: () => Promise<{ default: C }>,
-  FallbackComponent: () => ReactNode,
+  FallbackComponent: ((props: ComponentProps<C>) => ReactNode) | (() => ReactNode),
   retryDelayMs = 600,
 ) {
   return lazy(() =>

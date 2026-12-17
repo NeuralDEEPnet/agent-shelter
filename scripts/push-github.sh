@@ -33,7 +33,14 @@ tar -C "$SRC" \
   --exclude="*.log" --exclude="./logs" \
   --exclude="*.pem" --exclude="*.key" \
   --exclude="./dev-api-exports.d.ts" \
+  --exclude="./src/api/private" \
+  --exclude="./scripts/verify-new-year-offer.private.test.ts" \
   -cf - . | tar -C "$MIRROR" -xf -
+
+# Never publish proprietary Adaptive-only server logic; install the inert public placeholder in the mirror instead.
+rm -rf "$MIRROR/src/api/private" "$MIRROR/scripts/verify-new-year-offer.private.test.ts"
+mkdir -p "$MIRROR/src/api/private"
+cp "$SRC/stubs/private/new-year-offer.public.ts" "$MIRROR/src/api/private/new-year-offer.private.ts"
 
 # Vendor shared packages so external agents can run npm install without missing ../shared
 mkdir -p "$MIRROR/packages"

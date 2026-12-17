@@ -206,8 +206,11 @@ export type StripeCheckoutSession = {
   amount_total?: number | null;
   currency?: string | null;
   url?: string | null;
+  expires_at?: number | null;
   client_reference_id?: string | null;
   customer?: string | { id: string } | null;
+  customer_email?: string | null;
+  customer_details?: { email?: string | null; name?: string | null } | null;
   subscription?: string | { id: string } | StripeSubscription | null;
   payment_intent?: string | { id: string } | null;
   payment_method_types?: string[];

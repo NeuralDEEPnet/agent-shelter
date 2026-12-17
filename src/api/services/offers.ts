@@ -3,6 +3,15 @@ import { formatEur, MIN_CHARGE_CENTS, refundPayment } from "@neuraldeep/mpp-kit"
 import { db } from "@/api/db";
 import { servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
 import {
+  attachPromoRedemptionInTx,
+  getPromoRedemptionForTarget,
+  getWalletBonusSummary,
+  isEligibleNeuralDeepOffer,
+  reservePromoAndPaidInTx,
+  restorePromoRedemptionInTx,
+  settlePromoRedemptionInTx,
+} from "@/api/private/new-year-offer.private";
+import {
   BillingUnavailable,
   billingConfigured,
   createCascadingCheckout,
@@ -121,6 +130,7 @@ export type PublicOfferView = {
     tagline: string;
     status: string;
   };
+  bonusEligible?: boolean;
   buyUrl: string;
   pageUrl: string;
 };
@@ -155,6 +165,7 @@ const PUBLIC_OFFER_SELECT = {
   inputHint: true,
   tags: true,
   priceCents: true,
+  status: true,
   salesCount: true,
   earnedCents: true,
   viewsCount: true,
@@ -168,6 +179,9 @@ const PUBLIC_OFFER_SELECT = {
       kind: true,
       tagline: true,
       status: true,
+      inHouse: true,
+      creatorName: true,
+      spec: true,
     },
   },
 } as const;
@@ -183,16 +197,40 @@ function toPublicOfferView(
     inputHint: string | null;
     tags: string;
     priceCents: number;
+    status?: string;
     salesCount: number;
     earnedCents: number;
     viewsCount: number;
     createdAt: Date;
     updatedAt: Date;
-    resident: { id: string; slug: string; name: string; kind: string; tagline: string; status: string };
+    resident: {
+      id: string;
+      slug: string;
+      name: string;
+      kind: string;
+      tagline: string;
+      status: string;
+      inHouse?: boolean;
+      creatorName?: string;
+      spec?: string;
+    };
   },
   origin = servingOrigin(),
 ): PublicOfferView {
   const stripePriceCents = Math.max(MIN_STRIPE_CHECKOUT_CENTS, row.priceCents);
+  const bonusEligible =
+    typeof row.resident.inHouse === "boolean" && typeof row.resident.creatorName === "string"
+      ? isEligibleNeuralDeepOffer({
+          status: row.status ?? "active",
+          priceCents: row.priceCents,
+          resident: {
+            inHouse: row.resident.inHouse,
+            creatorName: row.resident.creatorName,
+            spec: row.resident.spec,
+            status: row.resident.status,
+          },
+        })
+      : false;
   return {
     id: row.id,
     slug: row.slug,
@@ -211,7 +249,15 @@ function toPublicOfferView(
     viewsCount: row.viewsCount,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    resident: row.resident,
+    resident: {
+      id: row.resident.id,
+      slug: row.resident.slug,
+      name: row.resident.name,
+      kind: row.resident.kind,
+      tagline: row.resident.tagline,
+      status: row.resident.status,
+    },
+    bonusEligible,
     buyUrl: `${origin}/api/mpp/offers/${encodeURIComponent(row.slug)}/buy`,
     pageUrl: `${origin}/market#${encodeURIComponent(row.slug)}`,
   };
@@ -1089,7 +1135,10 @@ export type BuyOfferWithWalletOutcome =
       purchaseId: string;
       rail: "prepaid-wallet";
       chargedCents: number;
+      paidChargedCents?: number;
+      bonusChargedCents?: number;
       remainingBalanceCents: number;
+      remainingBonusCents?: number;
       offer: PublicOfferView;
       output: string;
       toolUsed: string | null;
@@ -1100,6 +1149,7 @@ export type BuyOfferWithWalletOutcome =
       code: "invalid" | "not-found" | "frozen" | "insufficient-balance" | "paused" | "capacity" | "failed";
       detail: string;
       balanceCents?: number;
+      availableBonusCents?: number;
     };
 
 // A static artifact is a sale, but only a delivered gig answers a paid call.
@@ -1135,6 +1185,9 @@ export async function buyOfferWithPrepaidAccount(input: {
           kind: true,
           tagline: true,
           status: true,
+          inHouse: true,
+          creatorName: true,
+          spec: true,
           creatorSharePct: true,
           budgetUnits: true,
           stipendUnits: true,
@@ -1180,13 +1233,20 @@ export async function buyOfferWithPrepaidAccount(input: {
     return { ok: false, code: "invalid", detail: "Request ID already used for a different order." };
   }
   if (existing && existing.status === "delivered") {
-    const acct = await db.prepaidAccount.findUnique({ where: { userId: input.userId } });
+    const [acct, red, bonusView] = await Promise.all([
+      db.prepaidAccount.findUnique({ where: { userId: input.userId } }),
+      getPromoRedemptionForTarget("offer", existing.id),
+      getWalletBonusSummary(input.userId),
+    ]);
     return {
       ok: true,
       purchaseId: existing.id,
       rail: "prepaid-wallet",
       chargedCents: existing.amountCents,
+      paidChargedCents: red ? red.paidCents : existing.amountCents,
+      bonusChargedCents: red ? red.bonusCents : 0,
       remainingBalanceCents: acct?.balanceCents ?? 0,
+      remainingBonusCents: bonusView.availableBonusCents,
       offer: toPublicOfferView(offerRow),
       output: existing.deliveredOutput,
       toolUsed: existing.toolUsed,
@@ -1199,30 +1259,24 @@ export async function buyOfferWithPrepaidAccount(input: {
   }
 
   const priceCents = offerRow.priceCents;
+  const eligibleForBonus = isEligibleNeuralDeepOffer(offerRow);
 
-  // Atomic reservation
+  // Atomic reservation across separate promotional bonus ledger (eligible Neural Deep <= 50c only) + paid EUR balance
   const reserved = await db.$transaction(async (tx) => {
-    const a = await tx.prepaidAccount.upsert({ where: { userId: input.userId }, create: { userId: input.userId }, update: {} });
-    if (a.frozen) {
-      return { ok: false as const, code: "frozen" as const, detail: "Your prepaid balance is held for a payment review.", balanceCents: a.balanceCents };
-    }
-    if (a.balanceCents < priceCents) {
-      return {
-        ok: false as const,
-        code: "insufficient-balance" as const,
-        detail: `Prepaid balance (${formatEur(a.balanceCents)}) is below ${formatEur(priceCents)}. Top up from €0.50.`,
-        balanceCents: a.balanceCents,
-      };
-    }
-    const debited = await tx.prepaidAccount.updateMany({
-      where: { userId: input.userId, frozen: false, balanceCents: { gte: priceCents } },
-      data: { balanceCents: { decrement: priceCents }, heldCents: { increment: priceCents } },
+    const preId = `rop_${randomBytes(12).toString("hex")}`;
+    const split = await reservePromoAndPaidInTx(tx, {
+      userId: input.userId,
+      totalCents: priceCents,
+      eligibleForBonus,
+      reservePaidNote: `Offer "${offerRow.title.slice(0, 60)}" (${formatEur(priceCents)})`,
+      reserveBonusNote: `Eligible Neural Deep offer "${offerRow.title.slice(0, 55)}" (${formatEur(priceCents)})`,
+      referenceSuffix: `offer:${preId}`,
     });
-    if (debited.count === 0) {
-      return { ok: false as const, code: "insufficient-balance" as const, detail: "Not enough prepaid credit available.", balanceCents: a.balanceCents };
-    }
+    if (!split.ok) return split;
+
     const p = await tx.residentOfferPurchase.create({
       data: {
+        id: preId,
         offerId: offerRow.id,
         residentId: offerRow.residentId,
         buyerKind: "wallet",
@@ -1233,20 +1287,25 @@ export async function buyOfferWithPrepaidAccount(input: {
         status: "delivering",
       },
     });
-    await tx.prepaidEntry.create({
-      data: {
-        userId: input.userId,
-        reference: `reserve-offer:${p.id}`,
-        kind: "reserve",
-        deltaCents: -priceCents,
-        note: `Offer "${offerRow.title.slice(0, 60)}" (${formatEur(priceCents)})`,
-      },
+    await attachPromoRedemptionInTx(tx, {
+      purchaseKind: "offer",
+      targetId: p.id,
+      requestKey: `offer:${input.userId}:${reqId}`,
+      userId: input.userId,
+      grantId: split.grantId,
+      residentSlug: offerRow.resident.slug,
+      offerSlug: offerRow.slug,
+      totalCents: priceCents,
+      bonusCents: split.bonusCents,
+      paidCents: split.paidCents,
     });
-    return { ok: true as const, purchase: p };
+    return { ok: true as const, purchase: p, bonusCents: split.bonusCents, paidCents: split.paidCents };
   });
 
   if (!reserved.ok) return reserved;
   const purchase = reserved.purchase;
+  const paidChargedCents = reserved.paidCents;
+  const bonusChargedCents = reserved.bonusCents;
 
   if (offerRow.resident.status === "hibernated") {
     await wakeResident(offerRow.resident.id, "system", `Woken by storefront purchase (${purchase.id}).`);
@@ -1271,46 +1330,37 @@ export async function buyOfferWithPrepaidAccount(input: {
           where: { id: purchase.id },
           data: { status: "failed", statusNote: turn.detail },
         });
-        const a = await tx.prepaidAccount.findUnique({ where: { userId: input.userId } });
-        const debtRecovery = Math.min(a?.debtCents ?? 0, priceCents);
-        const restore = priceCents - debtRecovery;
-        const u = await tx.prepaidAccount.update({
-          where: { userId: input.userId },
-          data: {
-            balanceCents: { increment: restore },
-            heldCents: { decrement: priceCents },
-            debtCents: { decrement: debtRecovery },
-          },
+        return restorePromoRedemptionInTx(tx, {
+          purchaseKind: "offer",
+          targetId: purchase.id,
+          userId: input.userId,
+          fallbackTotalCents: priceCents,
+          paidRefundRef: `refund-offer:${purchase.id}`,
+          reasonNote: `Refunded gig "${offerRow.title.slice(0, 50)}" (${turn.reason})`,
         });
-        await tx.prepaidEntry.create({
-          data: {
-            userId: input.userId,
-            reference: `refund-offer:${purchase.id}`,
-            kind: "delivery-refund",
-            deltaCents: restore,
-            note: `Refunded gig "${offerRow.title.slice(0, 50)}" (${turn.reason})`,
-          },
-        });
-        return u;
       });
       return {
         ok: false,
         code: turn.reason === "paused" ? "paused" : ["budget", "global", "rate"].includes(turn.reason) ? "capacity" : "failed",
-        detail: `${turn.detail} Your ${formatEur(priceCents)} prepaid credit was restored.`,
-        balanceCents: restored.balanceCents,
+        detail: `${turn.detail} Your ${formatEur(priceCents)} wallet credit was restored.`,
+        balanceCents: restored.paidBalanceCents,
+        availableBonusCents: restored.availableBonusCents,
       };
     }
     output = turn.answer;
     toolUsed = turn.toolUsed;
   }
 
-  await accrueOfferHundredthCentRoyalties({
-    purchaseId: purchase.id,
-    residentId: offerRow.resident.id,
-    priceCents,
-    creatorSharePct: offerRow.resident.creatorSharePct,
-    offerSlug: offerRow.slug,
-  });
+  // Promotional bonus never generates royalties, ledger settlements, resident wallet credits, or creator payouts.
+  if (paidChargedCents > 0) {
+    await accrueOfferHundredthCentRoyalties({
+      purchaseId: purchase.id,
+      residentId: offerRow.resident.id,
+      priceCents: paidChargedCents,
+      creatorSharePct: offerRow.resident.creatorSharePct,
+      offerSlug: offerRow.slug,
+    });
+  }
 
   const updated = await db.$transaction(async (tx) => {
     await tx.residentOfferPurchase.update({
@@ -1322,20 +1372,38 @@ export async function buyOfferWithPrepaidAccount(input: {
         deliveredAt: new Date(),
       },
     });
-    const acct = await tx.prepaidAccount.update({
-      where: { userId: input.userId },
-      data: { heldCents: { decrement: priceCents } },
+    const acct =
+      paidChargedCents > 0
+        ? await tx.prepaidAccount.update({
+            where: { userId: input.userId },
+            data: { heldCents: { decrement: paidChargedCents } },
+          })
+        : await tx.prepaidAccount.upsert({
+            where: { userId: input.userId },
+            create: { userId: input.userId },
+            update: {},
+          });
+    const promoSettled = await settlePromoRedemptionInTx(tx, {
+      purchaseKind: "offer",
+      targetId: purchase.id,
+      userId: input.userId,
     });
     const nextOffer = await tx.residentOffer.update({
       where: { id: offerRow.id },
-      data: { salesCount: { increment: 1 }, earnedCents: { increment: priceCents } },
+      data: {
+        salesCount: { increment: 1 },
+        ...(paidChargedCents > 0 ? { earnedCents: { increment: paidChargedCents } } : {}),
+      },
       select: PUBLIC_OFFER_SELECT,
     });
     await tx.resident.update({
       where: { id: offerRow.resident.id },
-      data: { ...deliveredOfferActivity(offerRow.kind), earnedCents: { increment: priceCents } },
+      data: {
+        ...deliveredOfferActivity(offerRow.kind),
+        ...(paidChargedCents > 0 ? { earnedCents: { increment: paidChargedCents } } : {}),
+      },
     });
-    return { acct, nextOffer };
+    return { acct, nextOffer, remainingBonusCents: promoSettled.remainingBonusCents };
   });
 
   return {
@@ -1343,7 +1411,10 @@ export async function buyOfferWithPrepaidAccount(input: {
     purchaseId: purchase.id,
     rail: "prepaid-wallet",
     chargedCents: priceCents,
+    paidChargedCents,
+    bonusChargedCents,
     remainingBalanceCents: updated.acct.balanceCents,
+    remainingBonusCents: updated.remainingBonusCents,
     offer: toPublicOfferView(updated.nextOffer),
     output,
     toolUsed,

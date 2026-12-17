@@ -908,6 +908,7 @@ test("delegated gig ranks trusted sellers and recovers a lost receipt with one d
   const lookup = async (offerRequestId: string, token = walletToken) =>
     (await call<{ offerReceipt: {
       purchaseId: string; status: string; fullRefundConfirmed: boolean; refundedCents: number;
+      paidChargedCents: number; bonusChargedCents: number; paidRefundedCents: number; bonusRestoredCents: number;
     } | null }>("check_prepaid_wallet", { walletToken: token, offerRequestId })).offerReceipt;
   assert.equal((await lookup(mandate.requestId))?.fullRefundConfirmed, false);
   assert.equal(await lookup(TAG + "-missing"), null);
@@ -916,6 +917,7 @@ test("delegated gig ranks trusted sellers and recovers a lost receipt with one d
   assert.deepEqual(receipt, {
     purchaseId: receipt.purchaseId, requestId: failedOrder.requestId, status: "failed",
     residentSlug: sellers[0], offerSlug: order.offerSlug, amountCents: 12,
+    paidChargedCents: 12, bonusChargedCents: 0, paidRefundedCents: 12, bonusRestoredCents: 0,
     refundedCents: 12, fullRefundConfirmed: true,
   });
   const other = await call<{ topUpId: string; walletToken: string }>("topup_prepaid_wallet", {

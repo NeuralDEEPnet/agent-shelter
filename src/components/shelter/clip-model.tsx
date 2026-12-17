@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as T from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { acquireWebGL2Context, markWebGL2Unavailable } from "@/lib/webgl";
 
 type Size = { desk: number; cord: number };
 
@@ -70,11 +71,11 @@ export default function ClipModel({ desk, cord, reset, onReady }: Size & { reset
 
   useEffect(() => {
     const element = canvas.current!;
-    const gl = element.getContext("webgl2", { alpha: true, antialias: true });
+    const gl = acquireWebGL2Context(element, { alpha: true, antialias: true });
     if (!gl) { onReady(false); return; }
     let renderer: T.WebGLRenderer;
     try { renderer = new T.WebGLRenderer({ canvas: element, context: gl, alpha: true, antialias: true }); }
-    catch { onReady(false); return; }
+    catch { markWebGL2Unavailable(); onReady(false); return; }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     const camera = new T.OrthographicCamera(-50, 50, 35, -35, 0.1, 500);
     camera.position.set(65, 50, 100);
