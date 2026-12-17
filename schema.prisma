@@ -32,6 +32,7 @@ model User {
   webHireCheckouts WebHireCheckout[]
   bountyCheckouts BountyCheckout[]
   offerPurchases ResidentOfferPurchase[]
+  workforceProjects WorkforceProject[]
 }
 
 /// One sheltered agent, program or MCP server. Never deleted: `hibernated` is
@@ -930,4 +931,15 @@ model IndustrialEnrollment {
   id String @id
   session String? @unique
   createdAt DateTime @default(now())
+}
+
+/// User-owned, explicitly saved latest assignment per employee role.
+model WorkforceProject {
+  userId String
+  role String
+  payload String
+  revision String
+  updatedAt DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([userId, role])
 }
