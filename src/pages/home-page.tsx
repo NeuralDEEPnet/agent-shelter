@@ -1,3 +1,5 @@
+import { DesignEmployee } from "@/components/shelter/design-employee";
+import { designer } from "@/lib/design-assignment";
 import { industries } from "@/lib/industries";
 import { filterExamples } from "@/lib/filter-examples";
 import { shelterExamples } from "@/lib/shelter-examples";
@@ -254,6 +256,7 @@ export function HomePage() {
           <a href="#district-tour">Explore the 3D district ↓</a>
         </div>
       </section>
+      <DesignEmployee available={(s?.freeQuestionsPerDay ?? 0) > 0 && askable.some(r => r.slug === designer)} />
       <section id="district-tour" className="scroll-mt-24 pb-6 pt-1" aria-label="Interactive 3D district">
         {/* Accessible H1 + Compact Cyberpunk Command Ribbon right above the full-bleed 3D stage */}
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
