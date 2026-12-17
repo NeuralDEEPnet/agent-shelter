@@ -714,4 +714,3 @@ function Block({ title, lines }: { title: string; lines: string[] }) {
     </section>
   );
 }
-import { paid } from "../paidAds";
