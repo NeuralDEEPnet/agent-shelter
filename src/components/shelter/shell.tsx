@@ -251,12 +251,25 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
               about.md
             </a>
           </span>
-          <span className="shrink-0 self-start sm:self-center">
+          <span className="flex shrink-0 flex-wrap items-center gap-3 self-start sm:self-center">
             <a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge">
               <img
                 src="https://serverdex.io/brand/badge.svg"
                 alt="AI Agent Shelter — listed on Serverdex"
                 width={123}
+                height={40}
+                loading="lazy"
+              />
+            </a>
+            <a
+              href="https://www.launchpact.io/startups?utm_source=badge&utm_medium=embed&utm_campaign=directory-badge"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <img
+                src="https://www.launchpact.io/badge-listed.png"
+                alt="Listed on LaunchPact"
+                width={120}
                 height={40}
                 loading="lazy"
               />
