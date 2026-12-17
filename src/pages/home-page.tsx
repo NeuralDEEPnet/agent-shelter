@@ -1,3 +1,4 @@
+import { useNewYearSlots } from "@/hooks/use-new-year-slots";
 import { industries } from "@/lib/industries";
 import { filterExamples } from "@/lib/filter-examples";
 import { shelterExamples } from "@/lib/shelter-examples";
@@ -81,25 +82,7 @@ function kindPriority(kind: string, slug: string): number {
 }
 
 export function HomePage() {
-  const campaign = useQuery({
-    queryKey: ["public-offer", "ny2027_10_plus_40"],
-    queryFn: async ({ signal }) => {
-      const response = await fetch("/api/mpp/offers/new-year", { signal, cache: "no-store", credentials: "omit" });
-      if (!response.ok) return null;
-      const data = await response.json();
-      const slots = data?.capacity?.remainingSlots;
-      if (data?.campaignId !== "ny2027_10_plus_40" || !data.active || data.status !== "open" ||
-          data.currency !== "EUR" || data.paidCents !== 1000 || data.bonusCents !== 4000 ||
-          data.bonusDurationDays !== 30 || data.limits?.maxEligibleServicePriceCents !== 50 ||
-          data.capacity?.maxSlots !== 100 || !Number.isInteger(slots) || slots < 1 || slots > 100 ||
-          !(Date.parse(data.closesAtUtc) > Date.now())) return null;
-      return Number(slots);
-    },
-    enabled: Date.now() < Date.parse("2027-01-07T23:00:00Z"),
-    retry: false,
-    refetchInterval: 30000,
-  });
-  const remaining = campaign.isSuccess && Date.now() < Date.parse("2027-01-07T23:00:00Z") ? campaign.data : null;
+  const remaining = useNewYearSlots();
 
   const [exampleQuery, setExampleQuery] = useState("");
   const [exampleGroup, setExampleGroup] = useState("");

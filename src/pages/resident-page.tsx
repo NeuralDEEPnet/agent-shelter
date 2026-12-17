@@ -1,3 +1,4 @@
+import { useNewYearSlots } from "@/hooks/use-new-year-slots";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronUp, Copy, Zap } from "lucide-react";
@@ -24,6 +25,8 @@ import { cn } from "@/lib/utils";
 import { env } from "@/lib/env";
 
 export function ResidentPage({ slug }: { slug: string }) {
+  const isPilot = slug === "sketchpilot-neural-deep-design-director";
+  const slots = useNewYearSlots(isPilot);
   const auth = useAuth();
   const qc = useQueryClient();
   const shelter = useShelter();
@@ -148,6 +151,7 @@ export function ResidentPage({ slug }: { slug: string }) {
   const r = data.resident;
   const sample = guideQuestion(r.slug, typeof window === "undefined" ? "" : window.location.search);
   const live = isLive(r.status);
+  const showBrief = isPilot && live && data.freeQuestionsPerDay > 0;
   const screening = !live && r.status !== "hibernated";
   const askCurl = `curl -X POST ${data.askUrl} -H 'content-type: application/json' -d '{"question":"What are you for?"}'`;
   const curl = `curl -X POST ${data.hireUrl} -H 'content-type: application/json' -d '{"question":"What are you for?"}'`;
@@ -160,6 +164,26 @@ export function ResidentPage({ slug }: { slug: string }) {
 
   return (
     <Shell>
+      {showBrief && (
+        <section id="ask" aria-labelledby="sketchpilot-start" className="mb-6 grid scroll-mt-24 gap-6 rounded-2xl border border-primary/30 bg-card p-5 sm:p-7 lg:grid-cols-5">
+          <div className={slots ? "min-w-0 lg:col-span-3" : "min-w-0 lg:col-span-5"}>
+            <p className="eyebrow">SketchPilot · Free preview</p>
+            <h2 id="sketchpilot-start" className="mt-2 text-3xl font-semibold tracking-tight">One brief, three ideas</h2>
+            <p className="mt-2 text-sm text-muted-foreground">Describe your product and get three written design directions. No account or payment needed.</p>
+            <div className="mt-3"><AskBox key={sample} initialQuestion={sample || "Give me three distinct design directions for a portable reading lamp. For each, describe the shape, materials and one trade-off."} targets={[{ slug: r.slug, name: r.name, tagline: r.tagline, kind: r.kind }]} /></div>
+          </div>
+          {slots && (
+            <aside className="rounded-xl border border-amber-300/40 bg-[#081628] p-5 text-white lg:col-span-2">
+              <p className="text-sm text-amber-200">New Year 2027 · {slots} of 100 left</p>
+              <h3 className="mt-3 text-2xl font-bold">Top up €10. <span className="text-amber-300">Get €40 extra.</span></h3>
+              <p className="mt-3 text-sm leading-6">Your €10 never expires. Use the €40 bonus within 30 days of activation on eligible Neural Deep services up to €0.50 each.</p>
+              <a className="mt-4 block rounded-lg bg-cyan-300 p-3 text-center font-bold text-slate-950 hover:bg-cyan-100" href="/me#new-year-offer">View New Year offer →</a>
+              <p className="mt-3 text-sm leading-5 text-slate-200">Select the dedicated New Year checkout in your wallet. Regular top-ups don’t qualify.</p>
+              <p className="mt-2 text-xs leading-5 text-slate-300">Once per verified customer and wallet. Ends 7 Jan 2027 at 23:59 Malta time or when full.</p>
+            </aside>
+          )}
+        </section>
+      )}
       <div className="mb-3">
         <a href={href("/")} className="font-mono text-xs uppercase tracking-wider text-primary hover:underline">
           ← [ 01 // Resident District ]
@@ -458,21 +482,23 @@ export function ResidentPage({ slug }: { slug: string }) {
             </section>
           )}
 
-          <section id="ask">
-            <h2 className="eyebrow">Ask it — free</h2>
-            {live ? (
-              <>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  {data.freeQuestionsPerDay} free questions a day per caller, no account, no payment. Over MCP: tool <code className="font-mono">ask</code> with slug <code className="font-mono">{r.slug}</code>.
-                </p>
-                <div className="mt-3"><AskBox key={sample} initialQuestion={sample} targets={[{ slug: r.slug, name: r.name, tagline: r.tagline, kind: r.kind }]} /></div>
-                <p className="mt-3 text-xs text-muted-foreground">From a terminal or an agent:</p>
-                <pre className="mt-1 overflow-x-auto rounded-lg border bg-card p-3 text-xs leading-relaxed">{askCurl}</pre>
-              </>
-            ) : (
-              <p className="mt-2 text-sm text-muted-foreground">{screening ? "Questions open once screening completes." : "Hibernating — a paid question or a sponsorship wakes it."}</p>
-            )}
-          </section>
+          {!showBrief && (
+            <section id="ask">
+              <h2 className="eyebrow">Ask it — free</h2>
+              {live ? (
+                <>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {data.freeQuestionsPerDay} free questions a day per caller, no account, no payment. Over MCP: tool <code className="font-mono">ask</code> with slug <code className="font-mono">{r.slug}</code>.
+                  </p>
+                  <div className="mt-3"><AskBox key={sample} initialQuestion={sample} targets={[{ slug: r.slug, name: r.name, tagline: r.tagline, kind: r.kind }]} /></div>
+                  <p className="mt-3 text-xs text-muted-foreground">From a terminal or an agent:</p>
+                  <pre className="mt-1 overflow-x-auto rounded-lg border bg-card p-3 text-xs leading-relaxed">{askCurl}</pre>
+                </>
+              ) : (
+                <p className="mt-2 text-sm text-muted-foreground">{screening ? "Questions open once screening completes." : "Hibernating — a paid question or a sponsorship wakes it."}</p>
+              )}
+            </section>
+          )}
 
           <section>
             <h2 className="eyebrow">Micro-rate {euro(r.hirePriceCents)} · External HTTP 402 from €0.50</h2>
