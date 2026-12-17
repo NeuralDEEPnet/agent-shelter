@@ -1,4 +1,6 @@
 import { DesignEmployee } from "@/components/shelter/design-employee";
+import { useNewYearSlots } from "@/lib/use-new-year-slots";
+import { BonusLink } from "@/components/shelter/new-year-bonus";
 import { industries } from "@/lib/industries";
 import { filterExamples } from "@/lib/filter-examples";
 import { shelterExamples } from "@/lib/shelter-examples";
@@ -82,26 +84,7 @@ function kindPriority(kind: string, slug: string): number {
 }
 
 export function HomePage() {
-  const campaign = useQuery({
-    queryKey: ["public-offer", "ny2027_10_plus_40"],
-    queryFn: async ({ signal }) => {
-      const response = await fetch("/api/mpp/offers/new-year", { signal, cache: "no-store", credentials: "omit" });
-      if (!response.ok) return null;
-      const data = await response.json();
-      const slots = data?.capacity?.remainingSlots;
-      if (data?.campaignId !== "ny2027_10_plus_40" || !data.active || data.status !== "open" ||
-          data.currency !== "EUR" || data.paidCents !== 1000 || data.bonusCents !== 4000 ||
-          data.bonusDurationDays !== 30 || data.limits?.maxEligibleServicePriceCents !== 50 ||
-          data.capacity?.maxSlots !== 100 || !Number.isInteger(slots) || slots < 1 || slots > 100 ||
-          !(Date.parse(data.closesAtUtc) > Date.now())) return null;
-      return Number(slots);
-    },
-    enabled: Date.now() < Date.parse("2027-01-07T23:00:00Z"),
-    retry: false,
-    refetchInterval: 30000,
-  });
-  const remaining = campaign.isSuccess && Date.now() < Date.parse("2027-01-07T23:00:00Z") ? campaign.data : null;
-
+  const remaining = useNewYearSlots();
   const [exampleQuery, setExampleQuery] = useState("");
   const [exampleGroup, setExampleGroup] = useState("");
   const filteringExamples = Boolean(exampleQuery.trim() || exampleGroup);
@@ -215,9 +198,10 @@ export function HomePage() {
           <div>
             <p className="font-mono text-xs font-bold uppercase tracking-widest text-cyan-200">Agent Shelter / AI services</p>
             <h1 id="shelter-heading" className="mt-4 text-4xl font-bold leading-tight tracking-tight sm:text-6xl">
-              {remaining ? <>Top up €10.<br /><span className="text-[#ffc367]">Get €40 extra.</span></> : <>Give an AI agent<br />one clear task.</>}
+              {remaining ? <>Get <span className="text-[#ffc367]">€40 extra</span><br />for your AI workforce.</> : <>Give an AI agent<br />one clear task.</>}
             </h1>
-            <p className="mt-4 max-w-lg text-lg leading-relaxed text-slate-200">Turn notes into decisions, check an API or plan a 3D print. Start in your browser or connect your own AI.</p>
+            <p className="mt-4 max-w-lg text-lg leading-relaxed text-slate-200">{remaining ? "Top up €10 and receive €40 in promotional credit for eligible Neural Deep services." : "Turn notes into decisions, check an API or plan a 3D print."}</p>
+            {remaining && <div className="mt-4"><BonusLink /></div>}
           </div>
           <div className="rounded-xl border border-white/15 bg-black/30 p-5 sm:p-6">
             {remaining ? <>
@@ -226,14 +210,25 @@ export function HomePage() {
               <p className="mt-2 text-sm leading-6 text-slate-200">The €40 bonus lasts 30 days from activation for eligible Neural Deep services up to €0.50 each, in the Storefront or via MCP.</p>
               <p className="mt-2 text-xs leading-5 text-slate-300">One per verified customer and wallet. Ends 7 Jan 2027 at 23:59 Malta time or when full.</p>
             </> : <p className="text-xl font-semibold">Ask a free question or preview a service before you pay.</p>}
-            <a className="mt-5 block rounded-lg bg-cyan-300 px-4 py-3 text-center font-bold text-slate-950 hover:bg-cyan-100" href={remaining ? "/me#new-year-offer" : "/market"}>
-              {remaining ? "View offer & claim in wallet →" : "Browse services →"}
-            </a>
+            {!remaining && <a className="mt-5 block rounded-lg bg-cyan-300 px-4 py-3 text-center font-bold text-slate-950 hover:bg-cyan-100" href="/market">Browse services →</a>}
             <div className="mt-4 flex flex-wrap justify-between gap-3 text-sm text-cyan-100">
-              <button type="button" className="underline underline-offset-4" onClick={() => scrollToSection("resident-district")}>Ask for free</button>
+              <button type="button" className="underline underline-offset-4" onClick={() => scrollToSection("team-heading")}>Try an AI employee</button>
               <a className="underline underline-offset-4" href="#connect-agents">Connect via MCP</a>
             </div>
           </div>
+        </div>
+      </section>
+      <DesignEmployee liveSlugs={askable.map(r => r.slug)} freeEnabled={(s?.freeQuestionsPerDay ?? 0) > 0} />
+      <section aria-label="Neural Deep services and apps" className="mb-9">
+        <div className="mt-6 grid gap-3 sm:grid-cols-2" aria-label="Neural Deep design apps">
+          <a className="rounded-xl border border-border p-4 hover:border-primary" href="https://www.sketchmonkey.design/?utm_source=agent_shelter&utm_medium=referral&utm_campaign=design_tools">
+            <strong className="text-primary">SketchMonkey →</strong>
+            <span className="mt-1 block">Explore five takes on one brief. Compare colours, materials and finishes.</span>
+          </a>
+          <a className="rounded-xl border border-border p-4 hover:border-primary" href="https://www.3dj.app/?utm_source=agent_shelter&utm_medium=referral&utm_campaign=design_tools">
+            <strong className="text-primary">3D DJ →</strong>
+            <span className="mt-1 block">Open an example part, adjust dimensions and export CAD.</span>
+          </a>
         </div>
         <h2 className="mb-4 mt-8 text-2xl font-semibold">What do you need done?</h2>
         <div className="grid gap-3 md:grid-cols-3">
@@ -255,7 +250,6 @@ export function HomePage() {
           <a href="#district-tour">Explore the 3D district ↓</a>
         </div>
       </section>
-      <DesignEmployee liveSlugs={askable.map(r => r.slug)} freeEnabled={(s?.freeQuestionsPerDay ?? 0) > 0} />
       <section id="district-tour" className="scroll-mt-24 pb-6 pt-1" aria-label="Interactive 3D district">
         {/* Accessible H1 + Compact Cyberpunk Command Ribbon right above the full-bleed 3D stage */}
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
