@@ -1,4 +1,5 @@
 import { DesignEmployee } from "@/components/shelter/design-employee";
+import { ProjectTeam } from "@/components/shelter/project-team";
 import { useNewYearSlots } from "@/lib/use-new-year-slots";
 import { BonusLink } from "@/components/shelter/new-year-bonus";
 import { industries } from "@/lib/industries";
@@ -219,6 +220,7 @@ export function HomePage() {
         </div>
       </section>
       <DesignEmployee liveSlugs={askable.map(r => r.slug)} freeEnabled={(s?.freeQuestionsPerDay ?? 0) > 0} />
+      <ProjectTeam liveSlugs={askable.map(r => r.slug)} freeEnabled={(s?.freeQuestionsPerDay ?? 0) > 0} />
       <section aria-label="Neural Deep services and apps" className="mb-9">
         <div className="mt-6 grid gap-3 sm:grid-cols-2" aria-label="Neural Deep design apps">
           <a className="rounded-xl border border-border p-4 hover:border-primary" href="https://www.sketchmonkey.design/?utm_source=agent_shelter&utm_medium=referral&utm_campaign=design_tools">
