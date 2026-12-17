@@ -48,6 +48,6 @@ export function handoff(guide: Guide, brief: string) {
     guide.brief, "",
     "Review — Select one concept and attach the approved views. Confirm dimensions, material and mating surfaces before CAD.",
     "",
-    "3D DJ — Use the approved concept to plan an editable CAD model. Flag unknown dimensions and propose a fit test. Wait for engineering review before fabrication."
+    "3DJ — Use the approved concept to plan an editable CAD model. Flag unknown dimensions and propose a fit test. Wait for engineering review before fabrication."
   ].join("\n");
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { euroCents, prepareDesign } from "../src/lib/design-plan";
+import { euroCents, prepareDesign, threeDjPromptUrl } from "../src/lib/design-plan";
 import { industries } from "../src/lib/industries";
 
 test("incomplete or invalid estimates never default to zero", () => {
@@ -51,4 +51,16 @@ for (const guide of industries) test(guide.slug + " simulated enclosure gateway"
   assert.equal(result.testOnly, true);
   assert.equal(result.fits, true);
   assert.equal(result.designBrief?.enhancedPrompt, "Mock enclosure study");
+});
+
+test("the 3DJ stage link carries the CAD prompt and runs nothing", () => {
+  const prompt = "Sensor housing envelope\n\n60 x 40 x 25 mm, PETG, M3 inserts";
+  const url = new URL(threeDjPromptUrl(prompt));
+  assert.equal(url.origin + url.pathname, "https://www.3dj.app/workspace");
+  assert.equal(url.searchParams.get("prompt"), prompt);
+  assert.equal(url.searchParams.get("from"), "agent-shelter");
+  assert.deepEqual([...url.searchParams.keys()].sort(), ["from", "prompt"]);
+  assert.equal(threeDjPromptUrl("   "), "https://www.3dj.app/workspace");
+  const long = new URL(threeDjPromptUrl("é".repeat(2100))).searchParams.get("prompt");
+  assert.equal(long?.length, 2000);
 });

@@ -18,7 +18,7 @@ test("alternate vocabulary and handoff order", () => {
   assert.equal(matchBrief(guide, brief)[0].item.title, "Sensor housing envelope");
   const draft = handoff(guide, brief);
   assert.ok(draft.includes(brief));
-  assert.match(draft, /SketchMonkey.*Review —.*3D DJ/s);
+  assert.match(draft, /SketchMonkey.*Review —.*3DJ —/s);
 });
 
 test("request verbs alone do not recommend unrelated residents", () => {

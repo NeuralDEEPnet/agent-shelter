@@ -25,7 +25,7 @@ export function BriefMatch({ guide }: { guide: Guide }) {
         </article>)}
       </div>
       <details className="mt-4">
-        <summary className="cursor-pointer font-semibold">SketchMonkey → 3D DJ handoff draft</summary>
+        <summary className="cursor-pointer font-semibold">SketchMonkey → 3DJ handoff draft</summary>
         <p className="my-2 text-sm">Review and paste the draft yourself. No tool calls or payments are made here.</p>
         <textarea readOnly aria-label="Handoff draft" className="w-full rounded-md border border-border bg-background p-3" rows={8} value={draft} />
         <button type="button" className="mt-2 rounded-md bg-primary px-4 py-2 text-primary-foreground"
