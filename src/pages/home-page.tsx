@@ -1,4 +1,5 @@
-import { BonusLink, useNewYearSlots } from "@/components/shelter/new-year-bonus";
+import { useNewYearSlots } from "@/lib/use-new-year-slots";
+import { BonusLink } from "@/components/shelter/new-year-bonus";
 import { industries } from "@/lib/industries";
 import { filterExamples } from "@/lib/filter-examples";
 import { shelterExamples } from "@/lib/shelter-examples";
