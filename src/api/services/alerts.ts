@@ -602,7 +602,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     db.resident.count({ where: { status: "hibernated" } }),
     db.wallet.aggregate({ _sum: { balanceCents: true } }),
     db.hireCall.count({ where: { createdAt: { gte: since }, outcome: "ok" } }),
-    db.onrampSession.count({ where: { createdAt: { gte: since } } }),
+    db.onrampSession.count({ where: { createdAt: { gte: since }, status: { not: "reserving" } } }),
     db.onrampSession.groupBy({ by: ["status"], where: { finishedAt: { gte: since } }, _count: { _all: true } }),
   ]);
   // Openings count by creation time; outcomes by when they happened, so a session opened before the window still counts.

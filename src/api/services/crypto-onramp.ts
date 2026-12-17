@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { db } from "@/api/db";
 import { fireOwnerAlert } from "@/api/services/alerts";
@@ -159,6 +159,15 @@ function startOfUtcDay(now: Date): Date {
 
 // ─── Session creation ────────────────────────────────────────────────────────
 
+/** Status of a slot held while Stripe is being asked; replaced by the real session or released. */
+export const RESERVING = "reserving";
+let reserveChain: Promise<unknown> = Promise.resolve();
+function withReserveLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = reserveChain.then(fn, fn);
+  reserveChain = run.catch(() => undefined);
+  return run;
+}
+
 export type StripeOnrampSession = {
   id: string;
   object?: string;
@@ -195,12 +204,25 @@ export async function createOnrampSession(
   const now = ctx.now ?? new Date();
   const since = startOfUtcDay(now);
   const callerHash = hashCaller(ctx.ip);
-  const [mine, all] = await Promise.all([
-    db.onrampSession.count({ where: { callerHash, createdAt: { gte: since } } }),
-    db.onrampSession.count({ where: { createdAt: { gte: since } } }),
-  ]);
-  if (all >= cfg.perDay) return { ok: false, status: 429, code: "daily_cap", detail: "The shelter has opened all of today's onramp sessions. Try again tomorrow (UTC)." };
-  if (mine >= cfg.perCallerPerDay) return { ok: false, status: 429, code: "caller_cap", detail: `You can open ${cfg.perCallerPerDay} onramp sessions a day. Try again tomorrow (UTC).` };
+  // Reserve a slot before calling Stripe, so parallel requests can't all pass the caps.
+  // Count + insert run under one in-process lock (the shelter is a single Node process);
+  // the reservation row is what later requests count. It is released if Stripe fails.
+  const reservationId = `res_${randomUUID()}`;
+  const reserved = await withReserveLock(async () => {
+    const [mine, all] = await Promise.all([
+      db.onrampSession.count({ where: { callerHash, createdAt: { gte: since } } }),
+      db.onrampSession.count({ where: { createdAt: { gte: since } } }),
+    ]);
+    if (all >= cfg.perDay) return "daily_cap" as const;
+    if (mine >= cfg.perCallerPerDay) return "caller_cap" as const;
+    await db.onrampSession.create({
+      data: { id: reservationId, status: RESERVING, network: req.network, currency: req.currency, callerHash, createdAt: now },
+    });
+    return "ok" as const;
+  });
+  if (reserved === "daily_cap") return { ok: false, status: 429, code: "daily_cap", detail: "The shelter has opened all of today's onramp sessions. Try again tomorrow (UTC)." };
+  if (reserved === "caller_cap") return { ok: false, status: 429, code: "caller_cap", detail: `You can open ${cfg.perCallerPerDay} onramp sessions a day. Try again tomorrow (UTC).` };
+  const release = () => db.onrampSession.deleteMany({ where: { id: reservationId, status: RESERVING } }).catch(() => undefined);
 
   const form = new URLSearchParams();
   if (ctx.ip) form.set("customer_ip_address", ctx.ip);
@@ -221,11 +243,13 @@ export async function createOnrampSession(
       signal: AbortSignal.timeout(15_000),
     });
   } catch (error) {
+    await release();
     console.warn(`[onramp] session create failed to reach Stripe: ${error instanceof Error ? error.message : String(error)}`);
     return { ok: false, status: 502, code: "stripe_unreachable", detail: "Couldn't reach Stripe. Please try again." };
   }
   const body = (await res.json().catch(() => null)) as (StripeOnrampSession & { error?: { code?: string; message?: string } }) | null;
   if (!res.ok || !body || body.error) {
+    await release();
     const code = body?.error?.code ?? `http_${res.status}`;
     console.warn(`[onramp] Stripe refused session (${res.status} ${code})`);
     if (code === "crypto_onramp_disabled" || code === "crypto_onramp_merchant_not_properly_setup") {
@@ -241,26 +265,31 @@ export async function createOnrampSession(
     return { ok: false, status: 502, code, detail: "Stripe couldn't open an onramp session. Please try again later." };
   }
   if (body.livemode !== false) {
+    await release();
     // Belt and braces: a test key should never return a live session. Don't hand it out.
     console.error(`[onramp] REFUSED: Stripe returned a livemode session ${body.id}; onramp is test-only.`);
     fireOwnerAlert({ kind: "onramp-anomaly", dedupeKey: `session:${body.id}`, reason: "livemode-session", sessionId: body.id, detail: "A test key returned a live onramp session; it was not handed out." });
     return { ok: false, status: 503, code: "livemode_refused", detail: "Crypto onramp runs in test mode only." };
   }
 
-  await db.onrampSession.create({
-    data: {
-      id: body.id,
-      status: body.status ?? "initialized",
-      livemode: false,
-      network: req.network,
-      currency: req.currency,
-      sourceCurrency: "eur",
-      sourceAmountCents: req.amountCents,
-      walletHint: req.walletAddress ? `…${req.walletAddress.slice(-6)}` : null,
-      callerHash,
-      createdAt: now,
-    },
-  });
+  // Swap the reservation for the real session in one step.
+  await db.$transaction([
+    db.onrampSession.deleteMany({ where: { id: reservationId } }),
+    db.onrampSession.create({
+      data: {
+        id: body.id,
+        status: body.status ?? "initialized",
+        livemode: false,
+        network: req.network,
+        currency: req.currency,
+        sourceCurrency: "eur",
+        sourceAmountCents: req.amountCents,
+        walletHint: req.walletAddress ? `…${req.walletAddress.slice(-6)}` : null,
+        callerHash,
+        createdAt: now,
+      },
+    }),
+  ]);
   console.log(`[onramp] session ${body.id} created (test, ${req.currency} on ${req.network}${req.amountCents !== null ? `, suggested €${(req.amountCents / 100).toFixed(2)}` : ""})`);
   return { ok: true, sessionId: body.id, clientSecret: body.client_secret, publishableKey: cfg.publishableKey!, mode: "test" };
 }
@@ -347,9 +376,9 @@ export async function handleOnrampWebhook(
 export async function onrampActivity(limit = 25, now = new Date()) {
   const since = startOfUtcDay(now);
   const [today, byStatus, recent] = await Promise.all([
-    db.onrampSession.count({ where: { createdAt: { gte: since } } }),
-    db.onrampSession.groupBy({ by: ["status"], _count: { _all: true } }),
-    db.onrampSession.findMany({ orderBy: { createdAt: "desc" }, take: Math.min(Math.max(limit, 1), 100), omit: { callerHash: true } }),
+    db.onrampSession.count({ where: { createdAt: { gte: since }, status: { not: RESERVING } } }),
+    db.onrampSession.groupBy({ by: ["status"], where: { status: { not: RESERVING } }, _count: { _all: true } }),
+    db.onrampSession.findMany({ where: { status: { not: RESERVING } }, orderBy: { createdAt: "desc" }, take: Math.min(Math.max(limit, 1), 100), omit: { callerHash: true } }),
   ]);
   return {
     health: onrampHealth(),

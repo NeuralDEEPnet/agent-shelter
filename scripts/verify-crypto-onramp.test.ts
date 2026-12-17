@@ -240,3 +240,23 @@ test("webhook order: a late earlier status never undoes a terminal one; outcomes
   assert.equal(preview.counts.onrampOpened, 0);
   assert.equal(preview.counts.onrampCompleted, 1);
 });
+
+test("parallel requests can't beat the caps; a failed Stripe call releases its reserved slot", async () => {
+  await db.onrampSession.deleteMany();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const seen: { body?: string }[] = [];
+  const slowStripe = (async (...a: Parameters<typeof fetch>) => { await gate; return fakeStripe(seen)(...a); }) as typeof fetch;
+  const runs = Array.from({ length: 6 }, () => createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: slowStripe }));
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  const results = await Promise.all(runs);
+  assert.equal(results.filter((r) => r.ok).length, cfg.perCallerPerDay, "exactly the per-caller cap succeeds");
+  assert.equal(seen.length, cfg.perCallerPerDay, "capped requests never reach Stripe");
+  assert.equal(await db.onrampSession.count({ where: { status: "reserving" } }), 0);
+
+  await db.onrampSession.deleteMany();
+  const fail = await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], () => ({ status: 500, body: { error: { code: "api_error" } } })) });
+  assert.ok(!fail.ok);
+  assert.equal(await db.onrampSession.count(), 0, "failed call holds no slot");
+});
