@@ -83,4 +83,11 @@ function setup() {
   if (saved) compact(); else explain();
   flush();
 }
-try { setup(); window.addEventListener('pageshow',()=>{ try { flush(); } catch {} }); } catch {}
+try {
+  setup();
+  window.addEventListener('pageshow', () => {
+    try { flush(); } catch { /* Leave measurement pending when storage is unavailable. */ }
+  });
+} catch {
+  // Optional measurement must never prevent the application from starting.
+}
