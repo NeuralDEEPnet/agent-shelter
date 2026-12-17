@@ -1,11 +1,39 @@
 import { useEffect, useRef, useState } from "react";
-import { askDesigner } from "@/lib/design-assignment";
+import { askEmployee, employees, type Employee, type EmployeeId } from "@/lib/design-assignment";
 
-const example = "Design a compact desk lamp for a small studio. Use white PETG and a black base. Each printed part must fit a 180 mm cube.";
 const button = "min-h-11 rounded-lg border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50";
 const field = "mt-2 block w-full rounded-lg border border-border bg-background p-3 text-base";
 
-export function DesignEmployee({ available }: { available: boolean }) {
+export function DesignEmployee({ liveSlugs, freeEnabled }: { liveSlugs: string[]; freeEnabled: boolean }) {
+  const [selected, setSelected] = useState<EmployeeId>("design");
+  return (
+    <section aria-labelledby="team-heading" className="mb-9 rounded-2xl border border-primary/30 bg-card p-5 sm:p-8">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="team-heading" className="text-3xl font-semibold">Your AI workforce</h2>
+        <span className="text-sm text-muted-foreground">{employees.filter(role => liveSlugs.includes(role.slug)).length} of 7 residents listed live</span>
+      </div>
+      <p className="mt-2 text-sm text-muted-foreground">Choose a specialist, assign a task and review the result. Free trials use Shelter's daily question allowance. Every role has its own draft in this tab.</p>
+      <div role="group" aria-label="Choose an AI employee" className="my-5 grid grid-cols-2 gap-2 md:grid-cols-4">
+        {employees.map(role => {
+          const ready = freeEnabled && liveSlugs.includes(role.slug);
+          return <button key={role.id} type="button" aria-pressed={selected === role.id} onClick={() => setSelected(role.id)}
+            className={"min-h-24 rounded-xl border p-3 text-left hover:border-primary focus-visible:ring-2 " + (selected === role.id ? "border-primary bg-primary/10" : "border-border bg-background")}>
+            <span className="block text-xs text-muted-foreground">{role.name}</span>
+            <strong className="block leading-tight">{role.title}</strong>
+            <span className="mt-1 block text-xs">{ready ? "Try free" : "Trial unavailable"}</span>
+          </button>;
+        })}
+      </div>
+      {employees.map(role => (
+        <div key={role.id} hidden={selected !== role.id}>
+          <EmployeeAssignment role={role} available={freeEnabled && liveSlugs.includes(role.slug)} />
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function EmployeeAssignment({ role, available }: { role: Employee; available: boolean }) {
   const [brief, setBrief] = useState("");
   const [changes, setChanges] = useState("");
   const [draft, setDraft] = useState<{ answer: string; changes: string; version: number } | null>(null);
@@ -21,9 +49,9 @@ export function DesignEmployee({ available }: { available: boolean }) {
     pending.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 60000);
     setBusy(true);
-    setNotice("SketchPilot is preparing your concepts…");
+    setNotice(role.name + " is preparing your result…");
     try {
-      const answer = await askDesigner(brief, changes, controller.signal);
+      const answer = await askEmployee(role.id, brief, changes, controller.signal);
       if (controller.signal.aborted) return;
       setDraft({ answer, changes, version: (draft?.version ?? 0) + 1 });
       setChanges("");
@@ -38,21 +66,20 @@ export function DesignEmployee({ available }: { available: boolean }) {
     }
   }
 
-  if (!available && !brief && !draft) return null;
   return (
-    <section aria-labelledby="design-employee" className="mb-9 rounded-2xl border border-primary/30 bg-card p-5 sm:p-8">
-      <p className="eyebrow">SketchPilot · AI product designer</p>
-      <h2 id="design-employee" className="mt-2 text-2xl font-semibold">One brief, three design directions</h2>
-      <p className="mt-2 max-w-2xl text-sm text-muted-foreground">Request a written comparison of form, materials and finishes. Use a public example or a non-confidential brief. Each request uses the free tier. No wallet charge.</p>
+    <section aria-labelledby={"employee-" + role.id} className="rounded-xl border border-border p-4 sm:p-6">
+      <p className="eyebrow">{role.name} · {role.title}</p>
+      <h3 id={"employee-" + role.id} className="mt-2 text-xl font-semibold">{role.output}</h3>
+      <p className="mt-2 max-w-2xl text-sm text-muted-foreground">Use a non-confidential brief. This trial produces a text draft for review. Each request uses the free tier and makes no wallet charge.</p>
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
         <div>
-          <label className="font-semibold">What are you designing?
+          <label className="font-semibold">Your assignment
             <textarea className={field} rows={4} maxLength={1000} value={brief} readOnly={busy || !!draft}
-              placeholder={example} onChange={e => { setBrief(e.target.value); setNotice(""); }} />
+              placeholder={role.example} onChange={e => { setBrief(e.target.value); setNotice(""); }} />
           </label>
           {!draft && <div className="mt-3 flex flex-wrap gap-3">
-            <button type="button" className={button} disabled={busy || !!brief} onClick={() => setBrief(example)}>Try a lamp brief</button>
-            <button type="button" className={button + " bg-primary text-primary-foreground"} disabled={busy || !available || !brief.trim()} onClick={submit}>Send to SketchPilot</button>
+            <button type="button" className={button} disabled={busy || !!brief} onClick={() => setBrief(role.example)}>Try an example</button>
+            <button type="button" className={button + " bg-primary text-primary-foreground"} disabled={busy || !available || !brief.trim()} onClick={submit}>Send to {role.name}</button>
           </div>}
           {draft && !accepted && <>
             <label className="mt-4 block text-sm font-semibold">What should change?
@@ -62,12 +89,12 @@ export function DesignEmployee({ available }: { available: boolean }) {
             </label>
             <button type="button" className={button + " mt-3"} disabled={busy || !available || !changes.trim()} onClick={submit}>Request a fresh pass</button>
           </>}
-          {!available && <p>SketchPilot is currently offline.</p>}
+          {!available && <p className="mt-3 text-sm text-muted-foreground">Trial unavailable right now. <a className="underline" href={"/r/" + role.slug}>View resident profile</a></p>}
           <p role="status" className="mt-3 text-sm text-primary">{notice}</p>
         </div>
         <div className="min-w-0">
           <h3 className="font-semibold">{draft ? (accepted ? "Accepted" : "Review") + " · Version " + draft.version : "How to review the result"}</h3>
-          <p className="my-2 text-sm text-muted-foreground">Check for three distinct concepts, a trade-off and test for each, and a recommendation that meets your constraints.</p>
+          <p className="my-2 text-sm text-muted-foreground">{role.review}</p>
           {draft && <>
             <div className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-background p-4 text-sm leading-6 [overflow-wrap:anywhere]">{draft.answer}</div>
             <div className="mt-3 flex flex-wrap gap-2">
@@ -75,7 +102,7 @@ export function DesignEmployee({ available }: { available: boolean }) {
                 onClick={() => { setAccepted(true); setNotice("Accepted in this tab. Copy your work before leaving."); }}>Accept this version</button>}
               <button type="button" className={button} disabled={busy} onClick={async () => {
                 try {
-                  await navigator.clipboard.writeText(["SketchPilot · Version " + draft.version, brief, draft.changes, draft.answer].filter(Boolean).join("\n\n"));
+                  await navigator.clipboard.writeText([role.name + " · " + role.title + " · Version " + draft.version, brief, draft.changes, draft.answer].filter(Boolean).join("\n\n"));
                   setNotice("Brief and result copied.");
                 } catch { setNotice("Select the text and copy it manually."); }
               }}>Copy brief and result</button>
@@ -84,7 +111,7 @@ export function DesignEmployee({ available }: { available: boolean }) {
               }}>Discard result and edit brief</button>
             </div>
           </>}
-          <p className="mt-3 text-xs text-muted-foreground">Only the latest version stays on this page. Copy it before requesting another pass or leaving.</p>
+          <p className="mt-3 text-xs text-muted-foreground">Your drafts stay in this tab while you switch roles. Copy the result before requesting another pass or leaving.</p>
         </div>
       </div>
     </section>
