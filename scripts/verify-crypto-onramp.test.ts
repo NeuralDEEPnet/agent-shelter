@@ -161,3 +161,57 @@ test("HTTP doors: config is key-free, session is off by default with no-store, w
   const hook = await app.request("/api/onramp/webhook", { method: "POST", body: "{}" });
   assert.equal(hook.status, 503, "no webhook secret configured → refused");
 });
+
+test("owner notes: live-mode session and Stripe switching the onramp off send one urgent email each; the digest counts onramp sessions", async () => {
+  const alerts = await import("../src/api/services/alerts");
+  const sent: { subject: string; body: string }[] = [];
+  alerts.setOwnerAlertTransportForTest({ verifySender: async () => true, send: async (m) => { sent.push(m); } });
+  try {
+    await db.onrampSession.deleteMany();
+    const liveReply = () => ({ status: 200, body: { id: "cos_live_alert", client_secret: "cos_live_alert_secret", livemode: true, status: "initialized" } });
+    await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], liveReply) });
+    await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], liveReply) });
+    const disabled = () => ({ status: 400, body: { error: { code: "crypto_onramp_disabled" } } });
+    await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], disabled) });
+    await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], disabled) });
+    await alerts.flushPendingOwnerAlerts();
+    assert.equal(sent.length, 2, "one email per anomaly, duplicates suppressed");
+    assert.ok(sent.some((m) => /URGENT.*onramp livemode session/.test(m.subject) && /cos_live_alert/.test(m.body)));
+    assert.ok(sent.some((m) => /stripe disabled/.test(m.subject)));
+    assert.ok(sent.every((m) => !m.body.includes("secret")), "no client secret in mail");
+
+    const ok = await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([]) });
+    assert.ok(ok.ok);
+    await db.onrampSession.update({ where: { id: ok.sessionId }, data: { status: "fulfillment_complete" } });
+    const preview = await alerts.previewOwnerSummaryDigest();
+    assert.equal(preview.counts.onrampOpened, 1);
+    assert.equal(preview.counts.onrampCompleted, 1);
+    assert.match(preview.body, /Crypto onramp \(Stripe test mode\): 1 opened · 1 delivered · 0 rejected/);
+  } finally {
+    alerts.setOwnerAlertTransportForTest(null);
+  }
+});
+
+test("MCP crypto_onramp_link builds a pre-filled /onramp link for a person, mints nothing, refuses bad input", async () => {
+  const { machineRoutes } = await import("../src/api/machine");
+  const app = machineRoutes({ enqueueScreen: () => { throw new Error("unexpected mutation"); } });
+  const before = await db.onrampSession.count();
+  const call = async (args: Record<string, unknown>) => {
+    const res = await app.fetch(new Request("https://shelter.test/api/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "crypto_onramp_link", arguments: args } }) }));
+    return ((await res.json()) as { result: { content: { text: string }[]; isError?: boolean } }).result;
+  };
+  const good = await call({ network: "solana", currency: "usdc", walletAddress: SOL, amountEur: 20 });
+  assert.ok(!good.isError, good.content[0].text);
+  const out = JSON.parse(good.content[0].text) as { url: string; state: string };
+  const url = new URL(out.url);
+  assert.equal(url.pathname, "/onramp");
+  assert.equal(url.searchParams.get("network"), "solana");
+  assert.equal(url.searchParams.get("wallet"), SOL);
+  assert.equal(url.searchParams.get("eur"), "20");
+  assert.equal(out.state, "off");
+  assert.equal(await db.onrampSession.count(), before, "no session is minted by the tool");
+  const bad = await call({ network: "polygon", currency: "sol" });
+  assert.ok(bad.isError);
+  const tooMuch = await call({ amountEur: 900 });
+  assert.ok(tooMuch.isError, "suggested amount above the shelter cap is refused");
+});

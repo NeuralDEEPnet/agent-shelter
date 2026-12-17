@@ -173,6 +173,14 @@ export type OwnerAlertEvent =
       amountCents: number;
       method: string;
       payeeName: string;
+    }
+  | {
+      /** Something the test-only crypto onramp must never see (a live session or event), or Stripe switching the onramp off for the account. */
+      kind: "onramp-anomaly";
+      dedupeKey: string;
+      reason: "livemode-session" | "livemode-event" | "stripe-disabled" | "merchant-setup";
+      sessionId?: string | null;
+      detail: string;
     };
 
 const EXTREME_HOLD_REASON_RE =
@@ -186,6 +194,7 @@ const EXTREME_HOLD_REASON_RE =
 export function isExtremeOwnerAlert(event: OwnerAlertEvent): boolean {
   switch (event.kind) {
     case "payout-requested":
+    case "onramp-anomaly":
       return true;
     case "bounty-stalled":
       return event.rewardCents >= EXTREME_STALLED_BOUNTY_MIN_CENTS;
@@ -324,6 +333,26 @@ function formatEventEmail(event: OwnerAlertEvent): {
         sentAction: "owner-alert-sent:payout-requested",
         uncertainAction: "owner-alert-uncertain:payout-requested",
         auditDetail: `${event.requestId} ${event.amountCents}c (${event.method})`,
+      };
+    case "onramp-anomaly":
+      return {
+        subject: `Agent Shelter [URGENT]: crypto onramp ${event.reason.replace("-", " ")}`,
+        body: [
+          event.reason.startsWith("livemode")
+            ? `The crypto onramp is test-only, but Stripe reported live mode. Nothing was handed to the browser or applied.`
+            : `Stripe refused to open crypto onramp sessions for the shelter's account.`,
+          "",
+          `Reason: ${event.reason}`,
+          ...(event.sessionId ? [`Session: ${event.sessionId}`] : []),
+          `Detail: ${event.detail}`,
+          "",
+          `Check the onramp keys and the Stripe Dashboard (Crypto onramp → Onboarding). Owner desk: ${origin}/admin`,
+        ].join("\n"),
+        residentId: null,
+        claimAction: "owner-alert-claimed:onramp-anomaly",
+        sentAction: "owner-alert-sent:onramp-anomaly",
+        uncertainAction: "owner-alert-uncertain:onramp-anomaly",
+        auditDetail: `${event.reason}${event.sessionId ? ` ${event.sessionId}` : ""}: ${event.detail.slice(0, 180)}`,
       };
   }
 }
@@ -492,6 +521,9 @@ export type OwnerDigestPreview = {
     liveMcps: number;
     hibernating: number;
     residentWalletsCents: number;
+    onrampOpened: number;
+    onrampCompleted: number;
+    onrampRejected: number;
   };
 };
 
@@ -516,6 +548,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     hibernating,
     walletAgg,
     callsInWindow,
+    onrampByStatus,
   ] = await Promise.all([
     db.resident.findMany({
       where: { status: { in: ["screened", "submitted"] } },
@@ -568,7 +601,13 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     db.resident.count({ where: { status: "hibernated" } }),
     db.wallet.aggregate({ _sum: { balanceCents: true } }),
     db.hireCall.count({ where: { createdAt: { gte: since }, outcome: "ok" } }),
+    db.onrampSession.groupBy({ by: ["status"], where: { createdAt: { gte: since } }, _count: { _all: true } }),
   ]);
+  const onrampCount = (status?: string) =>
+    onrampByStatus.filter((r) => !status || r.status === status).reduce((sum, r) => sum + r._count._all, 0);
+  const onrampOpened = onrampCount();
+  const onrampCompleted = onrampCount("fulfillment_complete");
+  const onrampRejected = onrampCount("rejected");
 
   const payoutResidentMap = new Map<string, string>();
   if (pendingPayouts.length > 0) {
@@ -599,7 +638,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
 
   const actionRequiredCount = pendingIntakes.length + pendingPayouts.length + awaitingBounties.length;
   const importantCount =
-    actionRequiredCount + uniqueApproved.length + acceptedBounties.length + paidMovements;
+    actionRequiredCount + uniqueApproved.length + acceptedBounties.length + paidMovements + onrampCompleted + onrampRejected;
   const wouldSend = mode === "weekly" || importantCount > 0;
   const residentWalletsCents = walletAgg._sum.balanceCents ?? 0;
 
@@ -650,6 +689,9 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   }
   lines.push(`• Paid wallet / hire / top-up movements: ${paidMovements} (${formatEur(paidGrossCents)})`);
   lines.push(`• Resident turns answered (${mode === "weekly" ? "7d" : "24h"}): ${callsInWindow}`);
+  if (onrampOpened > 0) {
+    lines.push(`• Crypto onramp (Stripe test mode): ${onrampOpened} opened · ${onrampCompleted} delivered · ${onrampRejected} rejected → ${origin}/admin#onramp`);
+  }
   lines.push("");
 
   lines.push("SANCTUARY SNAPSHOT:");
@@ -658,7 +700,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   lines.push(`• Owner Command Desk: ${origin}/admin`);
   lines.push("");
   lines.push(
-    "Cadence rule: Daily summary sends at 09:00 Europe/Malta ONLY when important activity occurred (silent on quiet days); Weekly summary sends every Monday; Instant alert sends only for extreme/security-held intakes, creator payout requests, or >=€5.00 stalled escrows.",
+    "Cadence rule: Daily summary sends at 09:00 Europe/Malta ONLY when important activity occurred (silent on quiet days); Weekly summary sends every Monday; Instant alert sends only for extreme/security-held intakes, creator payout requests, >=€5.00 stalled escrows, or a crypto onramp anomaly (live mode seen, or Stripe switching the onramp off).",
   );
 
   return {
@@ -685,6 +727,9 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
       liveMcps,
       hibernating,
       residentWalletsCents,
+      onrampOpened,
+      onrampCompleted,
+      onrampRejected,
     },
   };
 }
@@ -906,6 +951,7 @@ export async function getOwnerDigestStatus(now: Date = new Date()): Promise<Owne
             "suspicious-alert-sent",
             "owner-alert-sent:payout-requested",
             "owner-alert-sent:bounty-stalled",
+            "owner-alert-sent:onramp-anomaly",
           ],
         },
       },

@@ -33,9 +33,17 @@ Keys live only in the environment. Never commit them.
 - `POST /api/onramp/webhook`: Stripe `crypto.onramp_session.updated`, verified with `STRIPE_ONRAMP_WEBHOOK_SECRET`. Each event id is kept in `BillingEvent`, so replays are ignored.
 - `/onramp?network=solana&currency=usdc&wallet=…&eur=20`: agents can link a person here with the form filled in. Nothing opens until the person presses Continue.
 
+## For agents
+
+The free, read-only MCP tool `crypto_onramp_link` returns a pre-filled `/onramp` link for a person to open, plus the onramp's state. It never mints a session or reserves anything: the person confirms everything inside Stripe.
+
 ## Observability
 
-Each session is a row in `OnrampSession` (status, network, currency, suggested amount, last 6 characters of the wallet, hashed caller; no client secret, no raw IP). The owner-only procedure `getOnrampActivity` returns health, today's count, totals by status and the latest sessions. Server logs carry `[onramp]` lines for every create, refusal and status change.
+Each session is a row in `OnrampSession` (status, network, currency, suggested amount, last 6 characters of the wallet, hashed caller; no client secret, no raw IP). The owner-only procedure `getOnrampActivity` returns health, today's count, totals by status and the latest sessions. Server logs carry `[onramp]` lines for every create, refusal and status change. The owner desk (Money tab) shows the same in a "Crypto onramp" panel.
+
+Owner notes:
+- **Urgent email** (once per anomaly) when Stripe returns a live-mode session or webhook to this test-only integration, or answers `crypto_onramp_disabled` / `crypto_onramp_merchant_not_properly_setup`.
+- **Daily/weekly digest** line with sessions opened, delivered and rejected in the window; deliveries and rejections count as important activity.
 
 ## Sandbox values
 

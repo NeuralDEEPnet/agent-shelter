@@ -12,6 +12,7 @@ import { planningDescriptors, discoveryRequest, residentFilter, residentSearch }
 import { bearerToken, clientAddress, createChallengeLimiter, discoveryDocument, formatEur, MIN_CHARGE_CENTS, problem, problems, refundPayment, type MachineProduct } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
 import { machinePayments, servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
+import { onrampConfigFromEnv, onrampPublicConfig, parseOnrampRequest } from "@/api/services/crypto-onramp";
 import { buyUnitsFromWallet, settle, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { scrubKey } from "@/api/services/model";
 import {
@@ -737,6 +738,19 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: "crypto_onramp_link",
+    description: "Free, read-only. Builds a link to the shelter's Stripe crypto onramp page (/onramp) with the network, currency, wallet and a suggested EUR amount filled in, for a PERSON to open. Nothing is bought or reserved here: the person reviews the form, presses Continue and completes Stripe's own sign-in, KYC and payment; Stripe sells and delivers the crypto, the shelter never holds funds. Networks: ethereum (usdc, eth), polygon (usdc), solana (usdc, sol). Returns state: ready only when the onramp is switched on; currently Stripe test mode only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        network: { type: "string", enum: ["ethereum", "polygon", "solana"], default: "ethereum" },
+        currency: { type: "string", enum: ["usdc", "eth", "sol"], description: "Must be offered on the chosen network." },
+        walletAddress: { type: "string", maxLength: 64, description: "Optional destination address on that network." },
+        amountEur: { type: "integer", minimum: 1, maximum: 1000, description: "Optional suggested amount in whole euros; capped by the shelter's per-session limit." },
+      },
+    },
+  },
+  {
     name: "check_prepaid_wallet",
     description: "Check the live paid EUR balance, separate promotional bonus balance & 30-day expiry, held cents, status, modes, and recent ledger entries of an `as_live_...` Prepaid Micro-Wallet token (and reconcile any just-completed Stripe Checkout top-up).",
     inputSchema: {
@@ -1338,6 +1352,26 @@ async function mcpToolCall(
       }),
     };
   }
+  if (name === "crypto_onramp_link") {
+    const cfg = onrampConfigFromEnv();
+    const amountCents = typeof args.amountEur === "number" ? args.amountEur * 100 : undefined;
+    const parsed = parseOnrampRequest({ network: args.network, currency: args.currency, walletAddress: args.walletAddress, amountCents }, cfg);
+    if (!parsed.ok) return { text: parsed.detail, isError: true };
+    const pub = onrampPublicConfig(cfg);
+    const q = new URLSearchParams({ network: parsed.value.network, currency: parsed.value.currency });
+    if (parsed.value.walletAddress) q.set("wallet", parsed.value.walletAddress);
+    if (parsed.value.amountCents !== null) q.set("eur", String(parsed.value.amountCents / 100));
+    return {
+      text: JSON.stringify({
+        url: `${servingOrigin()}/onramp?${q.toString()}`,
+        state: pub.state,
+        mode: pub.mode,
+        detail: pub.detail,
+        maxSourceEur: pub.maxSourceEur,
+        note: "Give this link to the person who will pay. They confirm everything inside Stripe; nothing happens until they press Continue. Crypto sent to a wrong address can't be recovered.",
+      }),
+    };
+  }
   if (name === "list_bounties") {
     const filter = typeof args.filter === "string" && (BOARD_FILTERS as readonly string[]).includes(args.filter) ? (args.filter as BoardFilter) : "all";
     const [stats, bounties] = await Promise.all([bountyStats(), bountyBoard({ filter, limit: typeof args.limit === "number" ? args.limit : 50 })]);
@@ -1729,6 +1763,12 @@ const toolArgs = {
     walletToken: z.string().min(10).max(120).optional(),
     agentName: z.string().max(80).optional(),
     requestId: z.string().max(64).optional(),
+  }),
+  crypto_onramp_link: z.object({
+    network: z.enum(["ethereum", "polygon", "solana"]).optional(),
+    currency: z.enum(["usdc", "eth", "sol"]).optional(),
+    walletAddress: z.string().max(64).optional(),
+    amountEur: z.number().int().min(1).max(1000).optional(),
   }),
   check_prepaid_wallet: z.object({ walletToken: z.string().min(10).max(120), offerRequestId: z.string().trim().min(1).max(80).optional() }),
   hire_resident_with_wallet: z.object({

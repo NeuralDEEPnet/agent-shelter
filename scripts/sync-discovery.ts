@@ -176,6 +176,7 @@ export function buildDiscovery(dir: string = root): Record<string, string> {
     "hire",
     "topup_prepaid_wallet",
     "check_prepaid_wallet",
+    "crypto_onramp_link",
     "hire_resident_with_wallet",
     "transfer_agent_funds",
     "checkout_sponsor_or_hire",

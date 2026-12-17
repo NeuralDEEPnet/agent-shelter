@@ -102,7 +102,7 @@ test("every advertised base tool is exercised and a customer brief settles exact
   for (const [name, args] of Object.entries({
     overflow_submit: {}, overflow_get: { token: "invalid" }, overflow_cancel: { token: "invalid" },
     surrender: {}, check_package: { name: "" }, topup_prepaid_wallet: { amountCents: -1 },
-    check_prepaid_wallet: { walletToken: "invalid-token" },
+    check_prepaid_wallet: { walletToken: "invalid-token" }, crypto_onramp_link: { network: "bitcoin" },
     hire_resident_with_wallet: { slug, question: brief, walletToken: "invalid-token" },
     transfer_agent_funds: { amountCents: 1, toResidentSlug: slug, walletToken: "invalid-token" },
     checkout_sponsor_or_hire: { kind: "invalid" }, buy_resident_offer: { offerSlug: "missing-" + TAG },

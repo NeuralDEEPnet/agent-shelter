@@ -537,6 +537,7 @@ test("mcp door: tools/list, surrender tool with a refused spec, get_resident, hi
       "checkout_sponsor_or_hire",
       "compare_agents",
       "create_workflow",
+      "crypto_onramp_link",
       "estimate_task_cost",
       "find_best_agent",
       "get_resident",

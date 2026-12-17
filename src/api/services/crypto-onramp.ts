@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { db } from "@/api/db";
+import { fireOwnerAlert } from "@/api/services/alerts";
 import { verifyStripeSignature } from "@/api/services/billing";
 import { env } from "@/lib/env";
 
@@ -227,6 +228,14 @@ export async function createOnrampSession(
   if (!res.ok || !body || body.error) {
     const code = body?.error?.code ?? `http_${res.status}`;
     console.warn(`[onramp] Stripe refused session (${res.status} ${code})`);
+    if (code === "crypto_onramp_disabled" || code === "crypto_onramp_merchant_not_properly_setup") {
+      fireOwnerAlert({
+        kind: "onramp-anomaly",
+        dedupeKey: `${code}:${now.toISOString().slice(0, 10)}`,
+        reason: code === "crypto_onramp_disabled" ? "stripe-disabled" : "merchant-setup",
+        detail: `Stripe answered ${res.status} ${code} when opening a session.`,
+      });
+    }
     const known = STRIPE_ERRORS[code];
     if (known) return { ok: false, status: known.status, code, detail: known.detail };
     return { ok: false, status: 502, code, detail: "Stripe couldn't open an onramp session. Please try again later." };
@@ -234,6 +243,7 @@ export async function createOnrampSession(
   if (body.livemode !== false) {
     // Belt and braces: a test key should never return a live session. Don't hand it out.
     console.error(`[onramp] REFUSED: Stripe returned a livemode session ${body.id}; onramp is test-only.`);
+    fireOwnerAlert({ kind: "onramp-anomaly", dedupeKey: `session:${body.id}`, reason: "livemode-session", sessionId: body.id, detail: "A test key returned a live onramp session; it was not handed out." });
     return { ok: false, status: 503, code: "livemode_refused", detail: "Crypto onramp runs in test mode only." };
   }
 
@@ -299,6 +309,7 @@ export async function handleOnrampWebhook(
   if (!id || !status) return record("ignored", "onramp event without session id or status");
   if (obj.livemode === true || event.livemode === true) {
     console.error(`[onramp] live onramp webhook for ${id} ignored; onramp is test-only.`);
+    fireOwnerAlert({ kind: "onramp-anomaly", dedupeKey: `event:${event.id}`, reason: "livemode-event", sessionId: id, detail: `Live webhook ${event.type} (${status}) arrived and was ignored.` });
     return record("ignored", "livemode event ignored (test-only integration)");
   }
   const row = await db.onrampSession.findUnique({ where: { id } });

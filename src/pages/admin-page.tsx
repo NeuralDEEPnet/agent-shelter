@@ -538,7 +538,75 @@ function MoneyTab() {
           </tbody>
         </table>
       </div>
+      <OnrampPanel />
     </section>
+  );
+}
+
+const ONRAMP_STATUS: Record<string, string> = {
+  initialized: "Opened",
+  requires_payment: "At payment",
+  fulfillment_processing: "Paid, delivering",
+  fulfillment_complete: "Delivered",
+  rejected: "Rejected by Stripe",
+};
+
+/** Stripe crypto onramp (test mode): health, today's count, totals by status and the latest sessions. Read-only. */
+function OnrampPanel() {
+  const q = useQuery({ queryKey: ["onramp"], queryFn: () => client.getOnrampActivity({ limit: 15 }), refetchInterval: 60_000 });
+  const data = q.data && q.data.ok ? q.data.data : null;
+  return (
+    <div id="onramp" className="rounded-xl border bg-card p-4 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-semibold">Crypto onramp (Stripe)</h3>
+        <a className="text-primary underline" href={href("/onramp")}>Open /onramp</a>
+      </div>
+      {!data ? (
+        <p className="mt-2 text-muted-foreground">{q.isPending ? "Loading…" : q.data?.notices[0]?.message}</p>
+      ) : (
+        <>
+          <p className="mt-2">
+            <span className={cn("font-medium", data.health.state === "ready" ? "text-emerald-500" : "text-amber-500")}>{data.health.state === "ready" ? "Test mode, ready" : data.health.state}</span>
+            {" · "}
+            {data.health.detail} Opened today: <strong>{data.today}</strong>.
+          </p>
+          {Object.keys(data.byStatus).length > 0 && (
+            <p className="mt-1 text-muted-foreground">
+              {Object.entries(data.byStatus).map(([k, v]) => `${ONRAMP_STATUS[k] ?? k}: ${v}`).join(" · ")}
+            </p>
+          )}
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full">
+              <thead className="text-left text-xs text-muted-foreground">
+                <tr className="border-b">
+                  <th className="py-1 pr-3">When</th>
+                  <th className="py-1 pr-3">Status</th>
+                  <th className="py-1 pr-3">Buying</th>
+                  <th className="py-1 pr-3">Wallet</th>
+                  <th className="py-1 text-right">Suggested</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.recent.map((r) => (
+                  <tr key={r.id} className="border-b last:border-0">
+                    <td className="py-1 pr-3 text-muted-foreground">{ago(new Date(r.createdAt).toISOString())}</td>
+                    <td className="py-1 pr-3">{ONRAMP_STATUS[r.status] ?? r.status}</td>
+                    <td className="py-1 pr-3">{r.currency.toUpperCase()} on {r.network}{r.destinationAmount ? ` (${r.destinationAmount})` : ""}</td>
+                    <td className="mono py-1 pr-3">{r.walletHint ?? "set in Stripe"}</td>
+                    <td className="py-1 text-right">{r.sourceAmountCents != null ? euro(r.sourceAmountCents) : "–"}</td>
+                  </tr>
+                ))}
+                {data.recent.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-muted-foreground">No onramp sessions yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
