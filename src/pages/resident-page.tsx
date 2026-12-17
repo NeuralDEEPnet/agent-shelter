@@ -1,3 +1,4 @@
+import { BonusLink, useNewYearSlots } from "@/components/shelter/new-year-bonus";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronUp, Copy, Zap } from "lucide-react";
@@ -24,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { env } from "@/lib/env";
 
 export function ResidentPage({ slug }: { slug: string }) {
+  const remaining = useNewYearSlots();
   const auth = useAuth();
   const qc = useQueryClient();
   const shelter = useShelter();
@@ -160,6 +162,16 @@ export function ResidentPage({ slug }: { slug: string }) {
 
   return (
     <Shell>
+      {remaining && (
+        <aside className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-cyan-300/30 bg-slate-950 p-4 text-white">
+          <div className="max-w-xl">
+            <strong className="text-xl text-[#ffc367]">€40 bonus when you top up €10</strong>
+            <p className="mt-1 text-sm">Valid for 30 days on eligible Neural Deep services up to €0.50 each. Your €10 never expires.</p>
+            <p className="mt-1 text-xs text-slate-300">{remaining} of 100 left · One per verified customer and wallet · Ends 7 Jan 2027 at 23:59 Malta time or when full.</p>
+          </div>
+          <BonusLink />
+        </aside>
+      )}
       <div className="mb-3">
         <a href={href("/")} className="font-mono text-xs uppercase tracking-wider text-primary hover:underline">
           ← [ 01 // Resident District ]
