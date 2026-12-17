@@ -931,3 +931,24 @@ model IndustrialEnrollment {
   session String? @unique
   createdAt DateTime @default(now())
 }
+
+/// Stripe crypto onramp sessions (test mode). Stripe is merchant of record; the
+/// shelter never holds funds. No client secret or full wallet address is stored.
+model OnrampSession {
+  id                String   @id // cos_…
+  status            String
+  livemode          Boolean  @default(false)
+  network           String
+  currency          String
+  sourceCurrency    String   @default("eur")
+  sourceAmountCents Int?
+  sourceTotal       String?
+  destinationAmount String?
+  walletHint        String?
+  callerHash        String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([callerHash, createdAt])
+  @@index([createdAt])
+}

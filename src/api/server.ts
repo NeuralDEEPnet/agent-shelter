@@ -40,6 +40,10 @@ app.all("/api/*", async (c, next) => {
 
 app.route("/", fosterRoutes());
 
+// Stripe crypto onramp (test mode only; see src/api/services/crypto-onramp.ts).
+const { onrampRoutes } = await import("@/api/onramp");
+app.route("/", onrampRoutes());
+
 /**
  * Machine door (MPP hire, MCP server, surrender API, discovery) — mounted ABOVE
  * `honoMiddleware`: the SDK treats every POST under /api/* as JSON-RPC and would

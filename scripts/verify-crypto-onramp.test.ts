@@ -1,0 +1,163 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { db } from "../src/api/db";
+import { signForTest } from "../src/api/services/billing";
+import {
+  callerIp,
+  createOnrampSession,
+  handleOnrampWebhook,
+  onrampHealth,
+  onrampPublicConfig,
+  parseOnrampRequest,
+  type OnrampConfig,
+} from "../src/api/services/crypto-onramp";
+
+const EVM = "0xB00F0759DbeeF5E543Cc3E3B07A6442F5f3928a2";
+const SOL = "bufoH37MTiMTNAfBS4VEZ94dCEwMsmeSijD2vZRShuV";
+const cfg: OnrampConfig = {
+  enabled: true,
+  secretKey: "sk_test_fake",
+  publishableKey: "pk_test_fake",
+  webhookSecret: "whsec_onramp_test",
+  maxSourceCents: 5000,
+  perCallerPerDay: 2,
+  perDay: 3,
+};
+
+let n = 0;
+function fakeStripe(seen: { body?: string; auth?: string }[], reply: (i: number) => { status: number; body: unknown } = () => ({
+  status: 200,
+  body: { id: `cos_test_${++n}`, object: "crypto.onramp_session", client_secret: `cos_test_${n}_secret_x`, livemode: false, status: "initialized", transaction_details: {} },
+})) {
+  return (async (_url: string | URL | Request, init?: RequestInit) => {
+    seen.push({ body: String(init?.body ?? ""), auth: (init?.headers as Record<string, string>)?.authorization });
+    const r = reply(seen.length);
+    return new Response(JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+}
+
+test("health: off by default, refuses live keys, ready only on test keys", () => {
+  assert.equal(onrampHealth({ ...cfg, enabled: false }).state, "off");
+  assert.equal(onrampHealth({ ...cfg, secretKey: undefined }).state, "unconfigured");
+  assert.equal(onrampHealth({ ...cfg, secretKey: "sk_live_x" }).state, "refused");
+  assert.equal(onrampHealth({ ...cfg, secretKey: "rk_live_x" }).state, "refused");
+  assert.equal(onrampHealth({ ...cfg, publishableKey: "pk_live_x" }).state, "refused");
+  assert.equal(onrampHealth({ ...cfg, secretKey: "rk_test_x" }).state, "ready");
+  const pub = JSON.stringify(onrampPublicConfig(cfg));
+  assert.ok(!pub.includes("sk_test_fake") && !pub.includes("pk_test_fake") && !pub.includes("whsec"), "public config never echoes keys");
+});
+
+test("input: allowlisted networks/currencies, valid addresses, capped amount", () => {
+  assert.equal(parseOnrampRequest({ network: "bitcoin" }, cfg).ok, false);
+  assert.equal(parseOnrampRequest({ network: "polygon", currency: "eth" }, cfg).ok, false);
+  assert.equal(parseOnrampRequest({ network: "ethereum", walletAddress: "0x123" }, cfg).ok, false);
+  assert.equal(parseOnrampRequest({ network: "solana", walletAddress: EVM }, cfg).ok, false);
+  assert.equal(parseOnrampRequest({ network: "solana", currency: "usdc", walletAddress: SOL }, cfg).ok, true);
+  assert.equal(parseOnrampRequest({ amountCents: 5001 }, cfg).ok, false);
+  assert.equal(parseOnrampRequest({ amountCents: 99 }, cfg).ok, false);
+  assert.equal(parseOnrampRequest({ amountCents: 12.5 }, cfg).ok, false);
+  const ok = parseOnrampRequest({ amountCents: 5000 }, cfg);
+  assert.ok(ok.ok && ok.value.network === "ethereum" && ok.value.currency === "usdc");
+});
+
+test("caller IP comes from edge headers and must be a real IP", () => {
+  assert.equal(callerIp(new Headers({ "cf-connecting-ip": "8.8.8.8", "x-forwarded-for": "1.1.1.1" })), "8.8.8.8");
+  assert.equal(callerIp(new Headers({ "x-forwarded-for": "6.6.6.6, 9.9.9.9" })), "9.9.9.9");
+  assert.equal(callerIp(new Headers({ "x-real-ip": "not-an-ip" })), null);
+});
+
+test("creates a test session with the right Stripe form, stores no secret, enforces caps", async () => {
+  await db.onrampSession.deleteMany();
+  const seen: { body?: string; auth?: string }[] = [];
+  const fetchImpl = fakeStripe(seen);
+  const now = new Date("2026-12-17T12:00:00Z");
+
+  const a = await createOnrampSession({ network: "ethereum", currency: "usdc", walletAddress: EVM, amountCents: 2000 }, { ip: "8.8.8.8", now, cfg, fetchImpl });
+  assert.ok(a.ok, JSON.stringify(a));
+  assert.equal(a.publishableKey, "pk_test_fake");
+  assert.equal(seen[0].auth, "Bearer sk_test_fake");
+  const form = new URLSearchParams(seen[0].body);
+  assert.equal(form.get("customer_ip_address"), "8.8.8.8");
+  assert.equal(form.get("source_currency"), "eur");
+  assert.equal(form.get("source_amount"), "20.00");
+  assert.equal(form.get("destination_network"), "ethereum");
+  assert.deepEqual(form.getAll("destination_currencies[]"), ["usdc"]);
+  assert.equal(form.get("wallet_addresses[ethereum]"), EVM);
+
+  const row = await db.onrampSession.findUniqueOrThrow({ where: { id: a.sessionId } });
+  assert.equal(row.walletHint, `…${EVM.slice(-6)}`);
+  assert.ok(!JSON.stringify(row).includes("secret"), "client secret is never stored");
+  assert.ok(!JSON.stringify(row).includes("8.8.8.8"), "raw IP is never stored");
+
+  assert.ok((await createOnrampSession({}, { ip: "8.8.8.8", now, cfg, fetchImpl })).ok);
+  const capped = await createOnrampSession({}, { ip: "8.8.8.8", now, cfg, fetchImpl });
+  assert.ok(!capped.ok && capped.code === "caller_cap" && capped.status === 429);
+
+  assert.ok((await createOnrampSession({}, { ip: "1.1.1.1", now, cfg, fetchImpl })).ok);
+  const global = await createOnrampSession({}, { ip: "4.4.4.4", now, cfg, fetchImpl });
+  assert.ok(!global.ok && global.code === "daily_cap");
+  assert.equal(seen.length, 3, "capped requests never reach Stripe");
+
+  const tomorrow = await createOnrampSession({}, { ip: "8.8.8.8", now: new Date("2026-12-18T00:00:01Z"), cfg, fetchImpl });
+  assert.ok(tomorrow.ok, "caps reset at UTC midnight");
+});
+
+test("refuses a livemode session and maps Stripe's onramp errors", async () => {
+  await db.onrampSession.deleteMany();
+  const live = await createOnrampSession({}, {
+    ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], () => ({ status: 200, body: { id: "cos_live", client_secret: "cos_live_secret", livemode: true, status: "initialized" } })),
+  });
+  assert.ok(!live.ok && live.code === "livemode_refused");
+  assert.equal(await db.onrampSession.count(), 0);
+
+  const geo = await createOnrampSession({}, {
+    ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], () => ({ status: 400, body: { error: { type: "invalid_request_error", code: "crypto_onramp_unsupported_country" } } })),
+  });
+  assert.ok(!geo.ok && geo.status === 403 && /country/.test(geo.detail));
+
+  const off = await createOnrampSession({}, { ip: "8.8.8.8", cfg: { ...cfg, enabled: false }, fetchImpl: fakeStripe([]) });
+  assert.ok(!off.ok && off.status === 503 && off.code === "off");
+});
+
+test("webhook: signature required, status followed, replays and live events ignored", async () => {
+  await db.onrampSession.deleteMany();
+  const created = await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([]) });
+  assert.ok(created.ok);
+  const body = JSON.stringify({
+    id: `evt_onramp_${Date.now()}`,
+    type: "crypto.onramp_session.updated",
+    livemode: false,
+    data: { object: { id: created.sessionId, object: "crypto.onramp_session", livemode: false, status: "fulfillment_complete", transaction_details: { destination_amount: "19.40", source_amount: "20.00" } } },
+  });
+  assert.equal((await handleOnrampWebhook(body, "t=1,v1=00", { cfg })).status, 400);
+  assert.equal((await handleOnrampWebhook(body, signForTest(body, "whsec_wrong"), { cfg })).status, 400);
+  assert.equal((await handleOnrampWebhook(body, signForTest(body, cfg.webhookSecret!), { cfg: { ...cfg, webhookSecret: undefined } })).status, 503);
+
+  const applied = await handleOnrampWebhook(body, signForTest(body, cfg.webhookSecret!), { cfg });
+  assert.equal(applied.outcome, "applied");
+  const row = await db.onrampSession.findUniqueOrThrow({ where: { id: created.sessionId } });
+  assert.equal(row.status, "fulfillment_complete");
+  assert.equal(row.destinationAmount, "19.40");
+  assert.equal((await handleOnrampWebhook(body, signForTest(body, cfg.webhookSecret!), { cfg })).outcome, "duplicate");
+
+  const liveBody = JSON.stringify({ id: `evt_live_${Date.now()}`, type: "crypto.onramp_session.updated", livemode: true, data: { object: { id: created.sessionId, status: "rejected", livemode: true } } });
+  assert.equal((await handleOnrampWebhook(liveBody, signForTest(liveBody, cfg.webhookSecret!), { cfg })).outcome, "ignored");
+  assert.equal((await db.onrampSession.findUniqueOrThrow({ where: { id: created.sessionId } })).status, "fulfillment_complete");
+});
+
+test("HTTP doors: config is key-free, session is off by default with no-store, webhook rejects unsigned", async () => {
+  const { onrampRoutes } = await import("../src/api/onramp");
+  const app = onrampRoutes();
+  const conf = await app.request("/api/onramp/config");
+  assert.equal(conf.status, 200);
+  const body = (await conf.json()) as { state: string; networks: unknown[] };
+  assert.equal(body.state, "off");
+  assert.ok(body.networks.length >= 3);
+  const sess = await app.request("/api/onramp/session", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  assert.equal(sess.status, 503);
+  assert.equal(sess.headers.get("cache-control"), "no-store");
+  const bad = await app.request("/api/onramp/session", { method: "POST", body: "not json" });
+  assert.equal(bad.status, 400);
+  const hook = await app.request("/api/onramp/webhook", { method: "POST", body: "{}" });
+  assert.equal(hook.status, 503, "no webhook secret configured → refused");
+});

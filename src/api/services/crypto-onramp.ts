@@ -1,0 +1,339 @@
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+import { db } from "@/api/db";
+import { verifyStripeSignature } from "@/api/services/billing";
+import { env } from "@/lib/env";
+
+/**
+ * Stripe fiat-to-crypto onramp (embedded), TEST MODE ONLY.
+ *
+ * A person buys crypto from Stripe and Stripe delivers it to a wallet they
+ * choose. Stripe is merchant of record and runs KYC, sanctions and fraud; the
+ * shelter never touches the money or the crypto. What the shelter does:
+ *
+ *  1. mints one `crypto.onramp_session` per visit (POST /v1/crypto/onramp_sessions),
+ *  2. hands the browser the session's client secret + publishable key,
+ *  3. records each session (no client secret, no full wallet address, a hashed
+ *     caller) and follows `crypto.onramp_session.updated` webhooks.
+ *
+ * Guard rails, all enforced here rather than in the UI:
+ *  - off unless STRIPE_ONRAMP_ENABLED=true;
+ *  - refuses live keys (sk_live_/rk_live_/pk_live_) and refuses to hand out a
+ *    session Stripe reports as livemode. Going live is a reviewed code change,
+ *    not an env flip;
+ *  - a per-session EUR cap, a per-caller daily cap and a shelter-wide daily cap,
+ *    counted from the database so a restart does not reset them;
+ *  - a fixed allowlist of networks and currencies.
+ *
+ * Docs checked 2026-12-17: https://docs.stripe.com/crypto/onramp/embedded
+ */
+
+export const ONRAMP_API = "https://api.stripe.com/v1/crypto/onramp_sessions";
+
+/** Networks we offer and the currencies each may carry. Kept small on purpose. */
+export const ONRAMP_NETWORKS = {
+  ethereum: ["usdc", "eth"],
+  polygon: ["usdc"],
+  solana: ["usdc", "sol"],
+} as const;
+export type OnrampNetwork = keyof typeof ONRAMP_NETWORKS;
+export type OnrampCurrency = (typeof ONRAMP_NETWORKS)[OnrampNetwork][number];
+
+export type OnrampConfig = {
+  enabled: boolean;
+  secretKey?: string;
+  publishableKey?: string;
+  webhookSecret?: string;
+  maxSourceCents: number;
+  perCallerPerDay: number;
+  perDay: number;
+};
+
+export function onrampConfigFromEnv(): OnrampConfig {
+  return {
+    enabled: env.STRIPE_ONRAMP_ENABLED,
+    secretKey: env.STRIPE_ONRAMP_SECRET_KEY?.trim() || undefined,
+    publishableKey: env.STRIPE_ONRAMP_PUBLISHABLE_KEY?.trim() || undefined,
+    webhookSecret: env.STRIPE_ONRAMP_WEBHOOK_SECRET?.trim() || undefined,
+    maxSourceCents: env.STRIPE_ONRAMP_MAX_EUR * 100,
+    perCallerPerDay: env.STRIPE_ONRAMP_SESSIONS_PER_CALLER_PER_DAY,
+    perDay: env.STRIPE_ONRAMP_SESSIONS_PER_DAY,
+  };
+}
+
+export type OnrampHealth =
+  | { state: "ready"; mode: "test"; detail: string }
+  | { state: "off" | "unconfigured" | "refused"; mode: null; detail: string };
+
+/** Whether the onramp can mint sessions, and why not. Never echoes a key. */
+export function onrampHealth(cfg: OnrampConfig = onrampConfigFromEnv()): OnrampHealth {
+  if (!cfg.enabled) return { state: "off", mode: null, detail: "Crypto onramp is switched off (STRIPE_ONRAMP_ENABLED is not true)." };
+  if (!cfg.secretKey || !cfg.publishableKey) return { state: "unconfigured", mode: null, detail: "Crypto onramp needs STRIPE_ONRAMP_SECRET_KEY and STRIPE_ONRAMP_PUBLISHABLE_KEY." };
+  if (!/^(sk|rk)_test_/.test(cfg.secretKey) || !cfg.publishableKey.startsWith("pk_test_")) {
+    return { state: "refused", mode: null, detail: "Crypto onramp runs in Stripe test mode only; live or unrecognised keys are refused." };
+  }
+  return { state: "ready", mode: "test", detail: "Stripe test mode. No real money moves." };
+}
+
+/** Public, key-free view for the page and for agents reading /api/onramp/config. */
+export function onrampPublicConfig(cfg: OnrampConfig = onrampConfigFromEnv()) {
+  const health = onrampHealth(cfg);
+  return {
+    state: health.state,
+    mode: health.mode,
+    detail: health.detail,
+    sourceCurrency: "eur" as const,
+    maxSourceEur: cfg.maxSourceCents / 100,
+    sessionsPerCallerPerDay: cfg.perCallerPerDay,
+    networks: Object.entries(ONRAMP_NETWORKS).map(([network, currencies]) => ({ network, currencies: [...currencies] })),
+    docs: "https://docs.stripe.com/crypto/onramp",
+  };
+}
+
+// ─── Input checks ────────────────────────────────────────────────────────────
+
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export function isWalletAddress(network: OnrampNetwork, address: string): boolean {
+  return network === "solana" ? SOLANA_ADDRESS.test(address) : EVM_ADDRESS.test(address);
+}
+
+export type OnrampRequest = {
+  network?: unknown;
+  currency?: unknown;
+  walletAddress?: unknown;
+  /** Optional suggested amount in euro cents; the customer can change it inside Stripe's UI up to Stripe's own limits, never above our cap here. */
+  amountCents?: unknown;
+};
+
+type Parsed = { network: OnrampNetwork; currency: OnrampCurrency; walletAddress: string | null; amountCents: number | null };
+
+export function parseOnrampRequest(input: OnrampRequest, cfg: OnrampConfig): { ok: true; value: Parsed } | { ok: false; detail: string } {
+  const network = typeof input.network === "string" ? input.network.trim().toLowerCase() : "ethereum";
+  if (!(network in ONRAMP_NETWORKS)) return { ok: false, detail: `network must be one of ${Object.keys(ONRAMP_NETWORKS).join(", ")}.` };
+  const net = network as OnrampNetwork;
+  const allowed = ONRAMP_NETWORKS[net] as readonly string[];
+  const currency = typeof input.currency === "string" ? input.currency.trim().toLowerCase() : allowed[0];
+  if (!allowed.includes(currency)) return { ok: false, detail: `currency on ${net} must be one of ${allowed.join(", ")}.` };
+
+  let walletAddress: string | null = null;
+  if (input.walletAddress !== undefined && input.walletAddress !== null && input.walletAddress !== "") {
+    if (typeof input.walletAddress !== "string" || !isWalletAddress(net, input.walletAddress.trim())) {
+      return { ok: false, detail: `walletAddress is not a valid ${net} address.` };
+    }
+    walletAddress = input.walletAddress.trim();
+  }
+
+  let amountCents: number | null = null;
+  if (input.amountCents !== undefined && input.amountCents !== null && input.amountCents !== "") {
+    const n = typeof input.amountCents === "string" ? Number(input.amountCents) : input.amountCents;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 100 || n > cfg.maxSourceCents) {
+      return { ok: false, detail: `amountCents must be a whole number from 100 to ${cfg.maxSourceCents} (€1–€${cfg.maxSourceCents / 100}).` };
+    }
+    amountCents = n;
+  }
+  return { ok: true, value: { network: net, currency: currency as OnrampCurrency, walletAddress, amountCents } };
+}
+
+/**
+ * The caller's IP from headers the edge sets (same order as the free tier:
+ * cf-connecting-ip, x-real-ip, LAST x-forwarded-for hop). Returned raw only so
+ * Stripe can run its country check; we persist the hash, never the address.
+ */
+export function callerIp(headers: Headers): string | null {
+  const xff = headers.get("x-forwarded-for");
+  const last = xff ? xff.split(",").map((s) => s.trim()).filter(Boolean).pop() : undefined;
+  const raw = (headers.get("cf-connecting-ip") ?? headers.get("x-real-ip") ?? last ?? "").trim();
+  return isIP(raw) ? raw : null;
+}
+
+export function hashCaller(ip: string | null): string {
+  return createHash("sha256").update(`onramp:${ip ?? "unknown"}`).digest("hex").slice(0, 32);
+}
+
+function startOfUtcDay(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
+// ─── Session creation ────────────────────────────────────────────────────────
+
+export type StripeOnrampSession = {
+  id: string;
+  object?: string;
+  client_secret: string;
+  livemode: boolean;
+  status: string;
+  transaction_details?: Record<string, unknown> | null;
+};
+
+export type CreateOnrampResult =
+  | { ok: true; sessionId: string; clientSecret: string; publishableKey: string; mode: "test" }
+  | { ok: false; status: 400 | 403 | 429 | 502 | 503; code: string; detail: string };
+
+/** Friendly words for the Stripe error codes listed in the embedded guide. */
+const STRIPE_ERRORS: Record<string, { status: 403 | 502 | 503; detail: string }> = {
+  crypto_onramp_unsupported_country: { status: 403, detail: "Stripe's crypto onramp isn't available in your country yet." },
+  crypto_onramp_unsupportable_customer: { status: 403, detail: "Stripe can't offer the crypto onramp to this customer." },
+  crypto_onramp_disabled: { status: 503, detail: "Stripe has paused new onramp sessions for now. Please try again later." },
+  crypto_onramp_merchant_not_properly_setup: { status: 503, detail: "The shelter's Stripe account still needs its public business name and website set." },
+};
+
+export async function createOnrampSession(
+  input: OnrampRequest,
+  ctx: { ip: string | null; now?: Date; cfg?: OnrampConfig; fetchImpl?: typeof fetch },
+): Promise<CreateOnrampResult> {
+  const cfg = ctx.cfg ?? onrampConfigFromEnv();
+  const health = onrampHealth(cfg);
+  if (health.state !== "ready") return { ok: false, status: 503, code: health.state, detail: health.detail };
+
+  const parsed = parseOnrampRequest(input, cfg);
+  if (!parsed.ok) return { ok: false, status: 400, code: "invalid", detail: parsed.detail };
+  const req = parsed.value;
+
+  const now = ctx.now ?? new Date();
+  const since = startOfUtcDay(now);
+  const callerHash = hashCaller(ctx.ip);
+  const [mine, all] = await Promise.all([
+    db.onrampSession.count({ where: { callerHash, createdAt: { gte: since } } }),
+    db.onrampSession.count({ where: { createdAt: { gte: since } } }),
+  ]);
+  if (all >= cfg.perDay) return { ok: false, status: 429, code: "daily_cap", detail: "The shelter has opened all of today's onramp sessions. Try again tomorrow (UTC)." };
+  if (mine >= cfg.perCallerPerDay) return { ok: false, status: 429, code: "caller_cap", detail: `You can open ${cfg.perCallerPerDay} onramp sessions a day. Try again tomorrow (UTC).` };
+
+  const form = new URLSearchParams();
+  if (ctx.ip) form.set("customer_ip_address", ctx.ip);
+  form.append("destination_networks[]", req.network);
+  form.append("destination_currencies[]", req.currency);
+  form.set("destination_network", req.network);
+  form.set("destination_currency", req.currency);
+  form.set("source_currency", "eur");
+  if (req.amountCents !== null) form.set("source_amount", (req.amountCents / 100).toFixed(2));
+  if (req.walletAddress) form.set(`wallet_addresses[${req.network}]`, req.walletAddress);
+
+  let res: Response;
+  try {
+    res = await (ctx.fetchImpl ?? fetch)(ONRAMP_API, {
+      method: "POST",
+      headers: { authorization: `Bearer ${cfg.secretKey}`, "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    console.warn(`[onramp] session create failed to reach Stripe: ${error instanceof Error ? error.message : String(error)}`);
+    return { ok: false, status: 502, code: "stripe_unreachable", detail: "Couldn't reach Stripe. Please try again." };
+  }
+  const body = (await res.json().catch(() => null)) as (StripeOnrampSession & { error?: { code?: string; message?: string } }) | null;
+  if (!res.ok || !body || body.error) {
+    const code = body?.error?.code ?? `http_${res.status}`;
+    console.warn(`[onramp] Stripe refused session (${res.status} ${code})`);
+    const known = STRIPE_ERRORS[code];
+    if (known) return { ok: false, status: known.status, code, detail: known.detail };
+    return { ok: false, status: 502, code, detail: "Stripe couldn't open an onramp session. Please try again later." };
+  }
+  if (body.livemode !== false) {
+    // Belt and braces: a test key should never return a live session. Don't hand it out.
+    console.error(`[onramp] REFUSED: Stripe returned a livemode session ${body.id}; onramp is test-only.`);
+    return { ok: false, status: 503, code: "livemode_refused", detail: "Crypto onramp runs in test mode only." };
+  }
+
+  await db.onrampSession.create({
+    data: {
+      id: body.id,
+      status: body.status ?? "initialized",
+      livemode: false,
+      network: req.network,
+      currency: req.currency,
+      sourceCurrency: "eur",
+      sourceAmountCents: req.amountCents,
+      walletHint: req.walletAddress ? `…${req.walletAddress.slice(-6)}` : null,
+      callerHash,
+      createdAt: now,
+    },
+  });
+  console.log(`[onramp] session ${body.id} created (test, ${req.currency} on ${req.network}${req.amountCents !== null ? `, suggested €${(req.amountCents / 100).toFixed(2)}` : ""})`);
+  return { ok: true, sessionId: body.id, clientSecret: body.client_secret, publishableKey: cfg.publishableKey!, mode: "test" };
+}
+
+// ─── Webhooks ────────────────────────────────────────────────────────────────
+
+export type OnrampWebhookOutcome = { status: 200 | 400 | 503; outcome: "applied" | "ignored" | "duplicate" | "rejected"; detail: string };
+
+const KNOWN_STATUSES = new Set(["initialized", "rejected", "requires_payment", "fulfillment_processing", "fulfillment_complete"]);
+
+/**
+ * `crypto.onramp_session.updated`, signed with STRIPE_ONRAMP_WEBHOOK_SECRET.
+ * Updates the session's status; every event id is kept in BillingEvent so the
+ * owner can see what Stripe told us and replays are ignored.
+ */
+export async function handleOnrampWebhook(
+  rawBody: string,
+  signature: string | undefined,
+  opts: { cfg?: OnrampConfig; nowSec?: number } = {},
+): Promise<OnrampWebhookOutcome> {
+  const cfg = opts.cfg ?? onrampConfigFromEnv();
+  if (!cfg.webhookSecret) return { status: 503, outcome: "rejected", detail: "onramp webhook secret not configured" };
+  const verified = verifyStripeSignature(rawBody, signature, cfg.webhookSecret, opts.nowSec);
+  if (!verified.ok) return { status: 400, outcome: "rejected", detail: verified.reason };
+
+  let event: { id?: string; type?: string; livemode?: boolean; data?: { object?: Record<string, unknown> } };
+  try {
+    event = JSON.parse(rawBody);
+  } catch {
+    return { status: 400, outcome: "rejected", detail: "invalid JSON" };
+  }
+  if (!event.id || !event.type) return { status: 400, outcome: "rejected", detail: "missing event id or type" };
+
+  const seen = await db.billingEvent.findUnique({ where: { id: event.id } });
+  if (seen) return { status: 200, outcome: "duplicate", detail: `already ${seen.outcome}` };
+
+  const record = async (outcome: "applied" | "ignored", detail: string): Promise<OnrampWebhookOutcome> => {
+    await db.billingEvent.upsert({ where: { id: event.id! }, create: { id: event.id!, type: event.type!, outcome, detail }, update: {} });
+    return { status: 200, outcome, detail };
+  };
+
+  if (event.type !== "crypto.onramp_session.updated") return record("ignored", "not an onramp event");
+  const obj = event.data?.object ?? {};
+  const id = typeof obj.id === "string" ? obj.id : null;
+  const status = typeof obj.status === "string" ? obj.status : null;
+  if (!id || !status) return record("ignored", "onramp event without session id or status");
+  if (obj.livemode === true || event.livemode === true) {
+    console.error(`[onramp] live onramp webhook for ${id} ignored; onramp is test-only.`);
+    return record("ignored", "livemode event ignored (test-only integration)");
+  }
+  const row = await db.onrampSession.findUnique({ where: { id } });
+  if (!row) return record("ignored", `unknown onramp session ${id}`);
+  if (!KNOWN_STATUSES.has(status)) console.warn(`[onramp] unrecognised onramp status "${status}" for ${id}`);
+
+  const td = (obj.transaction_details ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v.length <= 64 ? v : null);
+  await db.onrampSession.update({
+    where: { id },
+    data: {
+      status,
+      destinationAmount: str(td.destination_amount) ?? row.destinationAmount,
+      sourceTotal: str(td.source_amount) ?? row.sourceTotal,
+    },
+  });
+  console.log(`[onramp] session ${id}: ${row.status} → ${status}`);
+  return record("applied", `${row.status} → ${status}`);
+}
+
+// ─── Owner view ──────────────────────────────────────────────────────────────
+
+/** Today's counts and the latest sessions, for the owner. No secrets, no full addresses. */
+export async function onrampActivity(limit = 25, now = new Date()) {
+  const since = startOfUtcDay(now);
+  const [today, byStatus, recent] = await Promise.all([
+    db.onrampSession.count({ where: { createdAt: { gte: since } } }),
+    db.onrampSession.groupBy({ by: ["status"], _count: { _all: true } }),
+    db.onrampSession.findMany({ orderBy: { createdAt: "desc" }, take: Math.min(Math.max(limit, 1), 100), omit: { callerHash: true } }),
+  ]);
+  return {
+    health: onrampHealth(),
+    today,
+    byStatus: Object.fromEntries(byStatus.map((r) => [r.status, r._count._all])),
+    recent,
+  };
+}
+

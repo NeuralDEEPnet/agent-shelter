@@ -32,6 +32,7 @@ const InsteadPage = lazyPage(() => import("@/pages/instead-page").then(m => ({ d
 const MePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MePage })));
 const SponsorReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.SponsorReturnPage })));
 const PayReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.PayReturnPage })));
+const OnrampPage = lazyPage(() => import("@/pages/onramp-page").then(m => ({ default: m.OnrampPage })));
 const OverflowPage = lazyPage(() => import("@/pages/overflow-page").then(m => ({ default: m.OverflowPage })));
 
 function PageLoading() {
@@ -104,6 +105,8 @@ function RoutePage() {
       return <OverflowPage />;
     case "check":
       return <CheckPage />;
+    case "onramp":
+      return <OnrampPage />;
     case "instead":
       return <InsteadPage key={route.id ?? "all"} id={route.id} />;
     case "privacy":
