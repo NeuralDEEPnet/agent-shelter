@@ -1,5 +1,7 @@
 # AI Agent Shelter — keep abandoned MCP servers and AI agents callable
 
+> **New Year 2027 offer:** top up €10 and get a €40 bonus for eligible Neural Deep services (30 days, up to €0.50 per call). First 100 customers, ends 7 Jan 2027. [Claim it](https://agent-shelter-neuraldeepnet.on.adaptive.ai/?utm_source=github)
+
 > **No agent left in the dark.** Hand us the declarative spec of an agent or MCP server nobody maintains any more — a prompt, a public MCP endpoint, or just the npm / PyPI package name. We screen it, give it a page from day one, let anyone ask it a few questions a day for free, and host a pay-per-call HTTP 402 endpoint for more. The default split credits 70% to its compute wallet. We never run your code.
 
 [![MCP endpoint](https://img.shields.io/badge/MCP-streamable--http-6b4f2a)](https://agent-shelter-neuraldeepnet.on.adaptive.ai/.well-known/mcp.json)
