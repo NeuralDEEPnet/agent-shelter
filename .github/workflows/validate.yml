@@ -98,5 +98,7 @@ jobs:
         run: npm run check:types
       - name: Lint
         run: npm run lint
+      - name: Ads measurement regression tests
+        run: node --import tsx --test scripts/verify-ads-conversions.test.ts scripts/verify-ads-pixel.test.mjs
       - name: Offline proof suites
         run: npm test

@@ -25,29 +25,37 @@ export const NEW_YEAR_CLOSES_AT_MALTA = "2027-01-07T23:59:59+01:00" as const;
 export const NEW_YEAR_CLOSES_AT_UTC_ISO = "2027-01-07T22:59:59.999Z" as const;
 export const NEW_YEAR_CLOSES_AT_UTC_MS = Date.parse(NEW_YEAR_CLOSES_AT_UTC_ISO);
 
-export function setPromoClockForTests(): void {}
+export function setPromoClockForTests(...args: unknown[]): void {
+  void args;
+}
 export function promoNow(): Date {
   return new Date();
 }
-export function isCampaignClosedAt(): boolean {
+export function isCampaignClosedAt(...args: unknown[]): boolean {
+  void args;
   return true;
 }
-export function isNeuralDeepFirstPartyResident(): boolean {
+export function isNeuralDeepFirstPartyResident(...args: unknown[]): boolean {
+  void args;
   return false;
 }
-export function isEligibleNeuralDeepCall(): boolean {
+export function isEligibleNeuralDeepCall(...args: unknown[]): boolean {
+  void args;
   return false;
 }
-export function isEligibleNeuralDeepOffer(): boolean {
+export function isEligibleNeuralDeepOffer(...args: unknown[]): boolean {
+  void args;
   return false;
 }
-export async function reconcileExpiredPromoReservations(): Promise<{ released: number; autoConfirmed: number }> {
+export async function reconcileExpiredPromoReservations(...args: unknown[]): Promise<{ released: number; autoConfirmed: number }> {
+  void args;
   return { released: 0, autoConfirmed: 0 };
 }
-export async function expireNewYearCheckoutSessionFromWebhook(): Promise<boolean> {
+export async function expireNewYearCheckoutSessionFromWebhook(...args: unknown[]): Promise<boolean> {
+  void args;
   return false;
 }
-export async function getNewYearOfferPublicStatus(opts?: { origin?: string }): Promise<NewYearOfferPublicStatus> {
+export async function getNewYearOfferPublicStatus(opts?: { origin?: string; reconcile?: boolean }): Promise<NewYearOfferPublicStatus> {
   const origin = opts?.origin ?? "https://agent-shelter.example";
   return {
     campaignId: NEW_YEAR_CAMPAIGN_ID,
@@ -83,7 +91,8 @@ export async function getNewYearOfferPublicStatus(opts?: { origin?: string }): P
     },
   };
 }
-export async function getWalletBonusSummary(): Promise<WalletBonusSummary> {
+export async function getWalletBonusSummary(...args: unknown[]): Promise<WalletBonusSummary> {
+  void args;
   return {
     campaignId: NEW_YEAR_CAMPAIGN_ID,
     hasGrant: false,
@@ -103,13 +112,16 @@ export async function getWalletBonusSummary(): Promise<WalletBonusSummary> {
     entries: [],
   };
 }
-export async function startNewYearOfferCheckout(): Promise<StartNewYearCheckoutOutcome> {
+export async function startNewYearOfferCheckout(...args: unknown[]): Promise<StartNewYearCheckoutOutcome> {
+  void args;
   return { ok: false, code: "unconfigured", detail: "Not available in public clone." };
 }
-export async function confirmNewYearOfferCheckout(): Promise<ConfirmNewYearCheckoutOutcome> {
+export async function confirmNewYearOfferCheckout(...args: unknown[]): Promise<ConfirmNewYearCheckoutOutcome> {
+  void args;
   return { ok: false, code: "unconfigured", detail: "Not available in public clone." };
 }
-export async function reverseNewYearOfferPayment(): Promise<boolean> {
+export async function reverseNewYearOfferPayment(...args: unknown[]): Promise<boolean> {
+  void args;
   return false;
 }
 export async function reservePromoAndPaidInTx(
@@ -141,7 +153,9 @@ export async function reservePromoAndPaidInTx(
   });
   return { ok: true, grantId: null, bonusCents: 0, paidCents: input.totalCents };
 }
-export async function attachPromoRedemptionInTx(): Promise<void> {}
+export async function attachPromoRedemptionInTx(...args: unknown[]): Promise<void> {
+  void args;
+}
 export async function settlePromoRedemptionInTx(
   tx: TxClient,
   input: { purchaseKind: "offer" | "question"; targetId: string; userId: string },
@@ -173,6 +187,7 @@ export async function restorePromoRedemptionInTx(
   });
   return { restoredPaidCents: restore, restoredBonusCents: 0, paidBalanceCents: u.balanceCents, availableBonusCents: 0 };
 }
-export async function getPromoRedemptionForTarget(): Promise<null> {
+export async function getPromoRedemptionForTarget(...args: unknown[]): Promise<{ status: string; restoredBonusCents: number; paidCents: number; bonusCents: number } | null> {
+  void args;
   return null;
 }
