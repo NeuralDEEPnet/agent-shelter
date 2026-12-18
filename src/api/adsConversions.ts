@@ -6,6 +6,72 @@ const day = 86400000;
 export type AdsContext = { consent: true; oppref?: string };
 export type VerifiedPayment = { id: string; amount: number; currency: string; plan?: string; timestampMs: number };
 
+function recentTimestampMs(at: Date | null | undefined, now: number): number | undefined {
+  if (!(at instanceof Date)) return undefined;
+  const ms = at.getTime();
+  if (!Number.isSafeInteger(ms) || ms < now - 7 * day || ms > now + 600000) return undefined;
+  return ms;
+}
+
+export function verifiedWebHirePayment(
+  row: {
+    id: string;
+    status: string;
+    amountCents: number;
+    paymentIntentId: string | null;
+    paidAt: Date | null;
+    servedAt: Date | null;
+  } | null,
+  expectedAmountCents: number,
+  now = Date.now(),
+): VerifiedPayment | undefined {
+  if (!row || row.status !== "served") return undefined;
+  if (!row.paymentIntentId?.trim()) return undefined;
+  if (!Number.isSafeInteger(row.amountCents) || row.amountCents <= 0 || row.amountCents !== expectedAmountCents) return undefined;
+  const timestampMs = recentTimestampMs(row.paidAt ?? row.servedAt, now);
+  if (timestampMs === undefined) return undefined;
+  return { id: "hire:" + row.id, amount: row.amountCents, currency: "EUR", timestampMs };
+}
+
+export function verifiedOfferCheckoutPayment(
+  row: {
+    id: string;
+    status: string;
+    buyerKind: string;
+    amountCents: number;
+    paymentIntentId: string | null;
+    deliveredAt: Date | null;
+  } | null,
+  expectedAmountCents: number,
+  now = Date.now(),
+): VerifiedPayment | undefined {
+  if (!row || row.status !== "delivered" || row.buyerKind !== "stripe") return undefined;
+  if (!row.paymentIntentId?.trim()) return undefined;
+  if (!Number.isSafeInteger(row.amountCents) || row.amountCents <= 0 || row.amountCents !== expectedAmountCents) return undefined;
+  const timestampMs = recentTimestampMs(row.deliveredAt, now);
+  if (timestampMs === undefined) return undefined;
+  return { id: "offer:" + row.id, amount: row.amountCents, currency: "EUR", timestampMs };
+}
+
+export function verifiedBountyCheckoutPayment(
+  row: {
+    id: string;
+    status: string;
+    amountCents: number;
+    paymentIntentId: string | null;
+    fundedAt: Date | null;
+  } | null,
+  expectedAmountCents: number,
+  now = Date.now(),
+): VerifiedPayment | undefined {
+  if (!row || row.status !== "funded") return undefined;
+  if (!row.paymentIntentId?.trim()) return undefined;
+  if (!Number.isSafeInteger(row.amountCents) || row.amountCents <= 0 || row.amountCents !== expectedAmountCents) return undefined;
+  const timestampMs = recentTimestampMs(row.fundedAt, now);
+  if (timestampMs === undefined) return undefined;
+  return { id: "bounty:" + row.id, amount: row.amountCents, currency: "EUR", timestampMs };
+}
+
 export function paymentEvent(p: VerifiedPayment, context: unknown, now = Date.now()) {
   const c = context as Partial<AdsContext> | null;
   if (c?.consent !== true || !p.id || !Number.isSafeInteger(p.amount) || p.amount <= 0 ||

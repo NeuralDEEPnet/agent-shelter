@@ -12,7 +12,7 @@ let viewed = false;
 
 function safePage() {
   const url = new URL(location.href);
-  return ["/", "/me", "/market"].includes(url.pathname)
+  return (["/", "/me", "/market", "/bounties"].includes(url.pathname) || /^\/r\/[a-z0-9-]+$/i.test(url.pathname))
     && !url.hash && [...url.searchParams.keys()].every(k => /^(utm_(source|medium|campaign|content|term|id)|account_id|campaign_id|ad_group_id|ad_id|ad_account_id|oppref|olref)$/.test(k))
     && !/[?&](token|session_id|code|state)=/i.test(document.referrer);
 }

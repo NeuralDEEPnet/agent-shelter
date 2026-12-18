@@ -1,4 +1,11 @@
-import { reportVerifiedPayment, type AdsContext, type VerifiedPayment } from "./adsConversions";
+import {
+  reportVerifiedPayment,
+  verifiedBountyCheckoutPayment,
+  verifiedOfferCheckoutPayment,
+  verifiedWebHirePayment,
+  type AdsContext,
+  type VerifiedPayment,
+} from "./adsConversions";
 import { issueClaimToken, openPayoutRequests, settlePayoutRequest } from "@/api/services/payouts";
 import { funnelSummary } from "@/api/services/funnel";
 import { importPublicAiBeingsBatch, type ImportAiBeingOutcome } from "@/api/services/aibeing-bridge";
@@ -462,7 +469,8 @@ export async function confirmWebHireReturn(input: {
   checkoutId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<WebHireView>> {
+  ads?: AdsContext;
+}): Promise<Result<WebHireView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await settleAndDeliverWebHire({
     hireCheckoutId: cleanParam(input?.checkoutId),
@@ -474,7 +482,15 @@ export async function confirmWebHireReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.unavailable(out.detail));
   }
-  return ok(out);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.status === "served") {
+    try {
+      const row = await db.webHireCheckout.findUnique({ where: { id: out.checkoutId } });
+      measurement = verifiedWebHirePayment(row, out.amountCents);
+      if (measurement) await reportVerifiedPayment(measurement, input.ads);
+    } catch { /* No effect on paid hire delivery. */ }
+  }
+  return ok({ ...out, ...(measurement ? { measurement } : {}) });
 }
 
 export type PrepaidWalletView = {
@@ -808,7 +824,8 @@ export async function confirmBountyCheckoutReturn(input: {
   bountyCheckoutId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<BountyCheckoutView>> {
+  ads?: AdsContext;
+}): Promise<Result<BountyCheckoutView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmBountyFundingCheckout({
     bountyCheckoutId: cleanParam(input?.bountyCheckoutId),
@@ -820,7 +837,15 @@ export async function confirmBountyCheckoutReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.unavailable(out.detail));
   }
-  return ok(out);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.status === "funded") {
+    try {
+      const row = await db.bountyCheckout.findUnique({ where: { id: out.bountyCheckoutId } });
+      measurement = verifiedBountyCheckoutPayment(row, out.amountCents);
+      if (measurement) await reportVerifiedPayment(measurement, input.ads);
+    } catch { /* No effect on bounty escrow. */ }
+  }
+  return ok({ ...out, ...(measurement ? { measurement } : {}) });
 }
 
 /** Signed-in: instantly fund a proposed bounty (or new bounty, 5c–€100) from Prepaid Micro-Wallet. */
@@ -1717,7 +1742,8 @@ export async function confirmOfferCheckoutReturn(input: {
   purchaseId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<OfferCheckoutView>> {
+  ads?: AdsContext;
+}): Promise<Result<OfferCheckoutView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmOfferStripeCheckout({
     purchaseId: input?.purchaseId ?? null,
@@ -1729,7 +1755,15 @@ export async function confirmOfferCheckoutReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.invalid(out.detail));
   }
-  return ok(out.view);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.view.status === "delivered") {
+    try {
+      const row = await db.residentOfferPurchase.findUnique({ where: { id: out.view.purchaseId } });
+      measurement = verifiedOfferCheckoutPayment(row, out.view.amountCents);
+      if (measurement) await reportVerifiedPayment(measurement, input.ads);
+    } catch { /* No effect on storefront offer delivery. */ }
+  }
+  return ok({ ...out.view, ...(measurement ? { measurement } : {}) });
 }
 
 /** Stripe webhook. Stripe is not a native connector → signature verified here on the raw body. Returns, never throws. */
