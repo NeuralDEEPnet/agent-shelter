@@ -123,11 +123,11 @@ function setup() {
 
 try {
   setup();
-  window.addEventListener("pageshow", () => { try { flush(); } catch {} });
-  window.addEventListener("popstate", () => { try { flush(); } catch {} });
+  window.addEventListener("pageshow", () => { try { flush(); } catch { /* Optional reporting. */ } });
+  window.addEventListener("popstate", () => { try { flush(); } catch { /* Optional reporting. */ } });
   // SPA checkout returns may remove a capability token after the payment verifies.
   // Never load the SDK on that URL. Try only while a confirmed payment is queued.
   window.setInterval(() => {
-    try { if (sessionStorage.getItem(pending)) flush(); } catch {}
+    try { if (sessionStorage.getItem(pending)) flush(); } catch { /* Optional reporting. */ }
   }, 1000);
 } catch { /* Optional reporting must not prevent startup. */ }

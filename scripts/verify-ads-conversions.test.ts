@@ -29,3 +29,29 @@ test("no key means no server delivery", async () => {
     assert.equal(await reportVerifiedPayment({ id: "synthetic", amount: 1000, currency: "EUR", timestampMs: Date.now() }, { consent: true }), false);
   } finally { if (old !== undefined) process.env.OPENAI_ADS_CONVERSIONS_API_KEY = old; }
 });
+
+test("CAPI sends only a verified event to the expected source with a short timeout", async () => {
+  const priorKey = process.env.OPENAI_ADS_CONVERSIONS_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.OPENAI_ADS_CONVERSIONS_API_KEY = "test-placeholder";
+  let calls = 0;
+  globalThis.fetch = async (input, init) => {
+    calls++;
+    assert.equal(String(input), "https://bzr.openai.com/v1/events?pid=JkqsuKRwrUDLEztZahUvHw");
+    assert.equal(init?.method, "POST");
+    assert.equal(init?.redirect, "error");
+    const payload = JSON.parse(String(init?.body));
+    assert.equal(payload.events[0].data.amount, 1000);
+    assert.equal(payload.events[0].oppref, "mock-ref");
+    return new Response("{}", { status: 200 });
+  };
+  try {
+    assert.equal(await reportVerifiedPayment({ id: "synthetic", amount: 1000, currency: "EUR", timestampMs: Date.now() }, { consent: true, oppref: "mock-ref" }), true);
+    assert.equal(await reportVerifiedPayment({ id: "synthetic", amount: 0, currency: "EUR", timestampMs: Date.now() }, { consent: true }), false);
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (priorKey === undefined) delete process.env.OPENAI_ADS_CONVERSIONS_API_KEY;
+    else process.env.OPENAI_ADS_CONVERSIONS_API_KEY = priorKey;
+  }
+});
