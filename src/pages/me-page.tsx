@@ -1,3 +1,4 @@
+import { paid, measurementContext } from "../paidAds";
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
 import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
@@ -418,7 +419,10 @@ export function PayReturnPage({
 
   const topupQ = useQuery({
     queryKey: ["confirmPrepaidTopUpReturn", id, sessionId, token],
-    queryFn: () => client.confirmPrepaidTopUpReturn({ topUpId: id, sessionId, token }),
+    queryFn: () => {
+      const input = { topUpId: id, sessionId, token, ads: measurementContext() };
+      return client.confirmPrepaidTopUpReturn(input);
+    },
     enabled: kind === "topup" && Boolean(id || sessionId),
     refetchInterval: (query) => {
       const d = query.state.data;
@@ -448,7 +452,10 @@ export function PayReturnPage({
 
   const newYearQ = useQuery({
     queryKey: ["confirmNewYearOfferReturn", id, sessionId, token],
-    queryFn: () => client.confirmNewYearOfferReturn({ reservationId: id, sessionId, token }),
+    queryFn: () => {
+      const input = { reservationId: id, sessionId, token, ads: measurementContext() };
+      return client.confirmNewYearOfferReturn(input);
+    },
     enabled: kind === "new-year" && Boolean(id || sessionId),
     refetchInterval: (query) => {
       const d = query.state.data;
@@ -458,9 +465,11 @@ export function PayReturnPage({
 
   useEffect(() => {
     if (topupQ.data?.ok && topupQ.data.data.status === "credited") {
+      if ("measurement" in topupQ.data.data) void paid(topupQ.data.data.measurement as Parameters<typeof paid>[0]);
       qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
     }
     if (newYearQ.data?.ok && newYearQ.data.data.status === "claimed") {
+      if ("measurement" in newYearQ.data.data) void paid(newYearQ.data.data.measurement as Parameters<typeof paid>[0]);
       qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
       qc.invalidateQueries({ queryKey: ["newYearOfferStatus"] });
     }

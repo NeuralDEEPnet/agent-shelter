@@ -1,3 +1,4 @@
+import { reportVerifiedPayment, type AdsContext, type VerifiedPayment } from "./adsConversions";
 import { issueClaimToken, openPayoutRequests, settlePayoutRequest } from "@/api/services/payouts";
 import { funnelSummary } from "@/api/services/funnel";
 import { importPublicAiBeingsBatch, type ImportAiBeingOutcome } from "@/api/services/aibeing-bridge";
@@ -521,7 +522,8 @@ export async function confirmNewYearOfferReturn(input: {
   reservationId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<NewYearCheckoutConfirmView>> {
+  ads?: AdsContext;
+}): Promise<Result<NewYearCheckoutConfirmView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmNewYearOfferCheckout({
     reservationId: cleanParam(input?.reservationId),
@@ -535,8 +537,19 @@ export async function confirmNewYearOfferReturn(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  let measurement: VerifiedPayment | undefined;
+  if (input.ads?.consent === true && out.view.status === "claimed") {
+    try {
+      const row = await db.promoSlotReservation.findUnique({ where: { id: out.view.reservationId } });
+      if (row?.status === "claimed" && row.paymentIntentId && row.claimedAt && row.paidAmountCents === 1000 &&
+          row.refundedPaidCents === 0 && row.claimedAt.getTime() >= Date.now() - 7 * 86400000) {
+        measurement = { id: "promo:" + row.id, amount: row.paidAmountCents, currency: "EUR", timestampMs: row.claimedAt.getTime() };
+        await reportVerifiedPayment(measurement, input.ads);
+      }
+    } catch { /* No effect on wallet or promotional balances. */ }
+  }
   return ok(
-    out.view,
+    { ...out.view, ...(measurement ? { measurement } : {}) },
     out.view.status === "claimed" && !out.view.alreadyCredited
       ? [
           notices.info(
@@ -587,7 +600,8 @@ export async function confirmPrepaidTopUpReturn(input: {
   topUpId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<{ status: string; amountCents: number; balanceCents: number; alreadyCredited: boolean }>> {
+  ads?: AdsContext;
+}): Promise<Result<{ status: string; amountCents: number; balanceCents: number; alreadyCredited: boolean; measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmPrepaidTopUp({
     topUpId: cleanParam(input?.topUpId),
@@ -600,8 +614,23 @@ export async function confirmPrepaidTopUpReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.invalid(out.detail));
   }
+  let measurement: VerifiedPayment | undefined;
+  if (input.ads?.consent === true && out.status === "credited") {
+    try {
+      const id = cleanParam(input.topUpId);
+      const sessionId = cleanParam(input.sessionId);
+      const row = id ? await db.prepaidTopUp.findUnique({ where: { id } }) :
+        sessionId ? await db.prepaidTopUp.findUnique({ where: { checkoutSessionId: sessionId } }) : null;
+      if (row?.status === "credited" && row.paymentIntentId && row.creditedAt && row.refundedCents === 0 &&
+          row.creditedAt.getTime() >= Date.now() - 7 * 86400000 &&
+          row.amountCents === out.amountCents) {
+        measurement = { id: "wallet:" + row.id, amount: row.amountCents, currency: "EUR", timestampMs: row.creditedAt.getTime() };
+        await reportVerifiedPayment(measurement, input.ads);
+      }
+    } catch { /* No effect on wallet balances. */ }
+  }
   return ok(
-    { status: out.status, amountCents: out.amountCents, balanceCents: out.balanceCents, alreadyCredited: out.alreadyCredited },
+    { status: out.status, amountCents: out.amountCents, balanceCents: out.balanceCents, alreadyCredited: out.alreadyCredited, ...(measurement ? { measurement } : {}) },
     out.status === "credited" && !out.alreadyCredited
       ? [notices.info("Wallet credited", `${formatEur(out.amountCents)} added to your Prepaid Micro-Wallet (balance ${formatEur(out.balanceCents)}).`)]
       : [],
