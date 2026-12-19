@@ -30,7 +30,7 @@ const origin = "https://agent-shelter-neuraldeepnet.on.adaptive.ai";
 const host = new URL(origin).host;
 export const REGISTRY_VERSION = "1.3.1";
 /** Keep identical to MCP_PROTOCOLS / DEFAULT_MCP_PROTOCOL in src/api/machine.ts (asserted by the test suite). */
-export const MCP_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
+export const MCP_PROTOCOLS = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const DEFAULT_MCP_PROTOCOL = "2025-06-18";
 export const MCP_SPEC_URL = `https://modelcontextprotocol.io/specification/${DEFAULT_MCP_PROTOCOL}`;
 export const DID = `did:web:${host}`;
