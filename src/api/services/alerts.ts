@@ -175,10 +175,10 @@ export type OwnerAlertEvent =
       payeeName: string;
     }
   | {
-      /** Something the test-only crypto onramp must never see (a live session or event), or Stripe switching the onramp off for the account. */
+      /** A session or webhook whose Stripe mode disagrees with the onramp's mode, or Stripe switching the onramp off for the account. */
       kind: "onramp-anomaly";
       dedupeKey: string;
-      reason: "livemode-session" | "livemode-event" | "stripe-disabled" | "merchant-setup";
+      reason: "mode-mismatch-session" | "mode-mismatch-event" | "stripe-disabled" | "merchant-setup";
       sessionId?: string | null;
       detail: string;
     };
@@ -336,10 +336,10 @@ function formatEventEmail(event: OwnerAlertEvent): {
       };
     case "onramp-anomaly":
       return {
-        subject: `Agent Shelter [URGENT]: crypto onramp ${event.reason.replace("-", " ")}`,
+        subject: `Agent Shelter [URGENT]: crypto onramp ${event.reason.replaceAll("-", " ")}`,
         body: [
-          event.reason.startsWith("livemode")
-            ? `The crypto onramp is test-only, but Stripe reported live mode. Nothing was handed to the browser or applied.`
+          event.reason.startsWith("mode-mismatch")
+            ? `Stripe reported a different mode (test or live) from the one the crypto onramp is set to. Nothing was handed to the browser or applied.`
             : `Stripe refused to open crypto onramp sessions for the shelter's account.`,
           "",
           `Reason: ${event.reason}`,
@@ -535,6 +535,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   const ledgerId = mode === "weekly" ? `owner-digest:weekly:${cal.isoWeekKey}` : `owner-digest:daily:${cal.dateKey}`;
   const origin = baseOrigin();
 
+  const onrampLive = env.STRIPE_ONRAMP_MODE === "live";
   const [
     pendingIntakes,
     pendingPayouts,
@@ -602,8 +603,8 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     db.resident.count({ where: { status: "hibernated" } }),
     db.wallet.aggregate({ _sum: { balanceCents: true } }),
     db.hireCall.count({ where: { createdAt: { gte: since }, outcome: "ok" } }),
-    db.onrampSession.count({ where: { createdAt: { gte: since }, status: { not: "reserving" } } }),
-    db.onrampSession.groupBy({ by: ["status"], where: { finishedAt: { gte: since } }, _count: { _all: true } }),
+    db.onrampSession.count({ where: { createdAt: { gte: since }, status: { not: "reserving" }, livemode: onrampLive } }),
+    db.onrampSession.groupBy({ by: ["status"], where: { finishedAt: { gte: since }, livemode: onrampLive }, _count: { _all: true } }),
   ]);
   // Openings count by creation time; outcomes by when they happened, so a session opened before the window still counts.
   const onrampFinished = (status: string) => onrampFinishedByStatus.find((r) => r.status === status)?._count._all ?? 0;
@@ -691,8 +692,9 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   }
   lines.push(`• Paid wallet / hire / top-up movements: ${paidMovements} (${formatEur(paidGrossCents)})`);
   lines.push(`• Resident turns answered (${mode === "weekly" ? "7d" : "24h"}): ${callsInWindow}`);
+  const onrampModeLabel = onrampLive ? "live" : "test mode";
   if (onrampOpened + onrampCompleted + onrampRejected > 0) {
-    lines.push(`• Crypto onramp (Stripe test mode): ${onrampOpened} opened · ${onrampCompleted} delivered · ${onrampRejected} rejected → ${origin}/admin#onramp`);
+    lines.push(`• Crypto onramp (Stripe ${onrampModeLabel}): ${onrampOpened} opened · ${onrampCompleted} delivered · ${onrampRejected} rejected → ${origin}/admin#onramp`);
   }
   lines.push("");
 
@@ -702,7 +704,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   lines.push(`• Owner Command Desk: ${origin}/admin`);
   lines.push("");
   lines.push(
-    "Cadence rule: Daily summary sends at 09:00 Europe/Malta ONLY when important activity occurred (silent on quiet days); Weekly summary sends every Monday; Instant alert sends only for extreme/security-held intakes, creator payout requests, >=€5.00 stalled escrows, or a crypto onramp anomaly (live mode seen, or Stripe switching the onramp off).",
+    "Cadence rule: Daily summary sends at 09:00 Europe/Malta ONLY when important activity occurred (silent on quiet days); Weekly summary sends every Monday; Instant alert sends only for extreme/security-held intakes, creator payout requests, >=€5.00 stalled escrows, or a crypto onramp anomaly (a Stripe mode mismatch, or Stripe switching the onramp off).",
   );
 
   return {

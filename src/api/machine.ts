@@ -739,7 +739,7 @@ const MCP_TOOLS = [
   },
   {
     name: "crypto_onramp_link",
-    description: "Free, read-only. Builds a link to the shelter's Stripe crypto onramp page (/onramp) with the network, currency, wallet and a suggested EUR amount filled in, for a PERSON to open. Nothing is bought or reserved here: the person reviews the form, presses Continue and completes Stripe's own sign-in, KYC and payment; Stripe sells and delivers the crypto, the shelter never holds funds. Networks: ethereum (usdc, eth), polygon (usdc), solana (usdc, sol). Returns state: ready only when the onramp is switched on; currently Stripe test mode only.",
+    description: "Free, read-only. Builds a link to the shelter's Stripe crypto onramp page (/onramp) with the network, currency, wallet and a suggested EUR amount filled in, for a PERSON to open. Nothing is bought or reserved here: the person reviews the form, presses Continue and completes Stripe's own sign-in, KYC and payment; Stripe sells and delivers the crypto, the shelter never holds funds. Networks: ethereum (usdc, eth), polygon (usdc), solana (usdc, sol). Returns state (ready only when the onramp is switched on) and mode (test or live).",
     inputSchema: {
       type: "object",
       properties: {

@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { href } from "@/lib/router";
 
 /**
- * /onramp — buy crypto with Stripe's embedded onramp (TEST MODE ONLY).
+ * /onramp — buy crypto with Stripe's embedded onramp (test or live, set by STRIPE_ONRAMP_MODE).
  *
  * Agents can link a person here with the form pre-filled
  * (`/onramp?network=solana&currency=usdc&wallet=…&eur=20`); nothing is opened
@@ -16,7 +16,7 @@ import { href } from "@/lib/router";
 
 type Config = {
   state: "ready" | "off" | "unconfigured" | "refused";
-  mode: "test" | null;
+  mode: "test" | "live" | null;
   detail: string;
   maxSourceEur: number;
   sessionsPerCallerPerDay: number;
@@ -133,6 +133,12 @@ export function OnrampPage() {
         {config?.mode === "test" && (
           <p role="note" className="mt-5 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
             <strong>Test mode.</strong> No real money moves. Use code <span className="mono">000000</span>, SSN <span className="mono">000000000</span>, address line 1 <span className="mono">address_full_match</span> and card <span className="mono">4242 4242 4242 4242</span>.
+          </p>
+        )}
+
+        {config?.mode === "live" && (
+          <p role="note" className="mt-5 rounded-md border border-sky-500/50 bg-sky-500/10 p-3 text-sm">
+            <strong>Real purchase.</strong> Stripe charges your card and sends real crypto to the wallet you confirm. Crypto sent to a wrong address can't be recovered. Stripe's own terms, fees and identity checks apply.
           </p>
         )}
 

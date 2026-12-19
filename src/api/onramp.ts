@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { callerIp, createOnrampSession, handleOnrampWebhook, onrampPublicConfig, type OnrampRequest } from "@/api/services/crypto-onramp";
 
 /**
- * Stripe crypto onramp doors (test mode only). Mounted above the SDK's RPC
+ * Stripe crypto onramp doors (test or live, see STRIPE_ONRAMP_MODE). Mounted above the SDK's RPC
  * middleware in server.ts, like the machine door, so plain-HTTP POSTs are not
  * logged as malformed JSON-RPC.
  *
