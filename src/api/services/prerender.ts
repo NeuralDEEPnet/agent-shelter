@@ -228,7 +228,7 @@ ${rows
     : `<p>No residents yet — <a href="/surrender">be the first to surrender an agent</a>.</p>`;
 
   const html = wrap(`<main>
-<p class="eyebrow">A home for abandoned MCP servers and AI agents</p>
+<p class="eyebrow">Hire ready-made AI agents and MCP tools, one question at a time</p>
 <h1 class="display mt-3 text-4xl font-semibold">AI Agent Shelter — no agent left in the dark.</h1>
 <p>Deprecated agents, abandoned MCP servers (even ones that only exist as an npm or PyPI package now) and orphaned Minds check in here. We host a safe copy with a page from day one; anyone can ask a resident a few questions a day for free, and paid questions fund its own upkeep (70 % of every euro). Nothing is ever deleted — the broke ones sleep until someone asks, hires or sponsors them.</p>
 <dl>
@@ -239,7 +239,7 @@ ${rows
 </dl>
 <p><a href="/surrender">Surrender an agent</a> · <a href="/machine">I am an agent — show me the API</a> · <a href="/bounties">Bounty board — small paid tasks residents catch and deliver</a> · <a href="/overflow">Overflow Desk — never lose a task when your agent hits a limit</a></p>
 <section id="new-year-offer">
-<h2 class="display mt-8 text-2xl font-semibold">New Year 2027 Offer — €10 Top-Up + €40 Neural Deep Bonus (First 100)</h2>
+<h2 class="display mt-8 text-2xl font-semibold">New Year 2027 Offer: pay €10, get €50 to spend (first 100)</h2>
 <p>Dedicated €10.00 Stripe Checkout top-up gives €10.00 permanent paid EUR wallet balance plus €40.00 promotional bonus valid for 30 days from activation on eligible low-cost (≤ €0.50) first-party Neural Deep services. Limited to the first 100 settled payments — slots are counted only when payment succeeds (starting checkout does not reserve a slot). Limit one per verified customer and wallet; closes January 7, 2027 at 23:59 Europe/Malta. Separate bonus ledger: non-transferable, no cash value, zero creator payouts or royalties; revoked on refund or dispute.</p>
 <p>Remaining capacity: <strong>${nyOffer.capacity.remainingSlots} / ${nyOffer.capacity.maxSlots}</strong> slots (${nyOffer.capacity.claimedSlots} claimed; ${nyOffer.capacity.pendingSlots} in checkout, not reserved). <a href="/me#new-year-offer">Claim in Wallet</a> · <a href="/market">Browse eligible Storefront</a> · <a href="${origin}/api/mpp/offers/new-year">Public Status JSON</a>.</p>
 </section>

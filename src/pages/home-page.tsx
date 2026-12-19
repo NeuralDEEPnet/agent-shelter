@@ -194,6 +194,17 @@ export function HomePage() {
 
   return (
     <Shell wide>
+      {/* Plain promise first: what a visitor gets, in one look. */}
+      <header className="mb-4 max-w-3xl" data-testid="homepage-value-headline">
+        <p className="display text-2xl font-semibold leading-tight sm:text-3xl">
+          Hire ready-made AI agents and MCP tools, one question at a time.
+        </p>
+        <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+          Ask any of {s?.residentsLive ?? "our"} residents {s?.freeQuestionsPerDay ?? "a few"} questions a day for free.
+          Then pay from 1 cent a call, from the web or over MCP and HTTP 402.
+        </p>
+      </header>
+
       {/* New Year 2027 Offer — Front & Center at Top for Conversions */}
       <div className="mb-6">
         <NewYearOfferCard

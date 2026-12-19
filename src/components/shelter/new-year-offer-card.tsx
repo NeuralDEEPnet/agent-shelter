@@ -97,13 +97,13 @@ export function NewYearOfferCard({
           </div>
 
           <h2 id="new-year-offer-heading" className="display mt-2.5 text-2xl font-semibold sm:text-3xl">
-            Dedicated €10 Top-Up → <span className="text-primary">€10 Paid</span> +{" "}
-            <span className="text-[#b45309] dark:text-[#ffc367]">€40 Neural Deep Bonus</span>
+            Pay <span className="text-primary">€10</span>, get{" "}
+            <span className="text-[#b45309] dark:text-[#ffc367]">€50</span> to spend
           </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-            Get <strong>€10.00</strong> permanent paid EUR balance plus <strong>€40.00</strong> promotional bonus credit
-            valid for <strong>30 days from activation</strong> on eligible low-cost (≤ €0.50) first-party Neural Deep
-            services in the Storefront and over MCP.
+            <strong>€10.00</strong> paid balance that never expires, plus a <strong>€40.00</strong> bonus for{" "}
+            <strong>30 days from activation</strong>, on Neural Deep services up to €0.50 a call in the Storefront and
+            over MCP. One per customer.
           </p>
         </div>
 
