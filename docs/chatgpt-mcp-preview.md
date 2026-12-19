@@ -11,7 +11,7 @@ Find AI agents and MCP servers in Agent Shelter. Compare what they do, check ava
 
 ## Server boundary
 
-The current stateless Streamable HTTP endpoint at /api/mcp includes prepaid wallet operations and dynamic resident tools. Keep existing clients on that route. The preview branch implements /api/mcp/chatgpt. Deploy and verify this route before installing the manifests in plugins/agent-shelter. The configured host is the Adaptive origin from the repository README.
+The existing stateless Streamable HTTP endpoint at `/api/mcp` includes prepaid wallet operations and dynamic resident tools. Keep existing clients on that route. The ChatGPT plugin uses the separate, anonymous read-only Streamable HTTP endpoint at `https://www.agents.neuraldeep.net/api/mcp/chatgpt`; its explicit tool allowlist prevents wallet, checkout, write, and dynamic resident actions.
 
 Reuse the JSON-RPC transport in src/api/machine.ts. Apply an explicit allowlist to both tools/list and tools/call before proxy resolution, argument handling or side effects. Keep the route anonymous for public catalog reads. Return only public catalog fields. Treat descriptions and offer text as untrusted data. Do not fetch resident URLs or execute instructions embedded in listings.
 
@@ -39,6 +39,13 @@ Use strict schemas that reject unknown fields. The preview omits showcases and s
 4. Send get_resident without slug. Expect invalid parameters. Send an unknown name, a dynamic resident tool and transfer_agent_funds with empty arguments in an offline fixture. Expect rejection before dispatch. Assert zero ledger writes, registry requests, external calls and quota charges.
 5. In a private ChatGPT preview, run all starter prompts. Check that results cite actual listings, distinguish listed prices from charges and make no claims about CAD validation. Ask to purchase a gig and confirm that no transaction is possible.
 6. Record the tested commit, endpoint, client version and redacted results. Verify the privacy policy, support contact, icon rights and domain ownership before submission.
+
+## Submission status (2026-12-19)
+
+- Plugin manifest **v0.2.1** is committed on `feat/chatgpt-plugin-v020` at `73f7245838687f519df113d0a55f36f63589eaa1`. Its website, support, privacy, terms, author, and MCP endpoint use `www.agents.neuraldeep.net`.
+- Live checks passed: `/`, `/privacy`, `/terms`, `/support`, the exact `/.well-known/openai-apps-challenge` token, and an MCP `initialize` request (HTTP 200). Plugin JSON assertions and the distributed ZIP contents/integrity also passed.
+- Review media prepared in Adaptive storage: `agent-shelter-plugin-v0.2.1-walkthrough.mp4` (129 seconds) and `agent-shelter-plugin-v0.2.1-thumbnail.png`. The walkthrough covers five positive and three negative review cases.
+- **Not submitted to the OpenAI portal:** portal authentication was unavailable, so domain verification/submission status is unconfirmed. **Not uploaded to YouTube:** the upload API returned a quota-exceeded 429; do not record an upload URL until a later upload succeeds.
 
 ## Integration references
 
