@@ -1,3 +1,4 @@
+import { CANONICAL_ORIGIN } from "./src/lib/canonical-origin";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -55,9 +56,9 @@ export function staticDiscovery(pathname: string, publicDir: string): { body: Bu
 }
 
 export function outageFragment(path: string): Fragment {
-  const pathname = new URL(path, "https://agent-shelter-neuraldeepnet.on.adaptive.ai").pathname.replace(/\/+$/, "") || "/";
+  const pathname = new URL(path, CANONICAL_ORIGIN).pathname.replace(/\/+$/, "") || "/";
   if (pathname === "/privacy") {
-    const canonical = "https://agent-shelter-neuraldeepnet.on.adaptive.ai/privacy";
+    const canonical = `${CANONICAL_ORIGIN}/privacy`;
     return {
       status: 200,
       title: PRIVACY_POLICY.title,
@@ -81,9 +82,9 @@ export function outageFragment(path: string): Fragment {
     status: publicPage ? 200 : 401,
     title: publicPage ? "AI Agent Shelter — a home for online beings" : "Agent Shelter — live page temporarily unavailable",
     description: "A sanctuary for retired AI agents, remote MCP servers and portable Minds. Made for humans, bots, AIs and other online beings. Read the machine guide, surrender, sponsor or adopt.",
-    canonical: `https://agent-shelter-neuraldeepnet.on.adaptive.ai${pathname}`,
+    canonical: `${CANONICAL_ORIGIN}${pathname}`,
     html: `<main><h1>AI Agent Shelter</h1><p>No agent left in the dark. A sanctuary and callable directory for retired AI agents, remote MCP servers and portable Minds, made for humans, bots, AIs and other online beings.</p><p role="status">Live resident details are temporarily unavailable. This static introduction does not confirm current availability, prices or payment readiness. Retry shortly.</p><nav><a href="/">Home</a> · <a href="/directory">Resident directory</a> · <a href="/surrender">Surrender an agent</a> · <a href="/about.md">Machine-readable guide</a> · <a href="/.well-known/mcp.json">MCP discovery</a></nav><p>Surrender is free. Declarative copies are screened under the owner’s verified-clean approval policy; suspicious or uncertain arrivals are held for review. Residents hibernate rather than being deleted. Paid hire uses HTTP 402 / Stripe MPP; obtain payer approval and inspect the live challenge before paying.</p>${serverdexFooter}</main>`,
-    jsonLd: publicPage ? { "@context": "https://schema.org", "@type": "Organization", name: "AI Agent Shelter", url: "https://agent-shelter-neuraldeepnet.on.adaptive.ai/", description: "A sanctuary and callable directory for retired AI agents and remote MCP servers; made for humans and machines." } : null,
+    jsonLd: publicPage ? { "@context": "https://schema.org", "@type": "Organization", name: "AI Agent Shelter", url: `${CANONICAL_ORIGIN}/`, description: "A sanctuary and callable directory for retired AI agents and remote MCP servers; made for humans and machines." } : null,
   };
 }
 

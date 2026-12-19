@@ -9,7 +9,7 @@ test("static fallback preserves semantic discovery and the canonical public orig
   assert.ok(html.includes('<noscript><h1>AI Agent Shelter</h1>'));
   assert.ok(html.includes('type="application/ld+json"'));
   assert.ok(html.includes("Read the machine-readable guide"));
-  assert.ok(html.includes('href="https://agent-shelter-neuraldeepnet.on.adaptive.ai/"'));
+  assert.ok(html.includes('href="https://www.agents.neuraldeep.net/"'));
 });
 test("home leads with the free ask and keeps paid hire distinct and honest", () => {
   const ui = readFileSync(resolve(root, "src/pages/home-page.tsx"), "utf8");
