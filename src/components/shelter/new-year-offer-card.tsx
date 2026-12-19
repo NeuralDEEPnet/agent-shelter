@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CheckCircle2, Clock, Coins, ExternalLink, Loader2, ShieldCheck, Sparkles } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { unwrap } from "@/hooks/use-notices";
 import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
@@ -58,6 +58,23 @@ export function NewYearOfferCard({
   });
 
   const status = offerQ.data;
+
+  // Real deadline only: the countdown reads the offer's own closesAtUtc and
+  // disappears once the offer is no longer open. It never resets.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const msLeft = status?.closesAtUtc ? Date.parse(status.closesAtUtc) - now : NaN;
+  const timeLeft =
+    status?.status === "open" && Number.isFinite(msLeft) && msLeft > 0
+      ? msLeft >= 2 * 86_400_000
+        ? `${Math.floor(msLeft / 86_400_000)} days left`
+        : msLeft >= 3_600_000
+          ? `${Math.floor(msLeft / 3_600_000)} hours left`
+          : `${Math.max(1, Math.floor(msLeft / 60_000))} minutes left`
+      : null;
   const remaining = status?.capacity.remainingSlots ?? null;
   const maxSlots = status?.capacity.maxSlots ?? 100;
   const usedSlots = status?.capacity.usedSlots ?? 0;
@@ -92,7 +109,7 @@ export function NewYearOfferCard({
             </span>
             <span className="inline-flex items-center gap-1 border border-primary/35 bg-primary/10 px-2 py-0.5 text-primary">
               <Clock className="h-3 w-3" aria-hidden="true" />
-              Closes Jan 7, 2027 · 23:59 Europe/Malta
+              {timeLeft ? `${timeLeft} · ` : ""}Ends Jan 7, 2027 · 23:59 Malta time
             </span>
           </div>
 
@@ -176,7 +193,7 @@ export function NewYearOfferCard({
             className="min-h-11 bg-[#ffc367] px-5 font-mono text-xs font-bold uppercase tracking-wider text-[#140d02] hover:bg-[#ffd285] cursor-pointer"
           >
             <Coins className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            Sign in to Claim €10 + €40 Bonus
+            Sign in to claim €50 for €10{remaining !== null ? ` · ${remaining} of ${maxSlots} left` : ""}
           </Button>
         ) : alreadyClaimed ? (
           <div className="inline-flex min-h-11 items-center gap-2 border border-[#00f5a0]/50 bg-[#00f5a0]/10 px-4 py-2 font-mono text-xs text-foreground">
@@ -212,7 +229,7 @@ export function NewYearOfferCard({
             )}
             {hasPendingCheckout
               ? "Continue Pending €10 Checkout (€10 → €50)"
-              : "Claim €10 Paid + €40 Bonus (Stripe Checkout)"}
+              : `Claim €50 for €10${remaining !== null ? ` · ${remaining} of ${maxSlots} left` : ""}`}
           </Button>
         )}
 
