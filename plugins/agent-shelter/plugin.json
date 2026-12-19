@@ -106,7 +106,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "0.2.1 moves the ChatGPT plugin website, MCP endpoint, support, privacy, and terms URLs to https://www.agents.neuraldeep.net; the custom domain serves the live read-only MCP endpoint, all policy pages, and the exact OpenAI domain challenge. Includes a 129-second review walkthrough demonstrating all five positive and three negative test cases."
+        "release_notes": "0.2.1 keeps the existing app MCP endpoint at https://agent-shelter-neuraldeepnet.on.adaptive.ai/api/mcp/chatgpt (required for in-place OpenAI listing updates) while pointing website, author, support, privacy, and terms URLs to https://www.agents.neuraldeep.net. Includes assets/icon.png and a 129-second review walkthrough demonstrating all five positive and three negative test cases."
       }
     }
   }
