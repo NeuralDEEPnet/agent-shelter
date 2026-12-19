@@ -18,6 +18,7 @@ import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
 import { client } from "@/lib/client";
 import { euro } from "@/lib/format";
 import { MIN_STRIPE_CHECKOUT_CENTS } from "@/lib/prepaid-policy";
+import { measurementContext } from "@/paidAds";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type { PublicOfferView, PublicShowcaseView } from "@/api/services/offers";
@@ -97,6 +98,7 @@ export function MarketPage() {
       client.startOfferCheckout({
         offerSlug: args.offerSlug,
         buyerInput: args.buyerInput,
+        ads: measurementContext(),
       }),
     onSuccess: (res, vars) => {
       const data = unwrap(res);

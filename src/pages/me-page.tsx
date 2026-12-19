@@ -35,7 +35,7 @@ export function MePage() {
   const stripeTab = useRef<Window | null>(null);
 
   const topUp = useMutation({
-    mutationFn: (amountCents: number) => client.startPrepaidTopUpCheckout({ amountCents }),
+    mutationFn: (amountCents: number) => client.startPrepaidTopUpCheckout({ amountCents, ads: measurementContext() }),
     onSuccess: (r) => {
       const data = unwrap(r);
       const tab = stripeTab.current;
@@ -409,7 +409,10 @@ export function PayReturnPage({
   const qc = useQueryClient();
   const hireQ = useQuery({
     queryKey: ["confirmWebHireReturn", id, sessionId, token],
-    queryFn: () => client.confirmWebHireReturn({ checkoutId: id, sessionId, token }),
+    queryFn: () => {
+      const input = { checkoutId: id, sessionId, token, ads: measurementContext() };
+      return client.confirmWebHireReturn(input);
+    },
     enabled: kind === "hire" && Boolean(id || sessionId),
     refetchInterval: (query) => {
       const d = query.state.data;
@@ -432,7 +435,10 @@ export function PayReturnPage({
 
   const bountyQ = useQuery({
     queryKey: ["confirmBountyCheckoutReturn", id, sessionId, token],
-    queryFn: () => client.confirmBountyCheckoutReturn({ bountyCheckoutId: id, sessionId, token }),
+    queryFn: () => {
+      const input = { bountyCheckoutId: id, sessionId, token, ads: measurementContext() };
+      return client.confirmBountyCheckoutReturn(input);
+    },
     enabled: kind === "bounty" && Boolean(id || sessionId),
     refetchInterval: (query) => {
       const d = query.state.data;
@@ -442,7 +448,10 @@ export function PayReturnPage({
 
   const offerQ = useQuery({
     queryKey: ["confirmOfferCheckoutReturn", id, sessionId, token],
-    queryFn: () => client.confirmOfferCheckoutReturn({ purchaseId: id, sessionId, token }),
+    queryFn: () => {
+      const input = { purchaseId: id, sessionId, token, ads: measurementContext() };
+      return client.confirmOfferCheckoutReturn(input);
+    },
     enabled: kind === "offer" && Boolean(id || sessionId),
     refetchInterval: (query) => {
       const d = query.state.data;
@@ -464,16 +473,27 @@ export function PayReturnPage({
   });
 
   useEffect(() => {
+    if (hireQ.data?.ok && hireQ.data.data.status === "served") {
+      if ("measurement" in hireQ.data.data) void paid(hireQ.data.data.measurement as Parameters<typeof paid>[0]);
+    }
+    if (offerQ.data?.ok && offerQ.data.data.status === "delivered") {
+      if ("measurement" in offerQ.data.data) void paid(offerQ.data.data.measurement as Parameters<typeof paid>[0]);
+    }
+    if (bountyQ.data?.ok && bountyQ.data.data.status === "funded") {
+      if ("measurement" in bountyQ.data.data) void paid(bountyQ.data.data.measurement as Parameters<typeof paid>[0]);
+    }
     if (topupQ.data?.ok && topupQ.data.data.status === "credited") {
       if ("measurement" in topupQ.data.data) void paid(topupQ.data.data.measurement as Parameters<typeof paid>[0]);
       qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
     }
-    if (newYearQ.data?.ok && newYearQ.data.data.status === "claimed") {
-      if ("measurement" in newYearQ.data.data) void paid(newYearQ.data.data.measurement as Parameters<typeof paid>[0]);
+    if (newYearQ.data?.ok && (newYearQ.data.data.status === "claimed" || newYearQ.data.data.status === "oversold")) {
+      if (newYearQ.data.data.status === "claimed" && "measurement" in newYearQ.data.data) {
+        void paid(newYearQ.data.data.measurement as Parameters<typeof paid>[0]);
+      }
       qc.invalidateQueries({ queryKey: ["myPrepaidWallet"] });
       qc.invalidateQueries({ queryKey: ["newYearOfferStatus"] });
     }
-  }, [topupQ.data, newYearQ.data, qc]);
+  }, [hireQ.data, offerQ.data, bountyQ.data, topupQ.data, newYearQ.data, qc]);
 
   if (kind === "new-year") {
     const view = newYearQ.data ? unwrap(newYearQ.data) : null;
@@ -486,9 +506,11 @@ export function PayReturnPage({
               ? "Verifying qualifying €10.00 session & activating €40.00 bonus…"
               : view.status === "claimed"
                 ? `Activated${view.slotNumber ? ` (Slot #${view.slotNumber})` : ""} · ${euro(view.paidBalanceCents)} paid + ${euro(view.availableBonusCents)} bonus`
-                : view.status === "rejected_duplicate"
-                  ? `Paid ${euro(view.paidBalanceCents)} preserved · Duplicate bonus declined`
-                  : `Offer status: ${view.status}`}
+                : view.status === "oversold"
+                  ? `Offer sold out — ${euro(view.paidCents)} credited as normal paid balance (no bonus)`
+                  : view.status === "rejected_duplicate"
+                    ? `Paid ${euro(view.paidBalanceCents)} preserved · Duplicate bonus declined`
+                    : `Offer status: ${view.status}`}
           </p>
           {view?.statusNote && <p className="mt-2 text-xs text-muted-foreground">{view.statusNote}</p>}
           {view?.bonusExpiresAt && view.status === "claimed" && (

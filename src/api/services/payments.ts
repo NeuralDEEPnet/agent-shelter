@@ -1,5 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { formatEur, refundPayment } from "@neuraldeep/mpp-kit";
+import {
+  verifiedBountyCheckoutPayment,
+  verifiedNewYearOfferPayment,
+  verifiedOfferCheckoutPayment,
+  verifiedPrepaidTopUpPayment,
+  verifiedWebHirePayment,
+} from "@/api/adsConversions";
+import { reportWebhookOrderConversion } from "@/api/adsWebhookAttribution";
 import { db } from "@/api/db";
 import { servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
 import {
@@ -1890,6 +1898,17 @@ export async function handleOneTimePaymentWebhook(
         auth: { internalWebhook: true },
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `web-hire ${hireCheckoutId ?? session.id}: ${out.detail}` };
+      if (out.status === "served") {
+        try {
+          const row = await db.webHireCheckout.findUnique({ where: { id: out.checkoutId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedWebHirePayment(row, out.amountCents),
+            checkoutKey: "hire:" + out.checkoutId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `web-hire ${out.checkoutId} → ${out.status}` };
     }
 
@@ -1902,6 +1921,21 @@ export async function handleOneTimePaymentWebhook(
         internalWebhook: true,
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `prepaid-topup ${topUpId ?? session.id}: ${out.detail}` };
+      if (out.status === "credited") {
+        try {
+          const row = topUpId
+            ? await db.prepaidTopUp.findUnique({ where: { id: topUpId } })
+            : await db.prepaidTopUp.findUnique({ where: { checkoutSessionId: session.id } });
+          if (row) {
+            await reportWebhookOrderConversion({
+              eventLivemode: event.livemode,
+              session,
+              measurement: verifiedPrepaidTopUpPayment(row, out.amountCents),
+              checkoutKey: "wallet:" + row.id,
+            });
+          }
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `prepaid-topup ${topUpId ?? session.id} → ${out.status} (${out.amountCents}c)` };
     }
 
@@ -1914,6 +1948,17 @@ export async function handleOneTimePaymentWebhook(
         auth: { internalWebhook: true },
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `bounty-fund ${bountyCheckoutId ?? session.id}: ${out.detail}` };
+      if (out.status === "funded") {
+        try {
+          const row = await db.bountyCheckout.findUnique({ where: { id: out.bountyCheckoutId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedBountyCheckoutPayment(row, out.amountCents),
+            checkoutKey: "bounty:" + out.bountyCheckoutId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `bounty-fund ${out.bountyCheckoutId} → ${out.status} (bounty ${out.bounty.id} ${out.bounty.status})` };
     }
 
@@ -1926,6 +1971,17 @@ export async function handleOneTimePaymentWebhook(
         internalWebhook: true,
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `new-year-offer ${reservationId ?? session.id}: ${out.detail}` };
+      if (out.view.status === "claimed") {
+        try {
+          const row = await db.promoSlotReservation.findUnique({ where: { id: out.view.reservationId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedNewYearOfferPayment(row, out.view.paidCents),
+            checkoutKey: "promo:" + out.view.reservationId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return {
         handled: true,
         outcome: "applied",
@@ -1943,6 +1999,17 @@ export async function handleOneTimePaymentWebhook(
         runtime: runtimeOverrides,
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `offer-buy ${offerPurchaseId ?? session.id}: ${out.detail}` };
+      if (out.view.status === "delivered") {
+        try {
+          const row = await db.residentOfferPurchase.findUnique({ where: { id: out.view.purchaseId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedOfferCheckoutPayment(row, out.view.amountCents),
+            checkoutKey: "offer:" + out.view.purchaseId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `offer-buy ${out.view.purchaseId} → ${out.view.status}` };
     }
   }
