@@ -1,5 +1,6 @@
 import { industries, industryBySlug } from "@/lib/industries";
 import { PRIVACY_POLICY, renderPrivacyFragmentHtml } from "@/lib/privacy";
+import { SUPPORT_INFO, TERMS_OF_SERVICE, renderLegalFragmentHtml, type LegalDocument } from "@/lib/legal";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL as REPLACEMENT_KIND, SUCCESSORS_CHECKED_AT, type Replacement } from "@/api/data/successors";
 import { isStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
@@ -263,7 +264,7 @@ ${forAgents(origin)}
 <li><a href="https://bounties-neuraldeepnet.adaptive.ai" rel="noopener">Bounties</a> — Open CAD, developer &amp; AI agent bounty radar.</li>
 </ul>
 </section>
-<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/privacy">privacy</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a> <a href="https://www.launchpact.io/startups?utm_source=badge&amp;utm_medium=embed&amp;utm_campaign=directory-badge" target="_blank" rel="noopener noreferrer"><img src="https://www.launchpact.io/badge-listed.png" alt="Listed on LaunchPact" width="120" height="40" loading="lazy"></a></p></footer>
+<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/privacy">privacy</a> · <a href="${origin}/terms">terms</a> · <a href="${origin}/support">support</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a> <a href="https://www.launchpact.io/startups?utm_source=badge&amp;utm_medium=embed&amp;utm_campaign=directory-badge" target="_blank" rel="noopener noreferrer"><img src="https://www.launchpact.io/badge-listed.png" alt="Listed on LaunchPact" width="120" height="40" loading="lazy"></a></p></footer>
 </main>`);
 
   return {
@@ -840,6 +841,24 @@ function renderPrivacy(origin: string): Prerender {
   };
 }
 
+function renderLegalDoc(origin: string, doc: LegalDocument): Prerender {
+  const canonical = `${origin}${doc.path}`;
+  return {
+    status: 200,
+    title: doc.title,
+    description: doc.description,
+    canonical,
+    html: renderLegalFragmentHtml(doc),
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: doc.title,
+      description: doc.description,
+      url: canonical,
+    },
+  };
+}
+
 function renderOnramp(origin: string): Prerender {
   const description = "Buy USDC, ETH, or SOL with a card via Stripe's embedded crypto onramp (test mode only). Stripe is merchant of record; the shelter never holds funds.";
   const html = wrap(`<main>
@@ -898,6 +917,8 @@ ${page.examples.map(item => `<article><h3>${esc(item.title)}</h3><p>${esc(item.p
   else if (parts[0] === "r" && parts[1] && parts.length === 2) out = await renderResident(origin, decodeURIComponent(parts[1]));
   else if (path === "/surrender") out = renderSurrender(origin);
   else if (path === "/privacy") out = renderPrivacy(origin);
+  else if (path === "/terms") out = renderLegalDoc(origin, TERMS_OF_SERVICE);
+  else if (path === "/support") out = renderLegalDoc(origin, SUPPORT_INFO);
   else if (path === "/machine") out = renderMachine(origin);
   else if (path === "/check") out = renderCheck(origin);
   else if (path === "/instead") out = renderInstead(origin);

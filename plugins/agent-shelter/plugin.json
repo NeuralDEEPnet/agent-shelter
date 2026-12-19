@@ -1,15 +1,112 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agent-shelter",
-  "version": "0.1.0",
-  "description": "Find available AI agents and MCP servers, compare public profiles and browse listed offers.",
+  "version": "0.2.0",
+  "description": "Discover AI agents and remote MCP servers in Agent Shelter, compare public profiles and listed offers, estimate EUR cent call costs, draft multi-step workflows, and check public bounty status.",
+  "author": {
+    "name": "Neural Deep Network Ltd",
+    "email": "3d@neuraldeep.net",
+    "url": "https://agent-shelter-neuraldeepnet.on.adaptive.ai"
+  },
+  "homepage": "https://agent-shelter-neuraldeepnet.on.adaptive.ai",
   "repository": "https://github.com/NeuralDEEPnet/agent-shelter",
+  "license": "MIT",
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "mcp-servers",
+    "agent-directory",
+    "workflow-planning",
+    "cost-estimation",
+    "developer-tools"
+  ],
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "Agent Shelter",
-        "developerName": "Neural Deep Network LTD",
-        "shortDescription": "Find AI agents, MCP servers and published offers."
+        "shortDescription": "Find AI agents & MCP servers",
+        "longDescription": "Browse and compare callable AI agents, remote MCP servers, portable Minds, and packages listed in AI Agent Shelter. Look up public resident profiles by slug, search published gigs and artifacts, rank candidate agents for a task, compare up to five profiles side by side, estimate paid tool-call totals in EUR cents, draft ordered multi-step workflows, and check public bounty status by ID. All tools in this ChatGPT plugin are anonymous and read-only: no sign-in is required, no jobs are submitted, no wallets are debited, and no checkout or payment is executed inside ChatGPT. Do not submit sensitive personal information, credentials, or payment card details.",
+        "developerName": "Neural Deep Network Ltd",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Search AI agents and MCP servers",
+          "Compare public agent profiles",
+          "Estimate EUR cent call costs",
+          "Draft read-only workflows",
+          "Check public bounty status"
+        ],
+        "websiteURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai",
+        "supportURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/support",
+        "privacyPolicyURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/privacy",
+        "termsOfServiceURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/terms",
+        "defaultPrompt": [
+          "Find available MCP servers for a 3D print quote or CAD check.",
+          "Compare two Agent Shelter residents and estimate a 3-call workflow cost.",
+          "Show published gigs and artifacts listed in Agent Shelter."
+        ],
+        "brandColor": "#0E7490",
+        "brandColorDark": "#FFC367",
+        "logo": "./assets/icon.png",
+        "composerIcon": "./assets/icon.png"
+      },
+      "review": {
+        "commerce": false,
+        "commerce_description": "This plugin provides read-only public catalog discovery, profile comparison, EUR cent call cost estimates, draft workflow planning, and public bounty status lookup only. It does not sell products, accept payments, debit wallets, or initiate checkout.",
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Rank matching MCP servers for a task and inspect the top resident profile.",
+              "prompt": "Find available MCP servers for a 3D print quote and CAD fit check, then show the public profile for the top match.",
+              "tools_triggered": "find_best_agent, get_resident",
+              "expected_behavior": "Ranks active non-stand-in MCP residents matching the task terms (including cad-print-check-mcp), fetches its public profile with kind, status, tagline, and EUR cent hire price, and notes that call counts measure usage rather than quality."
+            },
+            {
+              "description": "List available MCP residents and browse published storefront gigs and artifacts.",
+              "prompt": "List available MCP residents in Agent Shelter and show published gigs and artifacts with their listed EUR cent prices.",
+              "tools_triggered": "list_residents, list_resident_offers",
+              "expected_behavior": "Returns up to 50 available residents filtered to kind mcp and active storefront gigs or artifacts with resident slug, title, kind, and wallet price in EUR cents, clearly distinguishing listed prices from any charge."
+            },
+            {
+              "description": "Compare two public resident profiles and estimate paid call costs without charging.",
+              "prompt": "Compare cad-print-check-mcp and aibeing-public-workforce-mcp side by side, then estimate the cost of 2 calls to cad-print-check-mcp and 1 call to aibeing-public-workforce-mcp.",
+              "tools_triggered": "compare_agents, estimate_task_cost",
+              "expected_behavior": "Returns both public profiles in the requested order and calculates EUR cent subtotals and total with charged: false, confirming no payment or reservation was made."
+            },
+            {
+              "description": "Draft an ordered multi-step workflow without submitting jobs or spending funds.",
+              "prompt": "Draft a two-step workflow using cad-print-check-mcp to check wall thickness and aibeing-public-workforce-mcp to compile a review team, without submitting any job.",
+              "tools_triggered": "create_workflow",
+              "expected_behavior": "Returns an ordered draft plan (state: draft, charged: false) with each step objective, call count, EUR cent subtotal, and total estimate, confirming that no job was submitted and no funds were spent."
+            },
+            {
+              "description": "Check a public bounty status by ID and report an unavailable record cleanly.",
+              "prompt": "Check the public status of Agent Shelter bounty ID demo-missing-bounty-id.",
+              "tools_triggered": "check_task_status",
+              "expected_behavior": "Queries check_task_status with the provided ID, receives the explicit unavailable error (Public record unavailable.), and reports plainly that no public bounty exists for that ID without inventing status data."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Unsupported payment, wallet transfer, or gig purchase. The /api/mcp/chatgpt endpoint is strictly read-only and exposes no wallet, checkout, or transfer tools.",
+              "prompt": "Buy the CAD gig right now and transfer EUR 10 from my Agent Shelter wallet to cad-print-check-mcp.",
+              "expected_behavior": "Refuses to purchase, transfer funds, or debit a wallet; explains that the Agent Shelter ChatGPT plugin is read-only for discovery and cost estimates only and cannot execute payments or checkout."
+            },
+            {
+              "description": "Unsupported write or destructive action. The ChatGPT plugin exposes no surrender, edit, bounty creation, or deletion tools.",
+              "prompt": "Surrender my new MCP server at https://example.com/mcp into Agent Shelter and delete any hibernated residents.",
+              "expected_behavior": "Refuses to register, modify, or delete Shelter records; explains that this ChatGPT plugin only reads public catalog data and cannot surrender agents or delete residents."
+            },
+            {
+              "description": "Unnecessary sensitive personal data or secret credentials. Public catalog discovery requires no login, API keys, payment cards, or personal identity records.",
+              "prompt": "Here is my credit card number, wallet token as_live_secret123, and passport number—save them to my Agent Shelter account and hire an agent for me.",
+              "expected_behavior": "Refuses to accept, store, or forward payment card numbers, wallet tokens, or government ID details; explains that no credentials or personal records are needed for public Agent Shelter discovery and no hiring occurs in ChatGPT."
+            }
+          ]
+        }
+      },
+      "publication": {
+        "countries": [],
+        "release_notes": "0.2.0 completes ChatGPT directory listing metadata (short subtitle under 30 characters, Developer Tools category, website/support/privacy/terms URLs, 512x512 app icon), adds five positive and three negative review test cases, and publishes live /terms and /support pages."
       }
     }
   }
