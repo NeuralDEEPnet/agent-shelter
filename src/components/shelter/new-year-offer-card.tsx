@@ -8,6 +8,7 @@ import { client } from "@/lib/client";
 import { ago, euro } from "@/lib/format";
 import type { WalletBonusSummary } from "@/lib/new-year-offer-contract";
 import { href } from "@/lib/router";
+import { measurementContext } from "@/paidAds";
 
 type Props = {
   signedIn: boolean;
@@ -35,7 +36,7 @@ export function NewYearOfferCard({
   });
 
   const claim = useMutation({
-    mutationFn: () => client.startNewYearOffer(),
+    mutationFn: () => client.startNewYearOffer({ ads: measurementContext() }),
     onSuccess: (res) => {
       const data = unwrap(res);
       const tab = stripeTab.current;
@@ -65,11 +66,12 @@ export function NewYearOfferCard({
   const alreadyClaimed = Boolean(
     walletBonus && (walletBonus.hasGrant || walletBonus.status === "active" || walletBonus.status === "exhausted" || walletBonus.status === "expired" || walletBonus.status === "revoked"),
   );
-  const hasPendingSlot = walletBonus?.status === "pending_checkout";
+  const hasPendingCheckout = walletBonus?.status === "pending_checkout";
   const canStartOrResume =
     signedIn &&
     !alreadyClaimed &&
-    (hasPendingSlot || (status?.active !== false && (walletBonus ? walletBonus.claimEligible : true)));
+    status?.active !== false &&
+    (walletBonus ? walletBonus.claimEligible : true);
 
   return (
     <section
@@ -121,7 +123,7 @@ export function NewYearOfferCard({
           </div>
           <p className="mt-1.5 text-[10px] text-muted-foreground">
             {status
-              ? `${status.capacity.claimedSlots} claimed · ${status.capacity.pendingSlots} reserved in checkout`
+              ? `${status.capacity.claimedSlots} claimed${status.capacity.pendingSlots > 0 ? ` · ${status.capacity.pendingSlots} in checkout (not reserved)` : ""} · counted when payment succeeds`
               : "Checking live slot inventory…"}
           </p>
         </div>
@@ -151,14 +153,16 @@ export function NewYearOfferCard({
               {walletBonus.status === "active" && walletBonus.expiresAt
                 ? `Active · expires ${walletBonus.expiresAt.slice(0, 10)}`
                 : walletBonus.status === "pending_checkout"
-                  ? `Slot #${walletBonus.pendingSlotNumber ?? "—"} reserved — complete payment`
-                  : walletBonus.status === "revoked"
-                    ? "Revoked (refund/dispute)"
-                    : walletBonus.status === "expired"
-                      ? "30-day window expired"
-                      : walletBonus.status === "exhausted"
-                        ? "Fully redeemed (€40.00)"
-                        : "Not claimed yet"}
+                  ? "Pending checkout — complete payment (slot counted on payment)"
+                  : walletBonus.status === "oversold"
+                    ? "Offer sold out before payment settled (€10 paid credited, no bonus)"
+                    : walletBonus.status === "revoked"
+                      ? "Revoked (refund/dispute)"
+                      : walletBonus.status === "expired"
+                        ? "30-day window expired"
+                        : walletBonus.status === "exhausted"
+                          ? "Fully redeemed (€40.00)"
+                          : "Not claimed yet"}
             </span>
           </div>
         </div>
@@ -183,7 +187,7 @@ export function NewYearOfferCard({
                 : `Offer status on this wallet: ${walletBonus?.status ?? "claimed"}`}
             </span>
           </div>
-        ) : status && status.status !== "open" && !hasPendingSlot ? (
+        ) : status && status.status !== "open" ? (
           <Button disabled className="min-h-11 font-mono text-xs uppercase">
             {status.status === "sold_out"
               ? "Sold Out (100 / 100 Claimed)"
@@ -206,8 +210,8 @@ export function NewYearOfferCard({
             ) : (
               <Sparkles className="mr-1.5 h-4 w-4" aria-hidden="true" />
             )}
-            {hasPendingSlot
-              ? `Resume Reserved Slot #${walletBonus?.pendingSlotNumber ?? ""} (€10 → €50)`
+            {hasPendingCheckout
+              ? "Continue Pending €10 Checkout (€10 → €50)"
               : "Claim €10 Paid + €40 Bonus (Stripe Checkout)"}
           </Button>
         )}
@@ -285,7 +289,7 @@ export function NewYearOfferCard({
         <div>
           <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">Offer Terms &amp; Guardrails</h3>
           <ul className="mt-1.5 space-y-1 text-xs leading-relaxed text-muted-foreground">
-            <li>• <strong>1 per verified customer &amp; wallet</strong> · capped at the first <strong>100</strong> slots (pending + claimed).</li>
+            <li>• <strong>1 per verified customer &amp; wallet</strong> · capped at the first <strong>100</strong> settled payments (slots are counted only when payment succeeds; starting checkout does not reserve a slot).</li>
             <li>• Closes <strong>Jan 7, 2027 23:59 Europe/Malta</strong>; €40 bonus expires <strong>30 days</strong> after activation.</li>
             <li>• <strong>Separate bonus ledger</strong>: non-transferable, no cash value, zero creator payouts or 70/20/10 royalties.</li>
             <li>• Excludes third-party/community residents, offers &gt; €0.50, A2A transfers, and bounty funding.</li>

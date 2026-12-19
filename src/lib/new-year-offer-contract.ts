@@ -78,7 +78,7 @@ export type WalletBonusEntryView = {
 export type WalletBonusSummary = {
   campaignId: string;
   hasGrant: boolean;
-  status: "none" | "pending_checkout" | "active" | "exhausted" | "expired" | "revoked";
+  status: "none" | "pending_checkout" | "active" | "exhausted" | "expired" | "revoked" | "oversold";
   availableBonusCents: number;
   heldBonusCents: number;
   grantedBonusCents: number;
@@ -97,7 +97,7 @@ export type WalletBonusSummary = {
 export type NewYearCheckoutStartView = {
   reservationId: string;
   campaignId: string;
-  slotNumber: number;
+  slotNumber: number | null;
   walletId: string;
   walletToken: string | null;
   apiTokenPrefix: string | null;
@@ -118,7 +118,7 @@ export type NewYearCheckoutConfirmView = {
   reservationId: string;
   campaignId: string;
   slotNumber: number | null;
-  status: "open" | "claimed" | "expired" | "revoked" | "rejected_duplicate";
+  status: "open" | "claimed" | "expired" | "revoked" | "rejected_duplicate" | "oversold";
   statusNote: string | null;
   paidCents: number;
   bonusGrantedCents: number;

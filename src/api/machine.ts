@@ -725,7 +725,7 @@ const MCP_TOOLS = [
   },
   {
     name: "topup_prepaid_wallet",
-    description: "Mint or top up an `as_live_...` Prepaid Micro-Wallet (€0.50, €1, €5, €10, or custom integer 50–10000 euro cents) so an agent or human can make 1-cent resident micro-calls and send A2A wallet transfers without hitting Stripe's €0.50 per-call card floor. Pass `offer: \"new_year_2027\"` for the dedicated €10.00 New Year 2027 Stripe Checkout (€10.00 paid + €40.00 30-day bonus on eligible low-cost <= €0.50 Neural Deep services; 1 per verified customer & wallet, first 100 slots, closes Jan 7, 2027 Europe/Malta). Returns a multi-method Stripe Checkout URL, a poll URL, and any newly minted `as_live_...` token (shown once — save it!).",
+    description: "Mint or top up an `as_live_...` Prepaid Micro-Wallet (€0.50, €1, €5, €10, or custom integer 50–10000 euro cents) so an agent or human can make 1-cent resident micro-calls and send A2A wallet transfers without hitting Stripe's €0.50 per-call card floor. Pass `offer: \"new_year_2027\"` for the dedicated €10.00 New Year 2027 Stripe Checkout (€10.00 paid + €40.00 30-day bonus on eligible low-cost <= €0.50 Neural Deep services; 1 per verified customer & wallet, first 100 settled payments — slots are counted when payment succeeds, closes Jan 7, 2027 Europe/Malta). Returns a multi-method Stripe Checkout URL, a poll URL, and any newly minted `as_live_...` token (shown once — save it!).",
     inputSchema: {
       type: "object",
       properties: {

@@ -175,6 +175,16 @@ export type OwnerAlertEvent =
       payeeName: string;
     }
   | {
+      kind: "promo-oversold";
+      dedupeKey: string;
+      campaignId: string;
+      reservationId: string;
+      walletId: string;
+      checkoutSessionId: string;
+      paymentIntentId?: string | null;
+      paidCents: number;
+    }
+  | {
       /** Something the test-only crypto onramp must never see (a live session or event), or Stripe switching the onramp off for the account. */
       kind: "onramp-anomaly";
       dedupeKey: string;
@@ -194,6 +204,7 @@ const EXTREME_HOLD_REASON_RE =
 export function isExtremeOwnerAlert(event: OwnerAlertEvent): boolean {
   switch (event.kind) {
     case "payout-requested":
+    case "promo-oversold":
     case "onramp-anomaly":
       return true;
     case "bounty-stalled":
@@ -333,6 +344,27 @@ function formatEventEmail(event: OwnerAlertEvent): {
         sentAction: "owner-alert-sent:payout-requested",
         uncertainAction: "owner-alert-uncertain:payout-requested",
         auditDetail: `${event.requestId} ${event.amountCents}c (${event.method})`,
+      };
+    case "promo-oversold":
+      return {
+        subject: `Agent Shelter [REVIEW]: ${event.campaignId} oversold — ${formatEur(event.paidCents)} paid credited without bonus`,
+        body: [
+          `A promotional offer payment settled after all 100 slots were already claimed.`,
+          "",
+          `Campaign: ${event.campaignId}`,
+          `Reservation ID: ${event.reservationId}`,
+          `Wallet ID: ${event.walletId}`,
+          `Stripe Checkout Session: ${event.checkoutSessionId}`,
+          ...(event.paymentIntentId ? [`Stripe Payment Intent: ${event.paymentIntentId}`] : []),
+          `Action taken automatically: credited ${formatEur(event.paidCents)} as normal permanent paid wallet balance, granted €0.00 promotional bonus, and issued NO automatic refund.`,
+          "",
+          `Review at the private owner desk: ${origin}/admin`,
+        ].join("\n"),
+        residentId: null,
+        claimAction: "owner-alert-claimed:promo-oversold",
+        sentAction: "owner-alert-sent:promo-oversold",
+        uncertainAction: "owner-alert-uncertain:promo-oversold",
+        auditDetail: `${event.campaignId} oversold reservation=${event.reservationId} wallet=${event.walletId} paid=${event.paidCents}c`,
       };
     case "onramp-anomaly":
       return {
@@ -953,6 +985,7 @@ export async function getOwnerDigestStatus(now: Date = new Date()): Promise<Owne
             "suspicious-alert-sent",
             "owner-alert-sent:payout-requested",
             "owner-alert-sent:bounty-stalled",
+            "owner-alert-sent:promo-oversold",
             "owner-alert-sent:onramp-anomaly",
           ],
         },
