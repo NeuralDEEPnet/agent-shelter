@@ -29,6 +29,7 @@ export type Route =
   | { name: "check" }
   | { name: "instead"; id: string | null }
   | { name: "privacy" }
+  | { name: "onramp" }
   | { name: "not-found" };
 
 /** Parse a path (with optional query) like `/r/minute` or `/sponsor/return?session_id=…`. */
@@ -49,6 +50,7 @@ export function parsePath(pathAndQuery: string): Route {
   if (parts[0] === "r" && parts[1]) return { name: "resident", slug: decodeURIComponent(parts[1]) };
   if (parts[0] === "surrender") return { name: "surrender" };
   if (parts[0] === "privacy" && parts.length === 1) return { name: "privacy" };
+  if (parts[0] === "onramp" && parts.length === 1) return { name: "onramp" };
   if (parts[0] === "admin") return { name: "admin" };
   if (parts[0] === "me") return { name: "me" };
   if (parts[0] === "machine") return { name: "machine" };

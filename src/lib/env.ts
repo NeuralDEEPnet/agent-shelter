@@ -106,6 +106,25 @@ const serverSchema = z.object({
   STRIPE_SANDBOX_KEY: z.string().optional(),
   STRIPE_SANDBOX_PROFILE_ID: z.string().optional(),
   MPP_MODE: z.string().optional(),
+
+  // Stripe fiat-to-crypto onramp (embedded). TEST MODE ONLY: live keys are refused in code.
+  /** Off unless exactly "true". */
+  STRIPE_ONRAMP_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v.trim().toLowerCase() === "true"),
+  /** sk_test_… or rk_test_… with crypto onramp write access. Never committed. */
+  STRIPE_ONRAMP_SECRET_KEY: z.string().optional(),
+  /** pk_test_… handed to the browser with each session. */
+  STRIPE_ONRAMP_PUBLISHABLE_KEY: z.string().optional(),
+  /** Signing secret of the endpoint that receives crypto.onramp_session.updated (/api/onramp/webhook). */
+  STRIPE_ONRAMP_WEBHOOK_SECRET: z.string().optional(),
+  /** Highest suggested purchase per session, in whole euros. */
+  STRIPE_ONRAMP_MAX_EUR: z.coerce.number().int().min(1).max(1000).default(50),
+  /** Sessions one caller (hashed IP) may open per UTC day. */
+  STRIPE_ONRAMP_SESSIONS_PER_CALLER_PER_DAY: z.coerce.number().int().min(0).default(3),
+  /** Sessions the whole shelter may open per UTC day. */
+  STRIPE_ONRAMP_SESSIONS_PER_DAY: z.coerce.number().int().min(0).default(50),
 });
 
 const schema = serverSchema.extend(publicSchema.shape);

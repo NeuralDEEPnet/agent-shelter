@@ -96,6 +96,7 @@ import type {
 import { hideOverflowTicket as hideOverflowTicketEntry, issueOverflowWorker as issueOverflowWorkerEntry, listOverflowWorkers, maybeOverflowHousekeeping, overflowBoard, overflowHousekeeping, overflowStats, revokeOverflowWorker as revokeOverflowWorkerEntry } from "@/api/services/overflow";
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { env } from "@/lib/env";
+import { onrampActivity } from "@/api/services/crypto-onramp";
 import { notices, ok, refuse, type Result } from "@/lib/notice";
 
 /**
@@ -1757,4 +1758,11 @@ export async function _screenNow(input: { residentId: string }) {
   if (!residentId) return refuse(notices.invalid("Resident ID is required."));
   const { screenResident } = await import("@/api/services/shelter");
   return screenResident(residentId);
+}
+
+/** Owner view of the Stripe crypto onramp (test mode): health, today's count, status totals, latest sessions. */
+export async function getOnrampActivity(input?: { limit?: number }) {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  return ok(await onrampActivity(typeof input?.limit === "number" ? input.limit : 25));
 }
