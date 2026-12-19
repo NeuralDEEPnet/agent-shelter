@@ -200,6 +200,7 @@ type GetSubscriptionArgs = StripeTool<"STRIPE_GET_SUBSCRIPTION", { subscription_
 export type StripePrice = { id: string; lookup_key?: string | null; unit_amount?: number | null; active?: boolean; recurring?: { interval?: string } | null };
 export type StripeCheckoutSession = {
   id: string;
+  livemode?: boolean;
   status?: string;
   mode?: string;
   payment_status?: string;
@@ -496,7 +497,7 @@ export function signForTest(rawBody: string, secret: string, nowSec = Math.floor
   return `t=${nowSec},v1=${createHmac("sha256", secret).update(`${nowSec}.${rawBody}`, "utf8").digest("hex")}`;
 }
 
-export type StripeEvent = { id: string; type: string; data: { object: Record<string, unknown> } };
+export type StripeEvent = { id: string; type: string; livemode?: boolean; data: { object: Record<string, unknown> } };
 export type WebhookOutcome = { ok: boolean; eventId: string | null; outcome: "applied" | "ignored" | "rejected" | "duplicate"; detail: string };
 
 /** Hook registered by `payments.ts` for one-off checkout & reversal events (`web-hire`, `prepaid-topup`, `bounty-fund`, `charge.refunded`, `charge.dispute.created`). */

@@ -35,7 +35,7 @@ export function MePage() {
   const stripeTab = useRef<Window | null>(null);
 
   const topUp = useMutation({
-    mutationFn: (amountCents: number) => client.startPrepaidTopUpCheckout({ amountCents }),
+    mutationFn: (amountCents: number) => client.startPrepaidTopUpCheckout({ amountCents, ads: measurementContext() }),
     onSuccess: (r) => {
       const data = unwrap(r);
       const tab = stripeTab.current;

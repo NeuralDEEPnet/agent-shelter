@@ -15,6 +15,7 @@ import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
 import { ago, euro } from "@/lib/format";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
+import { measurementContext } from "@/paidAds";
 
 /**
  * The public bounty board. Everything here is the server's `BountyView` — the
@@ -179,7 +180,7 @@ function BountyCard({ b, highlight }: { b: BountyItem; highlight: boolean }) {
   const stripeTab = useRef<Window | null>(null);
 
   const fundCard = useMutation({
-    mutationFn: () => client.startBountyCheckout({ bountyId: b.id, amountCents: Math.max(50, b.rewardCents) }),
+    mutationFn: () => client.startBountyCheckout({ bountyId: b.id, amountCents: Math.max(50, b.rewardCents), ads: measurementContext() }),
     onSuccess: (r) => {
       const data = unwrap(r);
       const tab = stripeTab.current;
@@ -375,6 +376,7 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
           posterName: name.trim() || undefined,
         },
         amountCents: Math.max(50, rewardCents),
+        ads: measurementContext(),
       }),
     onSuccess: (r) => {
       const data = unwrap(r);

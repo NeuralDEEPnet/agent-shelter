@@ -48,3 +48,41 @@ test("landing parameters, consent, page event, and payment deduplication", async
   assert.equal(allEvents[1][2].amount, 500);
   assert.equal(allEvents[1][3].event_id, createHash("sha256").update("JkqsuKRwrUDLEztZahUvHwbounty:bt_1").digest("hex"));
 });
+
+test("oppref survives SPA navigation before Allow, writes zero storage pre-consent, and is wiped on Decline", async () => {
+  const local = storage(), session = storage(), elements = [], scripts = [];
+  const node = () => ({ style: { cssText: "" }, textContent: "", children: [], setAttribute() {},
+    append(child) { this.children.push(child); }, replaceChildren() { this.children = []; } });
+  let current = "https://example.test/?utm_source=chatgpt&oppref=spa%2Bnav%2Btoken";
+  const win = { addEventListener() {}, setInterval() {}, top: undefined };
+  win.top = win;
+  const loc = { get href() { return current; }, reload() {} };
+  const doc = { referrer: "", createElement(tag) { return { ...node(), tag }; },
+    head: { appendChild(s) { scripts.push(s); } }, body: { append(s) { elements.push(s); } } };
+  Object.assign(globalThis, { window: win, localStorage: local, sessionStorage: session, location: loc, document: doc });
+  const { measurementContext } = await import("../src/paidAds.ts?spa=" + Date.now());
+  // Zero storage writes and zero SDK loads before explicit Allow
+  assert.equal(scripts.length, 0);
+  assert.equal(local.getItem("ndn:ads:click:v1"), null);
+  assert.equal(measurementContext(), undefined);
+
+  // User navigates to /market before clicking Allow (query string is gone!)
+  current = "https://example.test/market";
+  const panel = elements[0];
+  assert.ok(panel);
+  panel.children.find(x => x.textContent === "Allow").onclick();
+  assert.equal(scripts.length, 1);
+  assert.deepEqual(measurementContext(), { consent: true, oppref: "spa+nav+token" });
+
+  // User later opens Ad privacy -> Decline: oppref and pending storage must be wiped completely
+  panel.children.find(x => x.textContent === "Ad privacy").onclick();
+  panel.children.find(x => x.textContent === "Decline").onclick();
+  assert.equal(local.getItem("ndn:ads:v1"), "no");
+  assert.equal(local.getItem("ndn:ads:click:v1"), null);
+  assert.equal(measurementContext(), undefined);
+
+  // Re-allowing on /market must NOT resurrect the declined oppref
+  panel.children.find(x => x.textContent === "Ad privacy").onclick();
+  panel.children.find(x => x.textContent === "Allow").onclick();
+  assert.deepEqual(measurementContext(), { consent: true });
+});
