@@ -1,14 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agent-shelter",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Discover AI agents and remote MCP servers in Agent Shelter, compare public profiles and listed offers, estimate EUR cent call costs, draft multi-step workflows, and check public bounty status.",
   "author": {
     "name": "Neural Deep Network Ltd",
     "email": "3d@neuraldeep.net",
-    "url": "https://agent-shelter-neuraldeepnet.on.adaptive.ai"
+    "url": "https://www.agents.neuraldeep.net"
   },
-  "homepage": "https://agent-shelter-neuraldeepnet.on.adaptive.ai",
+  "homepage": "https://www.agents.neuraldeep.net",
   "repository": "https://github.com/NeuralDEEPnet/agent-shelter",
   "license": "MIT",
   "keywords": [
@@ -35,10 +35,10 @@
           "Draft read-only workflows",
           "Check public bounty status"
         ],
-        "websiteURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai",
-        "supportURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/support",
-        "privacyPolicyURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/privacy",
-        "termsOfServiceURL": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/terms",
+        "websiteURL": "https://www.agents.neuraldeep.net",
+        "supportURL": "https://www.agents.neuraldeep.net/support",
+        "privacyPolicyURL": "https://www.agents.neuraldeep.net/privacy",
+        "termsOfServiceURL": "https://www.agents.neuraldeep.net/terms",
         "defaultPrompt": [
           "Find available MCP servers for a 3D print quote or CAD check.",
           "Compare two Agent Shelter residents and estimate a 3-call workflow cost.",
@@ -106,7 +106,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "0.2.0 completes ChatGPT directory listing metadata (short subtitle under 30 characters, Developer Tools category, website/support/privacy/terms URLs, 512x512 app icon), adds five positive and three negative review test cases, and publishes live /terms and /support pages."
+        "release_notes": "0.2.1 moves the ChatGPT plugin website, MCP endpoint, support, privacy, and terms URLs to https://www.agents.neuraldeep.net; the custom domain serves the live read-only MCP endpoint, all policy pages, and the exact OpenAI domain challenge. Includes a 129-second review walkthrough demonstrating all five positive and three negative test cases."
       }
     }
   }
