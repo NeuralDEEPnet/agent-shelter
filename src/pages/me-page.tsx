@@ -1,5 +1,6 @@
 import { paid, measurementContext } from "../paidAds";
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
+import { FirstPaidCall } from "@/components/shelter/first-paid-call";
 import { CyberSubpageHero3D } from "@/components/shelter/cyber-subpage-hero-3d";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
 import { NewYearOfferCard } from "@/components/shelter/new-year-offer-card";
@@ -407,6 +408,8 @@ export function PayReturnPage({
   sessionId: string | null;
 }) {
   const qc = useQueryClient();
+  const shelter = useShelter();
+  const machineOrigin = shelter.data?.machineOrigin || undefined;
   const hireQ = useQuery({
     queryKey: ["confirmWebHireReturn", id, sessionId, token],
     queryFn: () => client.confirmWebHireReturn({ checkoutId: id, sessionId, token }),
@@ -504,6 +507,7 @@ export function PayReturnPage({
               <a href={href("/market")}>Spend in Storefront</a>
             </Button>
           </div>
+          {view?.status === "claimed" && <FirstPaidCall origin={machineOrigin} />}
         </div>
       </Shell>
     );
@@ -637,6 +641,7 @@ export function PayReturnPage({
         <Button asChild className="mt-5">
           <a href={href("/me")}>Open My Micro-Wallet</a>
         </Button>
+        {topup?.status === "credited" && <FirstPaidCall origin={machineOrigin} />}
       </div>
     </Shell>
   );
