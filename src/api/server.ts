@@ -40,7 +40,7 @@ app.all("/api/*", async (c, next) => {
 
 app.route("/", fosterRoutes());
 
-// Stripe crypto onramp (test mode only; see src/api/services/crypto-onramp.ts).
+// Stripe crypto onramp (test by default, live via STRIPE_ONRAMP_MODE; see src/api/services/crypto-onramp.ts).
 const { onrampRoutes } = await import("@/api/onramp");
 app.route("/", onrampRoutes());
 

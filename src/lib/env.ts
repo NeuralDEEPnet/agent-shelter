@@ -107,15 +107,20 @@ const serverSchema = z.object({
   STRIPE_SANDBOX_PROFILE_ID: z.string().optional(),
   MPP_MODE: z.string().optional(),
 
-  // Stripe fiat-to-crypto onramp (embedded). TEST MODE ONLY: live keys are refused in code.
+  // Stripe fiat-to-crypto onramp (embedded). Test mode unless STRIPE_ONRAMP_MODE=live; keys must match the mode.
   /** Off unless exactly "true". */
   STRIPE_ONRAMP_ENABLED: z
     .string()
     .default("false")
     .transform((v) => v.trim().toLowerCase() === "true"),
-  /** sk_test_… or rk_test_… with crypto onramp write access. Never committed. */
+  /** "live" only when exactly "live"; anything else is test. */
+  STRIPE_ONRAMP_MODE: z
+    .string()
+    .default("test")
+    .transform((v): "test" | "live" => (v.trim().toLowerCase() === "live" ? "live" : "test")),
+  /** sk_ or rk_ key (test_ or live_, matching STRIPE_ONRAMP_MODE) with crypto onramp write access. Never committed. */
   STRIPE_ONRAMP_SECRET_KEY: z.string().optional(),
-  /** pk_test_… handed to the browser with each session. */
+  /** pk_test_… or pk_live_… (matching the mode), handed to the browser with each session. */
   STRIPE_ONRAMP_PUBLISHABLE_KEY: z.string().optional(),
   /** Signing secret of the endpoint that receives crypto.onramp_session.updated (/api/onramp/webhook). */
   STRIPE_ONRAMP_WEBHOOK_SECRET: z.string().optional(),

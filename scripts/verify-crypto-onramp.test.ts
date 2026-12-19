@@ -36,13 +36,21 @@ function fakeStripe(seen: { body?: string; auth?: string }[], reply: (i: number)
   }) as typeof fetch;
 }
 
-test("health: off by default, refuses live keys, ready only on test keys", () => {
+test("health: off by default, keys must match the mode (test by default, live only with STRIPE_ONRAMP_MODE=live)", () => {
   assert.equal(onrampHealth({ ...cfg, enabled: false }).state, "off");
   assert.equal(onrampHealth({ ...cfg, secretKey: undefined }).state, "unconfigured");
   assert.equal(onrampHealth({ ...cfg, secretKey: "sk_live_x" }).state, "refused");
   assert.equal(onrampHealth({ ...cfg, secretKey: "rk_live_x" }).state, "refused");
   assert.equal(onrampHealth({ ...cfg, publishableKey: "pk_live_x" }).state, "refused");
   assert.equal(onrampHealth({ ...cfg, secretKey: "rk_test_x" }).state, "ready");
+  assert.equal(onrampHealth(cfg).mode, "test");
+  const liveCfg = { ...cfg, mode: "live" as const, secretKey: "sk_live_x", publishableKey: "pk_live_x" };
+  const liveHealth = onrampHealth(liveCfg);
+  assert.ok(liveHealth.state === "ready" && liveHealth.mode === "live");
+  assert.equal(onrampHealth({ ...liveCfg, secretKey: "rk_live_x" }).state, "ready");
+  assert.equal(onrampHealth({ ...liveCfg, secretKey: "sk_test_x" }).state, "refused", "live mode refuses a test secret key");
+  assert.equal(onrampHealth({ ...liveCfg, publishableKey: "pk_test_x" }).state, "refused", "live mode refuses a test publishable key");
+  assert.equal(onrampHealth({ ...cfg, mode: "live" }).state, "refused", "live mode with test keys is refused");
   const pub = JSON.stringify(onrampPublicConfig(cfg));
   assert.ok(!pub.includes("sk_test_fake") && !pub.includes("pk_test_fake") && !pub.includes("whsec"), "public config never echoes keys");
 });
@@ -102,13 +110,25 @@ test("creates a test session with the right Stripe form, stores no secret, enfor
   assert.ok(tomorrow.ok, "caps reset at UTC midnight");
 });
 
-test("refuses a livemode session and maps Stripe's onramp errors", async () => {
+test("refuses a session whose mode disagrees, accepts live in live mode, and maps Stripe's onramp errors", async () => {
   await db.onrampSession.deleteMany();
   const live = await createOnrampSession({}, {
     ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], () => ({ status: 200, body: { id: "cos_live", client_secret: "cos_live_secret", livemode: true, status: "initialized" } })),
   });
-  assert.ok(!live.ok && live.code === "livemode_refused");
+  assert.ok(!live.ok && live.code === "mode_mismatch");
   assert.equal(await db.onrampSession.count(), 0);
+
+  const liveCfg = { ...cfg, mode: "live" as const, secretKey: "sk_live_fake", publishableKey: "pk_live_fake" };
+  const testInLive = await createOnrampSession({}, { ip: "8.8.8.8", cfg: liveCfg, fetchImpl: fakeStripe([]) });
+  assert.ok(!testInLive.ok && testInLive.code === "mode_mismatch", "a test session is refused in live mode");
+  const seen: { auth?: string }[] = [];
+  const realLive = await createOnrampSession({}, {
+    ip: "8.8.8.8", cfg: liveCfg, fetchImpl: fakeStripe(seen, () => ({ status: 200, body: { id: "cos_live_ok", client_secret: "cos_live_ok_secret", livemode: true, status: "initialized" } })),
+  });
+  assert.ok(realLive.ok && realLive.mode === "live" && realLive.publishableKey === "pk_live_fake");
+  assert.equal(seen[0]?.auth, "Bearer sk_live_fake");
+  assert.equal((await db.onrampSession.findUniqueOrThrow({ where: { id: "cos_live_ok" } })).livemode, true);
+  await db.onrampSession.deleteMany();
 
   const geo = await createOnrampSession({}, {
     ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], () => ({ status: 400, body: { error: { type: "invalid_request_error", code: "crypto_onramp_unsupported_country" } } })),
@@ -143,6 +163,17 @@ test("webhook: signature required, status followed, replays and live events igno
   const liveBody = JSON.stringify({ id: `evt_live_${Date.now()}`, type: "crypto.onramp_session.updated", livemode: true, data: { object: { id: created.sessionId, status: "rejected", livemode: true } } });
   assert.equal((await handleOnrampWebhook(liveBody, signForTest(liveBody, cfg.webhookSecret!), { cfg })).outcome, "ignored");
   assert.equal((await db.onrampSession.findUniqueOrThrow({ where: { id: created.sessionId } })).status, "fulfillment_complete");
+
+  // In live mode the same rule runs the other way: live events apply, test events are ignored.
+  const liveCfg = { ...cfg, mode: "live" as const, secretKey: "sk_live_fake", publishableKey: "pk_live_fake" };
+  const liveSession = await createOnrampSession({}, {
+    ip: "9.9.9.9", cfg: liveCfg, fetchImpl: fakeStripe([], () => ({ status: 200, body: { id: `cos_live_${Date.now()}`, client_secret: "x_secret", livemode: true, status: "initialized" } })),
+  });
+  assert.ok(liveSession.ok);
+  const testEvt = JSON.stringify({ id: `evt_t_${Date.now()}`, type: "crypto.onramp_session.updated", livemode: false, data: { object: { id: liveSession.sessionId, status: "rejected", livemode: false } } });
+  assert.equal((await handleOnrampWebhook(testEvt, signForTest(testEvt, cfg.webhookSecret!), { cfg: liveCfg })).outcome, "ignored");
+  const liveEvt = JSON.stringify({ id: `evt_l_${Date.now()}`, type: "crypto.onramp_session.updated", livemode: true, data: { object: { id: liveSession.sessionId, status: "fulfillment_complete", livemode: true } } });
+  assert.equal((await handleOnrampWebhook(liveEvt, signForTest(liveEvt, cfg.webhookSecret!), { cfg: liveCfg })).outcome, "applied");
 });
 
 test("HTTP doors: config is key-free, session is off by default with no-store, webhook rejects unsigned", async () => {
@@ -162,7 +193,7 @@ test("HTTP doors: config is key-free, session is off by default with no-store, w
   assert.equal(hook.status, 503, "no webhook secret configured → refused");
 });
 
-test("owner notes: live-mode session and Stripe switching the onramp off send one urgent email each; the digest counts onramp sessions", async () => {
+test("owner notes: a mode mismatch and Stripe switching the onramp off send one urgent email each; the digest counts onramp sessions", async () => {
   const alerts = await import("../src/api/services/alerts");
   const sent: { subject: string; body: string }[] = [];
   alerts.setOwnerAlertTransportForTest({ verifySender: async () => true, send: async (m) => { sent.push(m); } });
@@ -176,7 +207,7 @@ test("owner notes: live-mode session and Stripe switching the onramp off send on
     await createOnrampSession({}, { ip: "8.8.8.8", cfg, fetchImpl: fakeStripe([], disabled) });
     await alerts.flushPendingOwnerAlerts();
     assert.equal(sent.length, 2, "one email per anomaly, duplicates suppressed");
-    assert.ok(sent.some((m) => /URGENT.*onramp livemode session/.test(m.subject) && /cos_live_alert/.test(m.body)));
+    assert.ok(sent.some((m) => /URGENT.*onramp mode mismatch session/.test(m.subject) && /cos_live_alert/.test(m.body)));
     assert.ok(sent.some((m) => /stripe disabled/.test(m.subject)));
     assert.ok(sent.every((m) => !m.body.includes("secret")), "no client secret in mail");
 

@@ -6,7 +6,8 @@ import { verifyStripeSignature } from "@/api/services/billing";
 import { env } from "@/lib/env";
 
 /**
- * Stripe fiat-to-crypto onramp (embedded), TEST MODE ONLY.
+ * Stripe fiat-to-crypto onramp (embedded). Test mode by default; live only when
+ * STRIPE_ONRAMP_MODE=live AND live keys are set (owner decision, 2026-12-19).
  *
  * A person buys crypto from Stripe and Stripe delivers it to a wallet they
  * choose. Stripe is merchant of record and runs KYC, sanctions and fraud; the
@@ -19,9 +20,10 @@ import { env } from "@/lib/env";
  *
  * Guard rails, all enforced here rather than in the UI:
  *  - off unless STRIPE_ONRAMP_ENABLED=true;
- *  - refuses live keys (sk_live_/rk_live_/pk_live_) and refuses to hand out a
- *    session Stripe reports as livemode. Going live is a reviewed code change,
- *    not an env flip;
+ *  - STRIPE_ONRAMP_MODE picks test (default) or live, and the keys must match
+ *    it: live keys under test mode, or test keys under live mode, are refused.
+ *    A session or webhook whose livemode disagrees with the mode is never
+ *    handed out or applied, and the owner gets an urgent email;
  *  - a per-session EUR cap, a per-caller daily cap and a shelter-wide daily cap,
  *    counted from the database so a restart does not reset them;
  *  - a fixed allowlist of networks and currencies.
@@ -40,8 +42,12 @@ export const ONRAMP_NETWORKS = {
 export type OnrampNetwork = keyof typeof ONRAMP_NETWORKS;
 export type OnrampCurrency = (typeof ONRAMP_NETWORKS)[OnrampNetwork][number];
 
+export type OnrampMode = "test" | "live";
+
 export type OnrampConfig = {
   enabled: boolean;
+  /** Which Stripe mode the keys must be in. Defaults to test. */
+  mode?: OnrampMode;
   secretKey?: string;
   publishableKey?: string;
   webhookSecret?: string;
@@ -53,6 +59,7 @@ export type OnrampConfig = {
 export function onrampConfigFromEnv(): OnrampConfig {
   return {
     enabled: env.STRIPE_ONRAMP_ENABLED,
+    mode: env.STRIPE_ONRAMP_MODE,
     secretKey: env.STRIPE_ONRAMP_SECRET_KEY?.trim() || undefined,
     publishableKey: env.STRIPE_ONRAMP_PUBLISHABLE_KEY?.trim() || undefined,
     webhookSecret: env.STRIPE_ONRAMP_WEBHOOK_SECRET?.trim() || undefined,
@@ -63,17 +70,24 @@ export function onrampConfigFromEnv(): OnrampConfig {
 }
 
 export type OnrampHealth =
-  | { state: "ready"; mode: "test"; detail: string }
+  | { state: "ready"; mode: OnrampMode; detail: string }
   | { state: "off" | "unconfigured" | "refused"; mode: null; detail: string };
 
 /** Whether the onramp can mint sessions, and why not. Never echoes a key. */
 export function onrampHealth(cfg: OnrampConfig = onrampConfigFromEnv()): OnrampHealth {
   if (!cfg.enabled) return { state: "off", mode: null, detail: "Crypto onramp is switched off (STRIPE_ONRAMP_ENABLED is not true)." };
   if (!cfg.secretKey || !cfg.publishableKey) return { state: "unconfigured", mode: null, detail: "Crypto onramp needs STRIPE_ONRAMP_SECRET_KEY and STRIPE_ONRAMP_PUBLISHABLE_KEY." };
-  if (!/^(sk|rk)_test_/.test(cfg.secretKey) || !cfg.publishableKey.startsWith("pk_test_")) {
-    return { state: "refused", mode: null, detail: "Crypto onramp runs in Stripe test mode only; live or unrecognised keys are refused." };
+  const mode = cfg.mode ?? "test";
+  const secretOk = new RegExp(`^(sk|rk)_${mode}_`).test(cfg.secretKey);
+  const publishableOk = cfg.publishableKey.startsWith(`pk_${mode}_`);
+  if (!secretOk || !publishableOk) {
+    return mode === "live"
+      ? { state: "refused", mode: null, detail: "STRIPE_ONRAMP_MODE is live, so both onramp keys must be live keys (sk_live_ or rk_live_, and pk_live_)." }
+      : { state: "refused", mode: null, detail: "Crypto onramp is in Stripe test mode; live or unrecognised keys are refused. Set STRIPE_ONRAMP_MODE=live to go live." };
   }
-  return { state: "ready", mode: "test", detail: "Stripe test mode. No real money moves." };
+  return mode === "live"
+    ? { state: "ready", mode: "live", detail: "Live. Stripe sells real crypto for real money; the shelter never holds either." }
+    : { state: "ready", mode: "test", detail: "Stripe test mode. No real money moves." };
 }
 
 /** Public, key-free view for the page and for agents reading /api/onramp/config. */
@@ -178,7 +192,7 @@ export type StripeOnrampSession = {
 };
 
 export type CreateOnrampResult =
-  | { ok: true; sessionId: string; clientSecret: string; publishableKey: string; mode: "test" }
+  | { ok: true; sessionId: string; clientSecret: string; publishableKey: string; mode: OnrampMode }
   | { ok: false; status: 400 | 403 | 429 | 502 | 503; code: string; detail: string };
 
 /** Friendly words for the Stripe error codes listed in the embedded guide. */
@@ -264,12 +278,13 @@ export async function createOnrampSession(
     if (known) return { ok: false, status: known.status, code, detail: known.detail };
     return { ok: false, status: 502, code, detail: "Stripe couldn't open an onramp session. Please try again later." };
   }
-  if (body.livemode !== false) {
+  const live = health.mode === "live";
+  if (body.livemode !== live) {
     await release();
-    // Belt and braces: a test key should never return a live session. Don't hand it out.
-    console.error(`[onramp] REFUSED: Stripe returned a livemode session ${body.id}; onramp is test-only.`);
-    fireOwnerAlert({ kind: "onramp-anomaly", dedupeKey: `session:${body.id}`, reason: "livemode-session", sessionId: body.id, detail: "A test key returned a live onramp session; it was not handed out." });
-    return { ok: false, status: 503, code: "livemode_refused", detail: "Crypto onramp runs in test mode only." };
+    // Belt and braces: the keys decide the mode, so Stripe should never disagree. Don't hand it out.
+    console.error(`[onramp] REFUSED: Stripe returned a ${body.livemode ? "live" : "test"} session ${body.id} while the onramp is in ${health.mode} mode.`);
+    fireOwnerAlert({ kind: "onramp-anomaly", dedupeKey: `session:${body.id}`, reason: "mode-mismatch-session", sessionId: body.id, detail: `The onramp is in ${health.mode} mode but Stripe returned a ${body.livemode ? "live" : "test"} session; it was not handed out.` });
+    return { ok: false, status: 503, code: "mode_mismatch", detail: "The onramp's Stripe mode doesn't match. Please try again later." };
   }
 
   // Swap the reservation for the real session in one step.
@@ -279,7 +294,7 @@ export async function createOnrampSession(
       data: {
         id: body.id,
         status: body.status ?? "initialized",
-        livemode: false,
+        livemode: live,
         network: req.network,
         currency: req.currency,
         sourceCurrency: "eur",
@@ -290,8 +305,8 @@ export async function createOnrampSession(
       },
     }),
   ]);
-  console.log(`[onramp] session ${body.id} created (test, ${req.currency} on ${req.network}${req.amountCents !== null ? `, suggested €${(req.amountCents / 100).toFixed(2)}` : ""})`);
-  return { ok: true, sessionId: body.id, clientSecret: body.client_secret, publishableKey: cfg.publishableKey!, mode: "test" };
+  console.log(`[onramp] session ${body.id} created (${health.mode}, ${req.currency} on ${req.network}${req.amountCents !== null ? `, suggested €${(req.amountCents / 100).toFixed(2)}` : ""})`);
+  return { ok: true, sessionId: body.id, clientSecret: body.client_secret, publishableKey: cfg.publishableKey!, mode: health.mode };
 }
 
 // ─── Webhooks ────────────────────────────────────────────────────────────────
@@ -339,10 +354,13 @@ export async function handleOnrampWebhook(
   const id = typeof obj.id === "string" ? obj.id : null;
   const status = typeof obj.status === "string" ? obj.status : null;
   if (!id || !status) return record("ignored", "onramp event without session id or status");
-  if (obj.livemode === true || event.livemode === true) {
-    console.error(`[onramp] live onramp webhook for ${id} ignored; onramp is test-only.`);
-    fireOwnerAlert({ kind: "onramp-anomaly", dedupeKey: `event:${event.id}`, reason: "livemode-event", sessionId: id, detail: `Live webhook ${event.type} (${status}) arrived and was ignored.` });
-    return record("ignored", "livemode event ignored (test-only integration)");
+  const wantLive = (cfg.mode ?? "test") === "live";
+  const isLive = obj.livemode === true || event.livemode === true;
+  if (isLive !== wantLive) {
+    const seenMode = isLive ? "live" : "test";
+    console.error(`[onramp] ${seenMode} onramp webhook for ${id} ignored; onramp is in ${wantLive ? "live" : "test"} mode.`);
+    fireOwnerAlert({ kind: "onramp-anomaly", dedupeKey: `event:${event.id}`, reason: "mode-mismatch-event", sessionId: id, detail: `A ${seenMode} webhook ${event.type} (${status}) arrived while the onramp is in ${wantLive ? "live" : "test"} mode, and was ignored.` });
+    return record("ignored", `${seenMode} event ignored (onramp is in ${wantLive ? "live" : "test"} mode)`);
   }
   const row = await db.onrampSession.findUnique({ where: { id } });
   if (!row) return record("ignored", `unknown onramp session ${id}`);

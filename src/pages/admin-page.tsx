@@ -551,7 +551,7 @@ const ONRAMP_STATUS: Record<string, string> = {
   rejected: "Rejected by Stripe",
 };
 
-/** Stripe crypto onramp (test mode): health, today's count, totals by status and the latest sessions. Read-only. */
+/** Stripe crypto onramp (test or live): health, today's count, totals by status and the latest sessions. Read-only. */
 function OnrampPanel() {
   const q = useQuery({ queryKey: ["onramp"], queryFn: () => client.getOnrampActivity({ limit: 15 }), refetchInterval: 60_000 });
   const data = q.data && q.data.ok ? q.data.data : null;
@@ -566,7 +566,7 @@ function OnrampPanel() {
       ) : (
         <>
           <p className="mt-2">
-            <span className={cn("font-medium", data.health.state === "ready" ? "text-emerald-500" : "text-amber-500")}>{data.health.state === "ready" ? "Test mode, ready" : data.health.state}</span>
+            <span className={cn("font-medium", data.health.state === "ready" ? "text-emerald-500" : "text-amber-500")}>{data.health.state === "ready" ? (data.health.mode === "live" ? "LIVE, ready" : "Test mode, ready") : data.health.state}</span>
             {" · "}
             {data.health.detail} Opened today: <strong>{data.today}</strong>.
           </p>
@@ -590,7 +590,7 @@ function OnrampPanel() {
                 {data.recent.map((r) => (
                   <tr key={r.id} className="border-b last:border-0">
                     <td className="py-1 pr-3 text-muted-foreground">{ago(new Date(r.createdAt).toISOString())}</td>
-                    <td className="py-1 pr-3">{ONRAMP_STATUS[r.status] ?? r.status}</td>
+                    <td className="py-1 pr-3">{ONRAMP_STATUS[r.status] ?? r.status}{r.livemode ? "" : " (test)"}</td>
                     <td className="py-1 pr-3">{r.currency.toUpperCase()} on {r.network}{r.destinationAmount ? ` (${r.destinationAmount})` : ""}</td>
                     <td className="mono py-1 pr-3">{r.walletHint ?? "set in Stripe"}</td>
                     <td className="py-1 text-right">{r.sourceAmountCents != null ? euro(r.sourceAmountCents) : "–"}</td>
