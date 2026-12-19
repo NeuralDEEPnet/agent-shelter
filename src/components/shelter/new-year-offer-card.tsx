@@ -8,6 +8,7 @@ import { client } from "@/lib/client";
 import { ago, euro } from "@/lib/format";
 import type { WalletBonusSummary } from "@/lib/new-year-offer-contract";
 import { href } from "@/lib/router";
+import { measurementContext } from "@/paidAds";
 
 type Props = {
   signedIn: boolean;
@@ -35,7 +36,7 @@ export function NewYearOfferCard({
   });
 
   const claim = useMutation({
-    mutationFn: () => client.startNewYearOffer(),
+    mutationFn: () => client.startNewYearOffer({ ads: measurementContext() }),
     onSuccess: (res) => {
       const data = unwrap(res);
       const tab = stripeTab.current;

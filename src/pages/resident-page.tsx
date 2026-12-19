@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { unwrap } from "@/hooks/use-notices";
 import { client } from "@/lib/client";
 import { goToCheckout, openCheckoutTab } from "@/lib/checkout-tab";
+import { measurementContext } from "@/paidAds";
 import { ago, euro, euroWhole, isLive, statusLabel } from "@/lib/format";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -57,7 +58,7 @@ export function ResidentPage({ slug }: { slug: string }) {
   });
 
   const webHire = useMutation({
-    mutationFn: () => client.startWebHireCheckout({ slug, question: paidQuestion.trim() }),
+    mutationFn: () => client.startWebHireCheckout({ slug, question: paidQuestion.trim(), ads: measurementContext() }),
     onSuccess: (r) => {
       const data = unwrap(r);
       const tab = stripeTab.current;

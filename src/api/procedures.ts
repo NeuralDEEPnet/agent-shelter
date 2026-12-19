@@ -1,4 +1,17 @@
-import { reportVerifiedPayment, type AdsContext, type VerifiedPayment } from "./adsConversions";
+import {
+  verifiedBountyCheckoutPayment,
+  verifiedNewYearOfferPayment,
+  verifiedOfferCheckoutPayment,
+  verifiedPrepaidTopUpPayment,
+  verifiedWebHirePayment,
+  type AdsContext,
+  type VerifiedPayment,
+} from "./adsConversions";
+import {
+  recordConsentedCheckoutAttribution,
+  reportDedupedVerifiedPayment,
+  revokeUserAdsAttribution,
+} from "./adsWebhookAttribution";
 import { issueClaimToken, openPayoutRequests, settlePayoutRequest } from "@/api/services/payouts";
 import { funnelSummary } from "@/api/services/funnel";
 import { importPublicAiBeingsBatch, type ImportAiBeingOutcome } from "@/api/services/aibeing-bridge";
@@ -420,6 +433,7 @@ export async function startWebHireCheckout(input: {
   slug: string;
   question: string;
   amountCents?: number;
+  ads?: AdsContext;
 }): Promise<
   Result<{
     checkoutId: string;
@@ -446,6 +460,13 @@ export async function startWebHireCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "hire:" + out.checkoutId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "hire",
+    ads: input?.ads,
+  });
   return ok({
     checkoutId: out.checkoutId,
     checkoutUrl: out.checkoutUrl,
@@ -462,7 +483,8 @@ export async function confirmWebHireReturn(input: {
   checkoutId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<WebHireView>> {
+  ads?: AdsContext;
+}): Promise<Result<WebHireView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await settleAndDeliverWebHire({
     hireCheckoutId: cleanParam(input?.checkoutId),
@@ -474,7 +496,17 @@ export async function confirmWebHireReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.unavailable(out.detail));
   }
-  return ok(out);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.status === "served") {
+    try {
+      const row = await db.webHireCheckout.findUnique({ where: { id: out.checkoutId } });
+      measurement = verifiedWebHirePayment(row, out.amountCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "hire:" + out.checkoutId });
+      }
+    } catch { /* No effect on paid hire delivery. */ }
+  }
+  return ok({ ...out, ...(measurement ? { measurement } : {}) });
 }
 
 export type PrepaidWalletView = {
@@ -499,7 +531,7 @@ export async function getNewYearOffer(): Promise<NewYearOfferPublicStatus> {
 }
 
 /** Signed-in: reserve 1 of the 100 New Year offer slots atomically and open the dedicated €10.00 Stripe Checkout (€10 paid + €40 30-day bonus). */
-export async function startNewYearOffer(input?: { requestId?: string }): Promise<Result<NewYearCheckoutStartView>> {
+export async function startNewYearOffer(input?: { requestId?: string; ads?: AdsContext }): Promise<Result<NewYearCheckoutStartView>> {
   const userId = await currentUserId();
   if (!userId) return refuse(notices.signIn());
   await ensureUserRow(userId);
@@ -514,6 +546,13 @@ export async function startNewYearOffer(input?: { requestId?: string }): Promise
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "promo:" + out.view.reservationId,
+    stripeSessionId: out.view.checkoutSessionId,
+    userId,
+    kind: "promo",
+    ads: input?.ads,
+  });
   return ok(out.view);
 }
 
@@ -541,10 +580,9 @@ export async function confirmNewYearOfferReturn(input: {
   if (input.ads?.consent === true && out.view.status === "claimed") {
     try {
       const row = await db.promoSlotReservation.findUnique({ where: { id: out.view.reservationId } });
-      if (row?.status === "claimed" && row.paymentIntentId && row.claimedAt && row.paidAmountCents === 1000 &&
-          row.refundedPaidCents === 0 && row.claimedAt.getTime() >= Date.now() - 7 * 86400000) {
-        measurement = { id: "promo:" + row.id, amount: row.paidAmountCents, currency: "EUR", timestampMs: row.claimedAt.getTime() };
-        await reportVerifiedPayment(measurement, input.ads);
+      measurement = verifiedNewYearOfferPayment(row, out.view.paidCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "promo:" + out.view.reservationId });
       }
     } catch { /* No effect on wallet or promotional balances. */ }
   }
@@ -573,6 +611,7 @@ export async function getMyPrepaidWallets(): Promise<Result<PrepaidWalletView>> 
 export async function startPrepaidTopUpCheckout(input: {
   amountCents: number;
   requestId?: string;
+  ads?: AdsContext;
 }): Promise<Result<{ topUpId: string; checkoutUrl: string; amountCents: number; paymentMethodTypes: string[] }>> {
   const userId = await currentUserId();
   if (!userId) return refuse(notices.signIn());
@@ -587,6 +626,13 @@ export async function startPrepaidTopUpCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "wallet:" + out.topUpId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "wallet",
+    ads: input?.ads,
+  });
   return ok({
     topUpId: out.topUpId,
     checkoutUrl: out.checkoutUrl,
@@ -621,11 +667,9 @@ export async function confirmPrepaidTopUpReturn(input: {
       const sessionId = cleanParam(input.sessionId);
       const row = id ? await db.prepaidTopUp.findUnique({ where: { id } }) :
         sessionId ? await db.prepaidTopUp.findUnique({ where: { checkoutSessionId: sessionId } }) : null;
-      if (row?.status === "credited" && row.paymentIntentId && row.creditedAt && row.refundedCents === 0 &&
-          row.creditedAt.getTime() >= Date.now() - 7 * 86400000 &&
-          row.amountCents === out.amountCents) {
-        measurement = { id: "wallet:" + row.id, amount: row.amountCents, currency: "EUR", timestampMs: row.creditedAt.getTime() };
-        await reportVerifiedPayment(measurement, input.ads);
+      measurement = verifiedPrepaidTopUpPayment(row, out.amountCents);
+      if (measurement && row) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "wallet:" + row.id });
       }
     } catch { /* No effect on wallet balances. */ }
   }
@@ -751,6 +795,7 @@ export async function startBountyCheckout(input: {
   amountCents?: number;
   review?: "peer" | "owner";
   expiresInDays?: number;
+  ads?: AdsContext;
 }): Promise<
   Result<{
     bountyCheckoutId: string;
@@ -791,6 +836,13 @@ export async function startBountyCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse({ kind: "invalid", title: out.code === "refused" ? "Refused at the door" : "Check the bounty", message: out.detail });
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "bounty:" + out.bountyCheckoutId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "bounty",
+    ads: input?.ads,
+  });
   return ok({
     bountyCheckoutId: out.bountyCheckoutId,
     bountyId: out.bountyId,
@@ -808,7 +860,8 @@ export async function confirmBountyCheckoutReturn(input: {
   bountyCheckoutId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<BountyCheckoutView>> {
+  ads?: AdsContext;
+}): Promise<Result<BountyCheckoutView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmBountyFundingCheckout({
     bountyCheckoutId: cleanParam(input?.bountyCheckoutId),
@@ -820,7 +873,17 @@ export async function confirmBountyCheckoutReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.unavailable(out.detail));
   }
-  return ok(out);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.status === "funded") {
+    try {
+      const row = await db.bountyCheckout.findUnique({ where: { id: out.bountyCheckoutId } });
+      measurement = verifiedBountyCheckoutPayment(row, out.amountCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "bounty:" + out.bountyCheckoutId });
+      }
+    } catch { /* No effect on bounty escrow. */ }
+  }
+  return ok({ ...out, ...(measurement ? { measurement } : {}) });
 }
 
 /** Signed-in: instantly fund a proposed bounty (or new bounty, 5c–€100) from Prepaid Micro-Wallet. */
@@ -1675,6 +1738,7 @@ export async function buyOfferWithPrepaidWallet(input: {
 export async function startOfferCheckout(input: {
   offerSlug: string;
   buyerInput?: string;
+  ads?: AdsContext;
 }): Promise<
   Result<{
     purchaseId: string;
@@ -1701,6 +1765,13 @@ export async function startOfferCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "offer:" + out.purchaseId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "offer",
+    ads: input?.ads,
+  });
   return ok({
     purchaseId: out.purchaseId,
     checkoutUrl: out.checkoutUrl,
@@ -1717,7 +1788,8 @@ export async function confirmOfferCheckoutReturn(input: {
   purchaseId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<OfferCheckoutView>> {
+  ads?: AdsContext;
+}): Promise<Result<OfferCheckoutView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmOfferStripeCheckout({
     purchaseId: input?.purchaseId ?? null,
@@ -1729,7 +1801,25 @@ export async function confirmOfferCheckoutReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.invalid(out.detail));
   }
-  return ok(out.view);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.view.status === "delivered") {
+    try {
+      const row = await db.residentOfferPurchase.findUnique({ where: { id: out.view.purchaseId } });
+      measurement = verifiedOfferCheckoutPayment(row, out.view.amountCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "offer:" + out.view.purchaseId });
+      }
+    } catch { /* No effect on storefront offer delivery. */ }
+  }
+  return ok({ ...out.view, ...(measurement ? { measurement } : {}) });
+}
+
+/** Signed-in user can revoke pending unreported advertising attribution on Decline. */
+export async function revokeAdsMeasurement(): Promise<Result<{ revoked: number }>> {
+  const userId = await currentUserId();
+  if (!userId) return ok({ revoked: 0 });
+  const revoked = revokeUserAdsAttribution(userId);
+  return ok({ revoked });
 }
 
 /** Stripe webhook. Stripe is not a native connector → signature verified here on the raw body. Returns, never throws. */

@@ -9,12 +9,24 @@ type Queue = ((...args: unknown[]) => void) & { q: unknown[][] };
 const host = window as Window & { oaiq?: Queue };
 let initialized = false;
 let viewed = false;
+// Held strictly in memory until explicit Allow so SPA navigation before consent
+// does not lose oppref, while writing zero storage and sending zero requests pre-consent.
+let landedOppref: string | undefined;
 
 function safePage() {
   const url = new URL(location.href);
-  return ["/", "/me", "/market"].includes(url.pathname)
+  return (["/", "/me", "/market", "/bounties"].includes(url.pathname) || /^\/r\/[a-z0-9-]+$/i.test(url.pathname))
     && !url.hash && [...url.searchParams.keys()].every(k => /^(utm_(source|medium|campaign|content|term|id)|account_id|campaign_id|ad_group_id|ad_id|ad_account_id|oppref|olref)$/.test(k))
     && !/[?&](token|session_id|code|state)=/i.test(document.referrer);
+}
+
+function rememberLandedOppref() {
+  try {
+    if (window.top !== window || !safePage()) return;
+    if (localStorage.getItem(preference) === "no") return;
+    const ref = new URL(location.href).searchParams.get("oppref");
+    if (ref && ref.length > 0 && ref.length <= 2048) landedOppref = ref;
+  } catch { /* ignore */ }
 }
 
 export function measurementContext(): { consent: true; oppref?: string } | undefined {
@@ -22,7 +34,13 @@ export function measurementContext(): { consent: true; oppref?: string } | undef
     if (window.top !== window || localStorage.getItem(preference) !== "yes") return;
     if (safePage()) {
       const ref = new URL(location.href).searchParams.get("oppref");
-      if (ref && ref.length <= 2048) localStorage.setItem(clickKey, JSON.stringify({ ref, at: Date.now() }));
+      if (ref && ref.length > 0 && ref.length <= 2048) {
+        landedOppref = ref;
+        localStorage.setItem(clickKey, JSON.stringify({ ref, at: Date.now() }));
+      }
+    }
+    if (landedOppref && !localStorage.getItem(clickKey)) {
+      localStorage.setItem(clickKey, JSON.stringify({ ref: landedOppref, at: Date.now() }));
     }
     const raw = localStorage.getItem(clickKey);
     const click = raw ? JSON.parse(raw) as { ref: string; at: number } : undefined;
@@ -83,6 +101,7 @@ export async function paid(p?: Payment) {
 }
 
 function setup() {
+  rememberLandedOppref();
   if (!safePage() || window.top !== window) return;
   const saved = localStorage.getItem(preference);
   const panel = document.createElement("aside");
@@ -99,9 +118,15 @@ function setup() {
     try {
       localStorage.setItem(preference, yes ? "yes" : "no");
       if (!yes) {
+        landedOppref = undefined;
         localStorage.removeItem(clickKey);
         sessionStorage.removeItem(pending);
         host.oaiq?.("consent", false);
+        try {
+          void import("./lib/client")
+            .then(({ client }) => (client as unknown as { revokeAdsMeasurement?: () => Promise<unknown> }).revokeAdsMeasurement?.())
+            .catch(() => {});
+        } catch { /* ignore in isolated test runtimes */ }
         if (initialized) location.reload();
       } else flush();
     } catch { /* Stay available when storage is disabled. */ }
