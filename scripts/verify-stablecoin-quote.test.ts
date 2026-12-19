@@ -77,24 +77,29 @@ test("atomicToAmount formats USDC base units", () => {
   assert.equal(atomicToAmount(0n), "0.00");
 });
 
-test("the rail stays off unless switched on with a valid network and wallet", () => {
+test("the rail stays off unless switched on; Stripe settlement by default, wallet needs an address", () => {
   const wallet = "0x" + "a".repeat(40);
   assert.equal(stablecoinConfig({}).state, "off");
-  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on" }).state, "off", "no wallet");
-  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_RECIPIENT: "0x123" }).state, "off");
-  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_RECIPIENT: wallet, STABLECOIN_NETWORK: "ethereum" }).state, "off");
-  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_RECIPIENT: wallet, STABLECOIN_SPREAD_BPS: "x" }).state, "off");
+  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_NETWORK: "ethereum" }).state, "off");
+  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_SPREAD_BPS: "x" }).state, "off");
+  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_SETTLEMENT: "bank" }).state, "off");
+  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_SETTLEMENT: "wallet" }).state, "off", "wallet without address");
+  assert.equal(stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_SETTLEMENT: "wallet", STABLECOIN_RECIPIENT: "0x123" }).state, "off");
 
-  const test = stablecoinConfig({ STABLECOIN_RAIL: "on", STABLECOIN_RECIPIENT: wallet });
-  assert.equal(test.state, "on");
-  if (test.state === "on") {
-    assert.equal(test.network, "base-sepolia", "testnet by default");
-    assert.equal(test.livemode, false);
-    assert.equal(test.spreadBps, 100);
+  const stripe = stablecoinConfig({ STABLECOIN_RAIL: "on" });
+  assert.equal(stripe.state, "on");
+  if (stripe.state === "on") {
+    assert.equal(stripe.settlement, "stripe");
+    assert.equal(stripe.recipient, null, "Stripe supplies the deposit address");
+    assert.equal(stripe.network, "base-sepolia", "testnet by default");
+    assert.equal(stripe.livemode, false);
+    assert.equal(stripe.spreadBps, 100);
   }
-  const live = stablecoinConfig({ STABLECOIN_RAIL: "ON", STABLECOIN_RECIPIENT: wallet, STABLECOIN_NETWORK: "base", STABLECOIN_SPREAD_BPS: "50" });
+  const live = stablecoinConfig({ STABLECOIN_RAIL: "ON", STABLECOIN_SETTLEMENT: "wallet", STABLECOIN_RECIPIENT: wallet, STABLECOIN_NETWORK: "base", STABLECOIN_SPREAD_BPS: "50" });
   assert.equal(live.state, "on");
   if (live.state === "on") {
+    assert.equal(live.settlement, "wallet");
+    assert.equal(live.recipient, wallet);
     assert.equal(live.livemode, true);
     assert.equal(live.spreadBps, 50);
   }

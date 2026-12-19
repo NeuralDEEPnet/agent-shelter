@@ -138,16 +138,23 @@ export type StablecoinConfig =
   | { state: "off"; reason: string }
   | {
       state: "on";
+      /**
+       * stripe (default, the owner's choice on 19 Dec 2026): Stripe makes a
+       * deposit address per PaymentIntent and pays the USDC out to the main
+       * Stripe balance as money. wallet: USDC goes to STABLECOIN_RECIPIENT.
+       */
+      settlement: "stripe" | "wallet";
       network: StablecoinNetwork;
       /** Only Base mainnet moves real money. */
       livemode: boolean;
-      recipient: `0x${string}`;
+      /** Set only for wallet settlement; Stripe supplies a fresh address per payment. */
+      recipient: `0x${string}` | null;
       spreadBps: number;
     };
 
 /**
- * Read the rail's switch from the environment. Off unless every value is
- * present and valid, so a half-configured host never offers a stablecoin
+ * Read the rail's switch from the environment. Off unless every value it
+ * needs is present and valid, so a half-configured host never offers a stablecoin
  * challenge it cannot settle.
  */
 export function stablecoinConfig(env: Record<string, string | undefined>): StablecoinConfig {
@@ -158,9 +165,13 @@ export function stablecoinConfig(env: Record<string, string | undefined>): Stabl
   if (network !== "base" && network !== "base-sepolia") {
     return { state: "off", reason: `STABLECOIN_NETWORK must be base or base-sepolia (got ${network}).` };
   }
+  const settlement = (env.STABLECOIN_SETTLEMENT ?? "stripe").trim().toLowerCase();
+  if (settlement !== "stripe" && settlement !== "wallet") {
+    return { state: "off", reason: `STABLECOIN_SETTLEMENT must be stripe or wallet (got ${settlement}).` };
+  }
   const recipient = (env.STABLECOIN_RECIPIENT ?? "").trim();
-  if (!/^0x[0-9a-fA-F]{40}$/.test(recipient)) {
-    return { state: "off", reason: "STABLECOIN_RECIPIENT must be a 0x wallet address of 40 hex characters." };
+  if (settlement === "wallet" && !/^0x[0-9a-fA-F]{40}$/.test(recipient)) {
+    return { state: "off", reason: "Wallet settlement needs STABLECOIN_RECIPIENT, a 0x wallet address of 40 hex characters." };
   }
   const spreadRaw = env.STABLECOIN_SPREAD_BPS?.trim();
   const spreadBps = spreadRaw ? Number(spreadRaw) : DEFAULT_SPREAD_BPS;
@@ -169,9 +180,10 @@ export function stablecoinConfig(env: Record<string, string | undefined>): Stabl
   }
   return {
     state: "on",
+    settlement,
     network,
     livemode: network === "base",
-    recipient: recipient as `0x${string}`,
+    recipient: settlement === "wallet" ? (recipient as `0x${string}`) : null,
     spreadBps,
   };
 }
