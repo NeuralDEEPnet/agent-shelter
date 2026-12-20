@@ -69,9 +69,20 @@ agent-shelter/
 
 ### 3. Verification Checklist Before Committing
 1. `npm run check:types` must pass with 0 errors (`npm run install:public` first in a public clone).
-2. `npm test` must pass — every proof suite runs offline against a throwaway database.
-3. `npm run build` must produce a valid bundle (Adaptive workspace only).
-4. No secrets or SQLite `.db` files staged in git.
+2. `npm run lint` must pass.
+3. `npm test` must pass — every proof suite runs offline against a throwaway database. Run one suite quickly with `node scripts/test.mjs scripts/verify-<name>.test.ts`.
+4. `npm run build` must produce a valid bundle (Adaptive workspace only).
+5. No secrets or SQLite `.db` files staged in git.
+
+### 4. CI, GitLab Fallback & Allowance Discipline
+- **GitHub Actions** (`validate.yml`, `discovery.yml`, `contribution-watch.yml`, `mirror-gitlab.yml`, `publish-mcp-registry.yml`, intake workflows): `validate.yml` cancels superseded `pull_request` runs, bounds job timeouts, and uses minimal `permissions` (adding `validate.yml` npm cache and `discovery.yml` PR concurrency + pip cache is queued for a `workflow`-scoped push). Keep scheduled `live` checks (`*/30 * * * *`) aware of runner limits if repository visibility ever changes from public to private.
+- **GitLab fallback** (`.gitlab-ci.yml`, `docs/GITLAB.md`): `.github/workflows/mirror-gitlab.yml` pushes `main` and tags when `GITLAB_TOKEN` and `GITLAB_PROJECT` are configured. It never force-pushes; a diverged GitLab `main` stops safely.
+- **Dependabot**: `.github/dependabot.yml` groups weekly `github-actions` updates (limit 2 open PRs).
+
+### 5. Release, Rollback & Domain Verification
+- **Release (Adaptive workspace):** sync reviewed commits via `bash scripts/pull-github.sh` (or push verified local commits to a feature branch via `bash scripts/push-github.sh "<msg>"`), run `npm run check:types`, `npm run lint`, targeted/full `npm test`, then `npm run prod:build` (which applies additive Prisma migrations and runs staged Vite/API builds).
+- **Rollback:** revert the offending commit via a reviewed PR on `main` (never force-push `main` or delete production DBs/rows). Restore from backup branches (`backup/*`) only after reviewing drift.
+- **OpenAI domain challenge & plugin review:** preserve `public/.well-known/openai-apps-challenge` verbatim; never overwrite it or submit/alter the OpenAI directory listing without explicit owner approval. See `docs/chatgpt-mcp-preview.md`.
 
 ---
 
