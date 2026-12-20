@@ -1,0 +1,80 @@
+name: CI failure alert
+
+# Opens one issue labelled ci-failure when CI goes red on main or a deploy/*
+# branch, adds a comment while it stays red, and closes the issue once that
+# branch is green again. Covers this repo's Actions workflows (listed below)
+# and commit statuses from other CI, such as the GitLab mirror's
+# ci/gitlab/gitlab.com. PR branches are ignored: their checks show on the PR.
+# Runs from the default branch only, as GitHub does for these events.
+
+on:
+  workflow_run:
+    workflows: ["Validate"]
+    types: [completed]
+  status:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ci-failure-alert
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    if: >-
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event != 'pull_request'
+        && contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion)
+        && (github.event.workflow_run.head_branch == 'main' || startsWith(github.event.workflow_run.head_branch, 'deploy/')))
+      || (github.event_name == 'status'
+        && github.event.state != 'pending'
+        && (contains(github.event.branches.*.name, 'main') || contains(join(github.event.branches.*.name, ','), 'deploy/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const ev = context.payload;
+            let branch, red, what, url, sha;
+            if (context.eventName === 'workflow_run') {
+              const run = ev.workflow_run;
+              branch = run.head_branch;
+              red = run.conclusion !== 'success';
+              what = `${run.name} (${run.event})`;
+              url = run.html_url;
+              sha = run.head_sha;
+            } else {
+              const names = ev.branches.map((b) => b.name);
+              branch = names.includes('main') ? 'main' : names.find((n) => n.startsWith('deploy/'));
+              red = ev.state === 'failure' || ev.state === 'error';
+              what = ev.context;
+              url = ev.target_url || ev.commit.html_url;
+              sha = ev.sha;
+            }
+            if (!branch) return;
+            const label = 'ci-failure';
+            const title = `CI is failing on ${branch}`;
+            const { owner, repo } = context.repo;
+            const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', labels: label, per_page: 100 });
+            const existing = open.find((i) => i.title === title);
+            const line = `**${what}** ${red ? 'failed' : 'passed'} on \`${branch}\` at ${sha.slice(0, 7)}: ${url}`;
+            if (red) {
+              if (existing) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body: line });
+              } else {
+                try { await github.rest.issues.createLabel({ owner, repo, name: label, color: 'd73a4a', description: 'CI is red on main or a deploy branch' }); } catch {}
+                await github.rest.issues.create({ owner, repo, title, labels: [label], body: `${line}\n\nThis issue closes itself when CI on \`${branch}\` passes again.` });
+              }
+            } else if (existing) {
+              // Close only when every check on this commit is green, not just this one.
+              const combined = await github.rest.repos.getCombinedStatusForRef({ owner, repo, ref: sha });
+              const checks = await github.paginate(github.rest.checks.listForRef, { owner, repo, ref: sha, per_page: 100 });
+              const stillRed = combined.data.state === 'failure' || combined.data.state === 'error'
+                || checks.some((c) => ['failure', 'timed_out', 'action_required'].includes(c.conclusion));
+              if (stillRed) return;
+              await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body: `${line}\n\nClosing: \`${branch}\` is green again.` });
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: 'closed', state_reason: 'completed' });
+            }
