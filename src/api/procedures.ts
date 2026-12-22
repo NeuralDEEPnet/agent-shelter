@@ -44,7 +44,7 @@ import {
 import { balances, recordPayout as recordPayoutEntry, splitCents, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { globalUnitsToday, parseAllowlist, parseSpec, runTurn, utcDay } from "@/api/services/runtime";
 import { adoptionPackFor, approveResident, audit, dailyHousekeeping, staleIntakes, hibernateResident, rejectResident, settings, submitIntake, wakeResident } from "@/api/services/shelter";
-import { publicTools } from "@/api/machine";
+import { publicTools } from "@/api/services/public-tools";
 import { packageInstallLine, packageRegistryUrl } from "@/api/services/intake";
 import { freeQuestionsPerDay } from "@/api/services/free-tier";
 import { commonsFeed, commonsStats, commonsTick, configureCommonsNudge, hideCommonsPost, maybeNudgeCommons, setCommonsPaused, setResidentCommons } from "@/api/services/commons";
@@ -112,6 +112,12 @@ import { formatEur } from "@neuraldeep/mpp-kit";
 import { env } from "@/lib/env";
 import { onrampActivity } from "@/api/services/crypto-onramp";
 import { notices, ok, refuse, type Result } from "@/lib/notice";
+import { failProblemEnqueue, getPrivateSolverSession, prepareProblemSolve } from "@/api/services/problem-solver";
+import type { SolverSessionView } from "@/lib/solver-contract";
+import type { ExternalCashQueueItem, IngestGitHubOutcome } from "@/api/services/bounty-harvester";
+import type { GatekeeperControl, GatekeeperDecision, GatekeeperStatus, SubmissionChannel } from "@/api/services/bounty-gatekeeper";
+import type { BountySolveTrace } from "@/api/services/bounty-solver";
+import type { ForgeOutcome } from "@/api/services/agent-forge";
 
 /**
  * RPC surface. Three audiences: anyone (browse, surrender), signed-in people
@@ -126,6 +132,36 @@ export async function health() {
     db: await db.$queryRaw`SELECT 1 as result`.then(() => "connected").catch(() => "disconnected"),
     env: env.VITE_NODE_ENV,
   };
+}
+
+/** Private conversations: identity and ownership are resolved on the server on every read. */
+export async function getSolverSession(input: { sessionId?: string } = {}): Promise<Result<SolverSessionView>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  try { return await getPrivateSolverSession(userId, input); }
+  catch { return refuse(notices.unavailable("Conversation storage is temporarily unavailable. Try again shortly.")); }
+}
+
+/** Reserve a bounded free solve and enqueue; no synchronous long-running provider call. */
+export async function solveShelterProblem(input: { sessionId?: string; message: string }): Promise<Result<SolverSessionView>> {
+  const who = await caller();
+  const userId = who.userId;
+  if (!userId) return refuse(notices.signIn());
+  let prepared: Awaited<ReturnType<typeof prepareProblemSolve>>;
+  try { prepared = await prepareProblemSolve(userId, input); }
+  catch { return refuse(notices.unavailable("Conversation storage is temporarily unavailable. No work was queued.")); }
+  if (!prepared.ok || !prepared.data.runId) return prepared;
+  try {
+    const { detectGitHubTaskUrl } = await import("@/api/services/bounty-harvester");
+    const autoIngestUrl = who.owner ? detectGitHubTaskUrl(input.message) : null;
+    queue.solveProblem({ userId, sessionId: prepared.data.sessionId, runId: prepared.data.runId, ...(autoIngestUrl ? { autoIngestUrl } : {}) });
+  } catch {
+    await failProblemEnqueue(userId, prepared.data.sessionId, prepared.data.runId);
+    return refuse(notices.unavailable("The queue is unavailable. Your conversation is saved."));
+  }
+  const { runId: _runId, ...view } = prepared.data;
+  void _runId;
+  return ok(view);
 }
 
 // ─── Public ──────────────────────────────────────────────────────────────────
@@ -967,6 +1003,125 @@ async function requireOwner(): Promise<{ ok: true; userId: string } | { ok: fals
   return { ok: true, userId: who.userId };
 }
 
+/** Outside target amounts are source advertisements, NEVER wallet receipts. */
+export async function getExternalCashQueue(): Promise<Result<{ items: ExternalCashQueueItem[] }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { listExternalCashQueue } = await import("@/api/services/bounty-harvester");
+    return ok({ items: await listExternalCashQueue() });
+  } catch { return refuse(notices.unavailable("The outside-cash review queue is temporarily unavailable.")); }
+}
+
+/** Explicit owner intake from a public issue/PR. It never posts to GitHub. */
+export async function ingestExternalGitHub(input: { url: string }): Promise<Result<IngestGitHubOutcome>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  if (typeof input?.url !== "string" || input.url.length > 500) return refuse(notices.invalid("Use a public GitHub issue or pull request URL."));
+  const { ingestGitHubUrl } = await import("@/api/services/bounty-harvester");
+  const result = await ingestGitHubUrl(input.url);
+  return result.ok ? ok(result) : refuse(notices.invalid(result.detail));
+}
+
+export async function harvestExternalCashNow(): Promise<Result<{ status: string; discovered: number; imported: number; notes: string[] }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { harvestExternalBounties } = await import("@/api/services/bounty-harvester");
+    const result = await harvestExternalBounties();
+    return ok({ status: result.status, discovered: result.discovered, imported: result.imported, notes: result.notes });
+  } catch { return refuse(notices.unavailable("Read-only outside-bounty discovery is temporarily unavailable.")); }
+}
+
+/** Owner-only Autonomous Bounty Gatekeeper status (Master Pause Switch, daily 1-submission cap, audit history). */
+export async function getBountyGatekeeperStatus(): Promise<Result<GatekeeperStatus>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { getBountyGatekeeperStatus: loadStatus } = await import("@/api/services/bounty-gatekeeper");
+    return ok(await loadStatus());
+  } catch { return refuse(notices.unavailable("Gatekeeper status is temporarily unavailable.")); }
+}
+
+/** Owner-only Master Pause Switch for the Autonomous Bounty Gatekeeper. */
+export async function setBountyGatekeeperPaused(input: { paused: boolean; reason?: string }): Promise<Result<GatekeeperControl>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { setBountyGatekeeperPaused: updateControl } = await import("@/api/services/bounty-gatekeeper");
+    const control = await updateControl(Boolean(input?.paused), typeof input?.reason === "string" ? input.reason : null);
+    return ok(control, [
+      notices.info(
+        control.paused ? "Bounty Gatekeeper paused" : "Bounty Gatekeeper resumed",
+        control.paused
+          ? "Autonomous external submission approvals are halted until you resume."
+          : "Bounded Gatekeeper audits are active (max 1/day until verified merges).",
+      ),
+    ]);
+  } catch { return refuse(notices.unavailable("Could not update the Gatekeeper pause state.")); }
+}
+
+/** Owner-only independent adversarial Gatekeeper audit on a queued external cash bounty. Never posts to GitHub. */
+export async function runBountyGatekeeperAudit(input: { bountyId: string; channel?: SubmissionChannel }): Promise<Result<GatekeeperDecision>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const bountyId = cleanParam(input?.bountyId);
+  if (!bountyId) return refuse(notices.invalid("Bounty ID is required."));
+  const channel: SubmissionChannel | undefined = input?.channel === "pull-request" || input?.channel === "proposal-comment" ? input.channel : undefined;
+  try {
+    const { auditQueuedExternalBounty } = await import("@/api/services/bounty-gatekeeper");
+    const out = await auditQueuedExternalBounty(bountyId, { channel });
+    if (!out.ok) return refuse(notices.invalid(out.detail));
+    return ok(out.decision, [
+      notices.info(
+        out.decision.verdict === "gate-passed" ? "Gatekeeper passed" : "Gatekeeper rejected",
+        out.decision.verdict === "gate-passed"
+          ? `Passed all ${out.decision.checks.length} rails (${out.decision.channel}).`
+          : out.decision.reasons[0] ?? "Failed one or more pre-submission rails.",
+      ),
+    ]);
+  } catch { return refuse(notices.unavailable("Gatekeeper audit could not finish.")); }
+}
+
+/** Public-safe proof trace for a non-hidden public bounty delivery. Never exposes private chats. */
+export async function getBountyTrace(input: { bountyId: string }): Promise<Result<BountySolveTrace | null>> {
+  const id = cleanParam(input?.bountyId);
+  if (!id) return refuse(notices.invalid("Bounty ID is required."));
+  try {
+    const { getBountySolveTrace } = await import("@/api/services/bounty-solver");
+    return ok(await getBountySolveTrace(id));
+  } catch { return refuse(notices.unavailable("Solve trace is temporarily unavailable.")); }
+}
+
+/** Queue a bounded autonomous tool-backed solve for an open funded bounty (avoids >100s HTTP timeout). */
+export async function ownerSolveBounty(input: { bountyId: string; residentId?: string }): Promise<Result<{ queued: true; jobId: number; bountyId: string }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const bountyId = cleanParam(input?.bountyId);
+  if (!bountyId) return refuse(notices.invalid("Bounty ID is required."));
+  const residentId = input?.residentId ? cleanParam(input.residentId) ?? undefined : undefined;
+  const row = await db.bounty.findUnique({ where: { id: bountyId }, select: { id: true, status: true, fundedAt: true } });
+  if (!row) return refuse(notices.notFound("Bounty"));
+  if (!row.fundedAt || row.status !== "open") return refuse(notices.invalid(`Bounty is ${row.status}${row.fundedAt ? "" : " (unfunded)"} — open and fund internal escrow first.`));
+  try {
+    const job = queue.solveBounty({ bountyId, ...(residentId ? { residentId } : {}) });
+    return ok({ queued: true as const, jobId: job.id, bountyId }, [notices.info("Autonomous solve queued", "A specialist will run verified tools, preflight checks, and peer review in the background.")]);
+  } catch { return refuse(notices.unavailable("The work queue is unavailable right now.")); }
+}
+
+/** Propose an approval-gated in-house specialist via Shelter Forge for a public bounty gap. */
+export async function ownerForgeSpecialist(input: { bountyId: string }): Promise<Result<ForgeOutcome>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const bountyId = cleanParam(input?.bountyId);
+  if (!bountyId) return refuse(notices.invalid("Bounty ID is required."));
+  try {
+    const { forgeSpecialistForBounty } = await import("@/api/services/agent-forge");
+    const out = await forgeSpecialistForBounty(bountyId, { enqueue: (residentId) => { queue.screenResident({ residentId }); } });
+    return out.ok ? ok(out) : refuse(notices.invalid(out.detail));
+  } catch { return refuse(notices.unavailable("Shelter Forge is temporarily unavailable.")); }
+}
+
 export async function adminOverview(): Promise<
   Result<{
     settings: { paused: boolean; pauseReason: string | null; autoApprove: boolean; cleanApprovalEnabled: boolean };
@@ -1021,7 +1176,7 @@ export async function adminOverview(): Promise<
       orderBy: [{ status: "asc" }, { paidCalls: "desc" }],
     }),
     db.dailyUsage.findMany({ where: { day } }),
-    db.auditEvent.findMany({ orderBy: { createdAt: "desc" }, take: 30, include: { resident: { select: { name: true } } } }),
+    db.auditEvent.findMany({ where: { action: { not: "private-solver-session-v1" } }, orderBy: { createdAt: "desc" }, take: 30, include: { resident: { select: { name: true } } } }),
     balances(),
     globalUnitsToday(),
   ]);

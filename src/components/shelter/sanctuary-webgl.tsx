@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { Lantern } from "@/components/shelter/lantern";
 import { matchesDistrictFilter, type DistrictFilter, type DistrictNode } from "@/lib/agentic-network";
 import { euro } from "@/lib/format";
-import { acquireWebGL2Context, markWebGL2Unavailable } from "@/lib/webgl";
+import { acquireWebGL2Context, markWebGL2Unavailable, releaseCanvasMemory } from "@/lib/webgl";
 
 export type SanctuaryWebGLProps = {
   nodes: readonly DistrictNode[];
@@ -1217,6 +1217,7 @@ export default function SanctuaryWebGL({
       canvasEl.removeEventListener("pointerleave", onPointerLeave);
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
+      releaseCanvasMemory(canvasEl);
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
       }

@@ -3,7 +3,7 @@
   "mcpServers": {
     "agent-shelter": {
       "type": "streamable-http",
-      "url": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/api/mcp/chatgpt",
+      "url": "https://www.agents.neuraldeep.net/api/mcp/chatgpt",
       "extensions": {
         "com.openai": {
           "auth": {

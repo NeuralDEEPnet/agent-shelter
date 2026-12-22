@@ -69,3 +69,17 @@ export function acquireWebGL2Context(
   }
   return gl;
 }
+
+/**
+ * Releases canvas backing-store memory promptly on unmount (important on iOS /
+ * Safari WebKit where total active canvas memory is tightly capped).
+ */
+export function releaseCanvasMemory(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // Ignore detached or restricted canvas teardown errors
+  }
+}

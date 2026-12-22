@@ -9,6 +9,7 @@ import { initializeClientEnvironment } from "@adaptive-ai/sdk/client";
 import { RootErrorBoundary } from "@/components/error-boundary";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  installBenignWindowErrorFilter,
   installResizeObserverErrorGuard,
   installVitePreloadErrorGuard,
 } from "@/lib/chunk-load";
@@ -24,6 +25,8 @@ initializeClientEnvironment({
   realtimeDomain: import.meta.env.VITE_REALTIME_DOMAIN,
   boxId: import.meta.env.VITE_BOX_ID,
 });
+
+installBenignWindowErrorFilter();
 
 const queryClient = new QueryClient({
   defaultOptions: {

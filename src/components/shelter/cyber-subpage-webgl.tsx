@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { acquireWebGL2Context, markWebGL2Unavailable } from "@/lib/webgl";
+import { acquireWebGL2Context, markWebGL2Unavailable, releaseCanvasMemory } from "@/lib/webgl";
 
 export type CyberHeroVariant =
   | "resident"
@@ -552,6 +552,7 @@ export default function CyberSubpageWebGL({
       el.removeEventListener("pointerleave", onUp);
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
+      releaseCanvasMemory(el);
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
       }

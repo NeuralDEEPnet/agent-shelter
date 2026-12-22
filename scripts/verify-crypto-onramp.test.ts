@@ -264,8 +264,8 @@ test("webhook order: a late earlier status never undoes a terminal one; outcomes
   assert.equal(row.status, "fulfillment_complete");
   assert.ok(row.finishedAt);
 
-  // Opened two days ago, finished now: counts as delivered in today's digest, not as opened.
-  await db.onrampSession.update({ where: { id: created.sessionId }, data: { createdAt: new Date(Date.now() - 2 * 86_400_000) } });
+  // Opened outside both daily (24h) and Monday weekly (7d) windows, finished now: counts as delivered, not as opened.
+  await db.onrampSession.update({ where: { id: created.sessionId }, data: { createdAt: new Date(Date.now() - 8 * 86_400_000) } });
   const alerts = await import("../src/api/services/alerts");
   const preview = await alerts.previewOwnerSummaryDigest();
   assert.equal(preview.counts.onrampOpened, 0);

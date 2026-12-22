@@ -1,6 +1,9 @@
 import { guideOutcome } from "@/lib/guide-question";
 import { industries } from "@/lib/industries";
 import { renderStandalonePrivacyDocument } from "@/lib/privacy";
+import { renderStandaloneSupportDocument, renderStandaloneTermsDocument } from "@/lib/legal";
+import { publicTools } from "@/api/services/public-tools";
+export { publicTools };
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL, SUCCESSORS_CHECKED_AT } from "@/api/data/successors";
 import { isStandIn, notStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
 import { Hono } from "hono";
@@ -842,14 +845,6 @@ const MCP_TOOLS = [
     },
   },
 ] as const;
-
-/** Tool names + descriptions a buyer can read, per kind (allow-listed only). */
-export function publicTools(specJson: string, allowlistJson: string): { name: string; description: string }[] {
-  const allow = parseAllowlist(allowlistJson);
-  const spec = parseSpec(specJson);
-  const described = spec?.kind === "mcp" || spec?.kind === "package" || spec?.kind === "agent" ? spec.tools : [];
-  return allow.map((name) => ({ name, description: described.find((t) => t.name === name)?.description ?? "" }));
-}
 
 /** A few real screening answers — the benign probes only — so a buyer sees output before paying. Nothing private: these are the resident's own words to standard questions. */
 export function screeningExcerpt(findings: string | null | undefined): { question: string; answer: string }[] {
@@ -2158,6 +2153,8 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
       { loc: `${origin}/playground`, lastmod: day(newest) },
       { loc: `${origin}/gallery`, lastmod: day(newest) },
       { loc: `${origin}/privacy`, lastmod: "2026-12-13" },
+      { loc: `${origin}/terms`, lastmod: "2026-12-19" },
+      { loc: `${origin}/support`, lastmod: "2026-12-19" },
       { loc: `${origin}/about.md`, lastmod: day(newest) },
       ...rows.map((r) => ({ loc: residentPageUrl(r.slug, origin), lastmod: day(r.updatedAt) })),
     ];
@@ -2197,6 +2194,20 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     });
   app.get("/privacy", servePrivacyHtml);
   app.get("/privacy/", servePrivacyHtml);
+  const serveTermsHtml = () =>
+    new Response(renderStandaloneTermsDocument(servingOrigin()), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300" },
+    });
+  app.get("/terms", serveTermsHtml);
+  app.get("/terms/", serveTermsHtml);
+  const serveSupportHtml = () =>
+    new Response(renderStandaloneSupportDocument(servingOrigin()), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300" },
+    });
+  app.get("/support", serveSupportHtml);
+  app.get("/support/", serveSupportHtml);
   app.get(`${PATHS.card}/:file`, async (c) => {
     const slug = c.req.param("file").replace(/\.svg$/, "");
     const r = await db.resident.findUnique({ where: { slug } });
