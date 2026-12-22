@@ -57,6 +57,8 @@ export type GatekeeperStatus = {
   control: GatekeeperControl;
   dailyCap: number;
   submittedToday: number;
+  /** Distinct bounties the gate cleared today. No code records a manual submission yet, so these count toward the cap. */
+  clearedToday: number;
   remainingToday: number;
   verifiedMerges: number;
   totalAudits: number;
@@ -76,6 +78,8 @@ export type GatekeeperAuditInput = {
   rewardLabel: string;
   submissionPack: string | null;
   verification: string[];
+  /** The cash queue's own readiness: an accepted draft with recorded executable evidence that matches a fresh, unchanged source. */
+  ready: boolean;
   channel?: SubmissionChannel;
   hasCompetingPr?: boolean;
   requiresUnacceptedCla?: boolean;
@@ -123,6 +127,16 @@ export function dailyCapForMerges(verifiedMerges: number): number {
   if (verifiedMerges >= 5) return 3;
   if (verifiedMerges >= 2) return 2;
   return 1;
+}
+
+/** Distinct bounties (other than `except`) that passed the gate on this UTC day. */
+function clearedOnDay(decisions: GatekeeperDecision[], day: string, except?: string): number {
+  return new Set(decisions.filter((d) => d.verdict === "gate-passed" && d.reviewedAt.slice(0, 10) === day && d.bountyId !== except).map((d) => d.bountyId)).size;
+}
+
+/** A Shelter acceptance note says a reviewer liked the draft; it is not executable proof. */
+function isAcceptanceNote(line: string): boolean {
+  return /^Shelter (?:owner|peer) accepted:/i.test(line.trim());
 }
 
 export function scanForLeakedSecrets(text: string): string[] {
@@ -222,11 +236,13 @@ export async function getBountyGatekeeperStatus(
     store.listDecisions(opts.limit ?? 20),
   ]);
   const dailyCap = dailyCapForMerges(verifiedMerges);
+  const clearedToday = clearedOnDay(decisions, utcDayKey(now));
   return {
     control,
     dailyCap,
     submittedToday,
-    remainingToday: Math.max(0, dailyCap - submittedToday),
+    clearedToday,
+    remainingToday: Math.max(0, dailyCap - Math.max(submittedToday, clearedToday)),
     verifiedMerges,
     totalAudits: decisions.length,
     passedCount: decisions.filter((d) => d.verdict === "gate-passed").length,
@@ -260,12 +276,15 @@ export async function runGatekeeperAudit(
 ): Promise<GatekeeperDecision> {
   const store = opts.store ?? (await defaultGatekeeperStore());
   const now = (opts.now ?? (() => new Date()))();
-  const [control, verifiedMerges, submittedToday] = await Promise.all([
+  const [control, verifiedMerges, submittedToday, decisions] = await Promise.all([
     store.getControl(),
     store.countVerifiedMerges(),
     store.countSubmittedOnDay(utcDayKey(now)),
+    store.listDecisions(200),
   ]);
   const dailyCap = dailyCapForMerges(verifiedMerges);
+  // Submissions are posted by hand and not recorded yet, so other bounties cleared today count too.
+  const usedToday = Math.max(submittedToday, clearedOnDay(decisions, utcDayKey(now), input.bountyId));
   const parsedUrl = parseGitHubTaskUrl(input.sourceUrl);
   const proposalFirst = parsedUrl ? requiresProposalBeforePr(parsedUrl.owner, parsedUrl.repo) : false;
   const channel: SubmissionChannel = input.channel ?? (proposalFirst ? "proposal-comment" : "pull-request");
@@ -284,11 +303,11 @@ export async function runGatekeeperAudit(
   // 2. Daily submission cap
   checks.push({
     id: "daily-cap",
-    ok: submittedToday < dailyCap,
+    ok: usedToday < dailyCap,
     detail:
-      submittedToday < dailyCap
-        ? `Within bounded daily cap (${submittedToday}/${dailyCap} submitted today).`
-        : `Daily external submission cap reached (${submittedToday}/${dailyCap}).`,
+      usedToday < dailyCap
+        ? `Within bounded daily cap (${usedToday}/${dailyCap} cleared or submitted today).`
+        : `Daily external submission cap reached (${usedToday}/${dailyCap} cleared or submitted today).`,
   });
 
   // 3. Valid public GitHub target & honeypot check
@@ -348,8 +367,17 @@ export async function runGatekeeperAudit(
     detail: leaked.length === 0 ? "Zero secret or token patterns detected." : `Blocked secret pattern(s): ${leaked.join(", ")}.`,
   });
 
-  // 8. Real test/compute evidence & anti-slop check
-  const hasRealEvidence = input.verification.some((v) => v.trim().length > 10 && !/no executable verification/i.test(v));
+  // 8. The cash queue must itself mark the draft ready
+  checks.push({
+    id: "owner-review-ready",
+    ok: input.ready === true,
+    detail: input.ready === true
+      ? "The cash queue marks this draft ready: accepted, with recorded evidence for this source."
+      : "The cash queue does not mark this draft ready (no accepted draft with recorded executable evidence for this source).",
+  });
+
+  // 9. Real test/compute evidence & anti-slop check. A reviewer's acceptance note is not evidence.
+  const hasRealEvidence = input.verification.some((v) => v.trim().length > 10 && !/no executable verification/i.test(v) && !isAcceptanceNote(v));
   const slopHit = SLOP_PATTERNS.find((re) => re.test(pack));
   checks.push({
     id: "executable-proof",
@@ -402,10 +430,11 @@ export async function auditQueuedExternalBounty(
       sourceOpen: item.status !== "external-source-closed",
       sourceChanged: item.sourceChanged,
       sourceFresh: fresh,
-      sourceSnapshotHash: item.sourceFetchedAt,
+      sourceSnapshotHash: item.sourceSnapshotHash,
       rewardLabel: item.rewardLabel,
       submissionPack: item.submissionPack,
       verification: item.verification,
+      ready: item.ready,
       channel: opts.channel,
     },
     opts,

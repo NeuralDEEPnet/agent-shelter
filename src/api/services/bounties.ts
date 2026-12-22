@@ -2,6 +2,7 @@ import { formatEur, MIN_CHARGE_CENTS, refundPayment } from "@neuraldeep/mpp-kit"
 import { z } from "zod";
 import { db } from "@/api/db";
 import { stripeClientForRefunds } from "@/api/mppClient";
+import { isBlockedExternalId } from "@/api/services/bounty-harvester";
 import { closeExternalBounty } from "@/api/services/bounty-refunds";
 import { fireOwnerAlert } from "@/api/services/alerts";
 import {
@@ -242,7 +243,7 @@ export async function autoFundedTodayCents(now = new Date(), tx: Pick<typeof db,
  * caller sends can change. A `posterRef` in the input is only a public URL
  * to show; it never labels the poster as anything the shelter cannot verify.
  */
-export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "agent"; posterRef?: string | null; externallyFunded?: boolean }): Promise<PostOutcome> {
+export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "agent"; posterRef?: string | null; externallyFunded?: boolean; holdForOwner?: boolean }): Promise<PostOutcome> {
   const parsed = proposalInputSchema.safeParse(raw);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
@@ -287,8 +288,10 @@ export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "a
 
   // Auto-fund small proposals (up to SHELTER_BOUNTY_AUTOFUND_MAX_CENTS, default €1) within the daily budget
   // (SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS, default €3/day) whenever the shelter treasury can cover them.
+  // holdForOwner: harvested outside tasks wait for the owner, whatever their size.
   if (
     !ctx.externallyFunded &&
+    !ctx.holdForOwner &&
     bountiesEnabled() &&
     !s.bountiesPaused &&
     env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS > 0 &&
@@ -649,7 +652,8 @@ export async function openBountiesFor(residentId: string, limit = 5): Promise<Op
     orderBy: [{ createdAt: "asc" }],
     take: Math.max(1, Math.min(10, limit)),
   });
-  return rows.map(toOpen);
+  // Tasks imported from an excluded repository never reach a resident, even if already funded.
+  return rows.filter((b) => !isBlockedExternalId(b.externalId)).map(toOpen);
 }
 
 export type ClaimOutcome = { ok: true; bounty: OpenBounty; attemptId: string } | { ok: false; reason: "paused" | "not-open" | "cap" | "already-tried" | "invalid"; detail: string };

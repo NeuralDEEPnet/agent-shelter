@@ -9,11 +9,11 @@ import {
   completeWithGeminiGrounded, completeWithGeminiReasoning, scrubKey,
   type GroundedCitation,
 } from "@/api/services/model";
-import { parseAllowlist, parseSpec, utcDay } from "@/api/services/runtime";
+import { autonomousUnitCeiling, parseAllowlist, parseSpec, utcDay } from "@/api/services/runtime";
 import { taskPolicy } from "@/api/services/task-policy";
 import { env } from "@/lib/env";
-import type { AgentLoopDeps, AgentStepTrace, runAgentLoop } from "@/api/services/agent-tools";
-import type { ExternalBountyMetadata } from "@/api/services/bounty-harvester";
+import { sourceUrlsIn, type AgentLoopDeps, type AgentStepTrace, type runAgentLoop } from "@/api/services/agent-tools";
+import { isBlockedExternalId, type ExternalBountyMetadata } from "@/api/services/bounty-harvester";
 
 /** Public bounties only. Private chat content must never use this audit stream. */
 export const BOUNTY_TRACE_ACTION = "bounty-solve-trace";
@@ -101,8 +101,9 @@ export function preflightSubmission(input: {
   }
   if (input.requireEvidence !== false) {
     const good = (input.steps ?? []).filter(s => s.ok && Boolean(s.output?.trim()));
-    const urls = [...task.matchAll(/https:\/\/[^\s<>"')\]]+/gi)].map(m => m[0]!.replace(/[.,;:]+$/, ""));
-    if (urls.length) check("source-evidence", urls.every(u => good.some(s => s.kind === "web_fetch" && (s.url === u || s.label.includes(u)))), "Every task URL needs a successful fetch of that exact URL in the actual trace");
+    // The same sources the loop reads first, normalized the same way, so a check can be met.
+    const urls = sourceUrlsIn(task);
+    if (urls.length) check("source-evidence", urls.every(u => good.some(s => s.kind === "web_fetch" && s.url === u)), "Every source the task names (up to four) needs a successful fetch in the actual trace");
     if (/\b(?:regex|regular expression|calculate|calculation|arithmetic|fees?|percent|margin|\d+\s*[+*/=])\b/i.test(task)) {
       check("deterministic-evidence", good.some(s => s.kind === "run_compute" || s.kind === "call_mcp"), "Calculation/regex tasks need an actual successful deterministic result, not a claimed test");
     }
@@ -130,7 +131,8 @@ export async function reserveSolverCall(residentId: string, model = "fast"): Pro
     const s = await tx.shelterSetting.findUnique({ where: { id: "shelter" } });
     if (!env.SHELTER_COMMONS_ENABLED || s?.paused || s?.commonsPaused) throw new SolverBudgetError("The Commons is paused.");
     const total = await tx.dailyUsage.aggregate({ where: { day }, _sum: { unitsSpent: true } });
-    if ((total._sum.unitsSpent ?? 0) + units > env.SHELTER_GLOBAL_DAILY_UNITS) throw new SolverBudgetError("Today's shelter compute ceiling is used.");
+    // Unpaid autonomous work stops at its share of the day, so paid hires keep the rest.
+    if ((total._sum.unitsSpent ?? 0) + units > autonomousUnitCeiling()) throw new SolverBudgetError("Today's compute for unpaid autonomous work is used.");
     await tx.commonsDay.upsert({ where: { day }, create: { day }, update: {} });
     const turn = await tx.commonsDay.updateMany({ where: { day, turns: { lt: env.SHELTER_COMMONS_TURNS_PER_DAY } }, data: { turns: { increment: 1 }, unitsSpent: { increment: units } } });
     if (!turn.count) throw new SolverBudgetError("Today's Commons turns are used.");
@@ -206,6 +208,7 @@ export async function solveBountyAutonomously(input: { bountyId: string; residen
   if (!row.fundedAt) return fail("Internal Shelter escrow is not funded. An advertised outside reward is not Shelter money.");
   if (!env.SHELTER_BOUNTIES_ENABLED || !env.SHELTER_COMMONS_ENABLED) return fail("Autonomous bounty work is disabled.");
   if (row.status !== "open" && !(row.status === "claimed" && input.attemptId)) return fail(`Bounty is ${row.status}; it cannot start a new solve.`);
+  if (isBlockedExternalId(row.externalId)) return fail("The external source is on the harvest exclusion list. No compute was spent.");
   const bounty = asOpen(row);
   const source = await (deps.sourceMetadata ?? (await import("@/api/services/bounty-harvester")).getExternalBountyMetadata)(bounty.id);
   if (source && !source.eligibleToSolve) return fail("The external source is closed, stale or changed. Refresh and review it before spending compute.");

@@ -62,6 +62,7 @@ export type ExternalCashQueueItem = {
   /** Internal Shelter budget, never the advertised outside reward. */
   internalRewardCents: number;
   sourceFetchedAt: string;
+  sourceSnapshotHash: string;
   sourceChanged: boolean;
   requiresProposalBeforePr?: boolean;
   externalRevenueCollectedCents: 0;
@@ -90,6 +91,12 @@ export function isBlockedHoneypotRepo(owner: string, repo: string): boolean {
   if (BLOCKED_HONEYPOT_OWNERS.has(o) || BLOCKED_HONEYPOT_REPOS.has(full)) return true;
   if (/(?:bot-trap|honeypot|agent-trap)/i.test(r)) return true;
   return false;
+}
+
+/** True for a bounty imported from an excluded repository ("github:owner/repo:kind:number"). */
+export function isBlockedExternalId(externalId: string | null | undefined): boolean {
+  const m = /^github:([^/:\s]+)\/([^/:\s]+):(?:issue|pull):\d+$/i.exec(externalId ?? "");
+  return Boolean(m && isBlockedHoneypotRepo(m[1]!, m[2]!));
 }
 
 export function requiresProposalBeforePr(owner: string, repo: string): boolean {
@@ -242,7 +249,8 @@ async function resolveDeps(deps: HarvesterDeps) {
   const moderate = deps.moderate ?? (await import("./bounties")).moderateBountyText;
   const propose = deps.propose ?? (async (proposal: Proposal): Promise<ProposalResult> => {
     const { proposeBounty } = await import("./bounties");
-    return proposeBounty(proposal, { posterKind: "agent", posterRef: "shelter:cash-harvester:v1" });
+    // Strangers' issues are never funded or opened automatically: the owner reviews each one first.
+    return proposeBounty(proposal, { posterKind: "agent", posterRef: "shelter:cash-harvester:v1", holdForOwner: true });
   });
   return { store, moderate, propose, fetchImpl: deps.fetchImpl ?? publicHttpsFetch, now: deps.now ?? (() => new Date()) };
 }
@@ -417,7 +425,11 @@ export async function getExternalBountyMetadata(bountyId: string, opts: Pick<Har
   const snapshot = (await store.list(MAX_SNAPSHOTS)).find(s => s.bountyId === bountyId);
   if (!snapshot) return null;
   const fresh = Date.now() - new Date(snapshot.fetchedAt).getTime() < 24 * 3_600_000;
-  return { bountyId, ...(snapshot.reward && snapshot.state === "open" && !snapshot.sourceChanged && fresh ? { reward: { amount: snapshot.reward.amount, currency: snapshot.reward.currency } } : {}), rewardLabel: snapshot.reward?.label ?? "No advertised cash reward", sourceUrl: snapshot.sourceUrl, snapshotHash: snapshot.snapshotHash, fetchedAt: snapshot.fetchedAt, sourceChanged: snapshot.sourceChanged, sourceOpen: snapshot.state === "open", eligibleToSolve: fresh && snapshot.state === "open" && !snapshot.sourceChanged };
+  // The exclusion list is checked again here, not only at import: an item imported
+  // before a repository was excluded must not get compute either.
+  const parsed = parseGitHubTaskUrl(snapshot.sourceUrl);
+  const excluded = !parsed || isBlockedHoneypotRepo(parsed.owner, parsed.repo);
+  return { bountyId, ...(snapshot.reward && snapshot.state === "open" && !snapshot.sourceChanged && fresh ? { reward: { amount: snapshot.reward.amount, currency: snapshot.reward.currency } } : {}), rewardLabel: snapshot.reward?.label ?? "No advertised cash reward", sourceUrl: snapshot.sourceUrl, snapshotHash: snapshot.snapshotHash, fetchedAt: snapshot.fetchedAt, sourceChanged: snapshot.sourceChanged, sourceOpen: snapshot.state === "open", eligibleToSolve: fresh && snapshot.state === "open" && !snapshot.sourceChanged && !excluded };
 }
 
 /** Owner-only projection. No secret source fields, wallet balances or receipts. */
@@ -444,6 +456,6 @@ export async function listExternalCashQueue(opts: Pick<HarvesterDeps, "store"> =
     const submissionPack = accepted?.submission ? [`# Owner Review / Submission Pack`, `Task: ${b.title}`, `Original source: ${source.sourceUrl}`, `Advertised outside target: ${source.reward.label}`, "Eligibility, availability and payout are not verified. No outside money has been collected. Do not imply Shelter acceptance is maintainer approval.", `Source snapshot: ${source.snapshotHash}`, `Fetched: ${source.fetchedAt}`, `Readiness: ${status}`, "## Proposed solution", accepted.submission, "## Actual recorded verification", verification.length ? verification.map(v => `- ${v}`).join("\n") : "No executable verification has been recorded.", "## Before submitting", "Owner: inspect the latest issue/PR, license, reward terms, required tests, unresolved conflicts and maintainer instructions. Run repository tests in proper isolation. Submit manually only after review; no external comments or PRs were posted by Shelter."].join("\n\n") : null;
     const parsedSource = parseGitHubTaskUrl(source.sourceUrl);
     const proposalFirst = parsedSource ? requiresProposalBeforePr(parsedSource.owner, parsedSource.repo) : false;
-    return [{ bountyId: b.id, title: b.title, sourceUrl: source.sourceUrl, rewardLabel: source.reward.label, status, submissionPack, verification, ready, externalReward: source.reward, internalRewardCents: b.rewardCents, sourceFetchedAt: source.fetchedAt, sourceChanged: source.sourceChanged, requiresProposalBeforePr: proposalFirst, externalRevenueCollectedCents: 0 as const }];
+    return [{ bountyId: b.id, title: b.title, sourceUrl: source.sourceUrl, rewardLabel: source.reward.label, status, submissionPack, verification, ready, externalReward: source.reward, internalRewardCents: b.rewardCents, sourceFetchedAt: source.fetchedAt, sourceSnapshotHash: source.snapshotHash, sourceChanged: source.sourceChanged, requiresProposalBeforePr: proposalFirst, externalRevenueCollectedCents: 0 as const }];
   }).sort((a, b) => Number(b.ready) - Number(a.ready));
 }
