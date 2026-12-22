@@ -1,5 +1,6 @@
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Copy, ExternalLink, Pause, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Shell } from "@/components/shelter/shell";
@@ -144,6 +145,8 @@ export function BountiesPage() {
           <a className="text-primary underline" href={href("/machine")}>MCP: list_bounties · propose_bounty</a>
         </p>
       )}
+
+      {shelter.data?.owner && <ExternalCashQueueSection onBoardChanged={() => setFilter("all")} />}
 
       <div className="mt-5 flex gap-1 overflow-x-auto border border-primary/25 bg-card/85 p-1 font-mono text-xs uppercase tracking-wider backdrop-blur-md" role="group" aria-label="Board filter">
         {FILTERS.map((f) => (
@@ -481,6 +484,334 @@ function ProposeSection({ stats: s, proposeUrl, origin, onProposed }: { stats: B
           </p>
         </div>
       </aside>
+    </section>
+  );
+}
+
+function ExternalCashQueueSection({ onBoardChanged }: { onBoardChanged: () => void }) {
+  const qc = useQueryClient();
+  const [url, setUrl] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const queueQ = useQuery({
+    queryKey: ["external-cash-queue"],
+    queryFn: () => client.getExternalCashQueue(),
+    refetchInterval: 60_000,
+  });
+
+  const gatekeeperQ = useQuery({
+    queryKey: ["bounty-gatekeeper-status"],
+    queryFn: () => client.getBountyGatekeeperStatus(),
+    refetchInterval: 60_000,
+  });
+
+  const togglePause = useMutation({
+    mutationFn: (paused: boolean) =>
+      client.setBountyGatekeeperPaused({
+        paused,
+        reason: paused ? "Paused from /bounties owner desk" : undefined,
+      }),
+    onSuccess: (res) => {
+      if (unwrap(res)) qc.invalidateQueries({ queryKey: ["bounty-gatekeeper-status"] });
+    },
+  });
+
+  const runAudit = useMutation({
+    mutationFn: (bountyId: string) => client.runBountyGatekeeperAudit({ bountyId }),
+    onSuccess: (res) => {
+      if (unwrap(res)) {
+        qc.invalidateQueries({ queryKey: ["bounty-gatekeeper-status"] });
+        qc.invalidateQueries({ queryKey: ["external-cash-queue"] });
+      }
+    },
+  });
+
+  const ingest = useMutation({
+    mutationFn: () => client.ingestExternalGitHub({ url: url.trim() }),
+    onSuccess: (res) => {
+      const data = unwrap(res);
+      if (!data || !data.ok) return;
+      toast.success(
+        data.reward
+          ? `Imported external cash target (${data.reward.label}).`
+          : "Imported public GitHub review task (no advertised cash reward verified).",
+      );
+      setUrl("");
+      qc.invalidateQueries({ queryKey: ["external-cash-queue"] });
+      qc.invalidateQueries({ queryKey: ["bounties"] });
+      onBoardChanged();
+    },
+  });
+
+  const harvest = useMutation({
+    mutationFn: () => client.harvestExternalCashNow(),
+    onSuccess: (res) => {
+      const data = unwrap(res);
+      if (!data) return;
+      toast.success(`Discovery ${data.status}: ${data.discovered} checked, ${data.imported} newly imported.`);
+      qc.invalidateQueries({ queryKey: ["external-cash-queue"] });
+      qc.invalidateQueries({ queryKey: ["bounties"] });
+      if (data.imported > 0) onBoardChanged();
+    },
+  });
+
+  const solveNow = useMutation({
+    mutationFn: (bountyId: string) => client.ownerSolveBounty({ bountyId }),
+    onSuccess: (res) => {
+      if (unwrap(res)) {
+        qc.invalidateQueries({ queryKey: ["bounties"] });
+        qc.invalidateQueries({ queryKey: ["external-cash-queue"] });
+      }
+    },
+  });
+
+  const items = queueQ.data?.ok ? queueQ.data.data.items : [];
+  const readyCount = items.filter((i) => i.ready).length;
+  const gk = gatekeeperQ.data?.ok ? gatekeeperQ.data.data : null;
+  const latestDecisionByBounty = new Map(
+    (gk?.recentDecisions ?? []).map((d) => [d.bountyId, d]),
+  );
+
+  async function copyPack(id: string, pack: string) {
+    try {
+      await navigator.clipboard.writeText(pack);
+      setCopiedId(id);
+      toast.success("Submission pack copied. Review carefully and submit manually on the original repo.");
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2500);
+    } catch {
+      toast.error("Clipboard unavailable — select and copy the pack text directly.");
+    }
+  }
+
+  return (
+    <section
+      aria-labelledby="outside-cash-heading"
+      data-testid="external-cash-queue"
+      className="mt-5 border border-primary/55 bg-card/70 p-4 font-mono sm:p-5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-primary/30 pb-3">
+        <div>
+          <p className="inline-flex items-center gap-2 text-[10px] uppercase tracking-[0.18em] text-primary">
+            <span className="h-1.5 w-1.5 bg-amber-400" aria-hidden="true" />
+            Owner queue · Read-only GitHub discovery · Manual submission only
+          </p>
+          <h2 id="outside-cash-heading" className="display mt-1 text-base font-semibold uppercase tracking-wide sm:text-lg">
+            Ready to Ship &amp; Collect (Real Outside Cash)
+          </h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            Advertised outside targets ($25+/€25+ Algora, Polar, Opire, or GitHub) stay strictly separate from internal Shelter escrow and ledger balances. Nothing is posted externally automatically.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 text-[11px] uppercase text-amber-600 dark:text-amber-300">
+            {readyCount} ready · {items.length} tracked · €0.00 collected here
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 rounded-none border-primary/45 text-xs uppercase"
+            disabled={harvest.isPending}
+            onClick={() => harvest.mutate()}
+          >
+            <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", harvest.isPending && "animate-spin")} aria-hidden="true" />
+            {harvest.isPending ? "Scanning…" : "Scan outside bounties"}
+          </Button>
+        </div>
+      </div>
+
+      {gk && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border border-primary/35 bg-background/70 px-3 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+            <span className="font-semibold uppercase tracking-wider text-foreground">
+              Autonomous Gatekeeper
+            </span>
+            <span
+              className={cn(
+                "border px-1.5 py-0.5 text-[10px] uppercase",
+                gk.control.paused
+                  ? "border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                  : "border-emerald-500/60 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
+              )}
+            >
+              {gk.control.paused ? "Paused" : "Armed"}
+            </span>
+            <span className="text-muted-foreground">
+              Cap: {gk.submittedToday}/{gk.dailyCap}/day · Audits: {gk.passedCount} passed / {gk.rejectedCount} rejected · Honeypot shield on
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-9 rounded-none border-primary/45 text-[11px] uppercase"
+            disabled={togglePause.isPending}
+            onClick={() => togglePause.mutate(!gk.control.paused)}
+          >
+            {gk.control.paused ? (
+              <>
+                <Play className="mr-1.5 h-3 w-3" aria-hidden="true" /> Resume Gatekeeper
+              </>
+            ) : (
+              <>
+                <Pause className="mr-1.5 h-3 w-3" aria-hidden="true" /> Master Pause
+              </>
+            )}
+          </Button>
+        </div>
+      )}
+
+      <form
+        className="mt-4 flex flex-col gap-2 sm:flex-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (url.trim() && !ingest.isPending) ingest.mutate();
+        }}
+      >
+        <label htmlFor="github-ingest-url" className="sr-only">
+          Public GitHub issue or pull request URL
+        </label>
+        <Input
+          id="github-ingest-url"
+          type="url"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://github.com/owner/repo/issues/123 or /pull/123"
+          maxLength={500}
+          className="h-11 flex-1 rounded-none border-primary/40 bg-background text-base md:text-base"
+        />
+        <Button type="submit" disabled={!url.trim() || ingest.isPending} className="min-h-11 rounded-none px-4 text-xs uppercase">
+          {ingest.isPending ? "Importing…" : "Import GitHub URL"}
+        </Button>
+      </form>
+
+      {queueQ.isPending ? (
+        <Skeleton className="mt-4 h-24 w-full rounded-none" />
+      ) : items.length === 0 ? (
+        <p className="mt-4 border border-border/70 bg-background/50 p-4 text-xs leading-5 text-muted-foreground">
+          No cash-attached outside bounties are queued yet. Import a public GitHub issue/PR URL above or run a read-only outside scan. Unpaid PR review tasks appear on the standard board below, never here.
+        </p>
+      ) : (
+        <ol className="mt-4 space-y-3">
+          {items.map((item) => (
+            <li
+              key={item.bountyId}
+              className={cn(
+                "border p-4",
+                item.ready ? "border-emerald-500/60 bg-emerald-500/5" : "border-primary/30 bg-background/60",
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={cn(
+                    "border px-2 py-0.5 text-[10px] uppercase tracking-wider",
+                    item.ready
+                      ? "border-emerald-500/60 text-emerald-600 dark:text-emerald-300"
+                      : "border-amber-500/50 text-amber-600 dark:text-amber-300",
+                  )}
+                >
+                  {item.ready ? "Ready for owner review" : item.status}
+                </span>
+                <span className="border border-primary/45 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                  {item.rewardLabel}
+                </span>
+                {item.requiresProposalBeforePr && (
+                  <span className="border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-[10px] uppercase text-amber-600 dark:text-amber-300">
+                    Proposal before PR
+                  </span>
+                )}
+                {latestDecisionByBounty.get(item.bountyId) && (
+                  <span
+                    className={cn(
+                      "border px-2 py-0.5 text-[10px] uppercase",
+                      latestDecisionByBounty.get(item.bountyId)?.verdict === "gate-passed"
+                        ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+                        : "border-rose-500/60 bg-rose-500/10 text-rose-600 dark:text-rose-300",
+                    )}
+                  >
+                    {latestDecisionByBounty.get(item.bountyId)?.verdict}
+                  </span>
+                )}
+                <span className="text-[11px] text-muted-foreground">
+                  Internal escrow: {euro(item.internalRewardCents)} · Outside collected: €0.00
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">{item.title}</h3>
+                <a
+                  href={item.sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center gap-1 text-xs text-primary underline underline-offset-2"
+                >
+                  Original source <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              </div>
+              {item.verification.length > 0 && (
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-[11px] leading-5 text-muted-foreground">
+                  {item.verification.map((v, idx) => (
+                    <li key={idx}>{v}</li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {item.submissionPack && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="min-h-11 rounded-none text-xs uppercase"
+                    onClick={() => void copyPack(item.bountyId, item.submissionPack!)}
+                  >
+                    {copiedId === item.bountyId ? (
+                      <>
+                        <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Copied Pack
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Copy PR / Submission Pack
+                      </>
+                    )}
+                  </Button>
+                )}
+                {item.status === "open" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 rounded-none text-xs uppercase"
+                    disabled={solveNow.isPending}
+                    onClick={() => solveNow.mutate(item.bountyId)}
+                  >
+                    <Play className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Queue autonomous solve
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 rounded-none text-xs uppercase"
+                  disabled={runAudit.isPending}
+                  onClick={() => runAudit.mutate(item.bountyId)}
+                >
+                  <ShieldCheck className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Run Gatekeeper Audit
+                </Button>
+                <a href={`#${item.bountyId}`} className="inline-flex min-h-11 items-center px-2 text-xs text-muted-foreground underline">
+                  Jump to board card
+                </a>
+              </div>
+              {item.submissionPack && (
+                <details className="mt-3 border-t border-border/70 pt-2">
+                  <summary className="cursor-pointer text-[11px] uppercase tracking-wider text-primary">
+                    Preview owner-reviewable submission pack
+                  </summary>
+                  <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap border border-border bg-card p-3 text-[11px] leading-relaxed">
+                    {item.submissionPack}
+                  </pre>
+                </details>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
     </section>
   );
 }

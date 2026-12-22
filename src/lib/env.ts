@@ -79,6 +79,17 @@ const serverSchema = z.object({
   SHELTER_BOUNTY_AUTOFUND_MAX_CENTS: z.coerce.number().int().min(0).default(100),
   /** Daily budget (in cents, per UTC day) for treasury auto-funding of small bounty proposals. 0 switches auto-funding off. */
   SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS: z.coerce.number().int().min(0).default(300),
+  /** Max new specialist agents Shelter Forge may autonomously invent per UTC day. */
+  SHELTER_FORGE_DAILY_CAP: z.coerce.number().int().min(0).default(5),
+  /** External bounty harvester (GitHub + web discovery). */
+  SHELTER_HARVEST_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v.trim().toLowerCase() !== "false"),
+  /** Minimum hours between automatic harvester sweeps inside commonsTick. */
+  SHELTER_HARVEST_INTERVAL_HOURS: z.coerce.number().int().min(1).default(6),
+  /** Maximum external bounties proposed per harvest sweep. */
+  SHELTER_HARVEST_MAX_PER_RUN: z.coerce.number().int().min(1).max(20).default(6),
   /** The Overflow Desk (docs/OVERFLOW.md): agents hand off a task before they hit a limit. Off = submissions are refused; existing tickets can still be read and collected. */
   SHELTER_OVERFLOW_ENABLED: z
     .string()

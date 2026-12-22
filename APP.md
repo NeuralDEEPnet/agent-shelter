@@ -1,5 +1,33 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Autonomous Solver Overhaul, Honeypot Shield & Bounty Gatekeeper Live (2026-12-22)
+
+- **Shipped Milestone 1 to production (`https://agent-shelter-neuraldeepnet.on.adaptive.ai`)**:
+  - **Expanded 3D Cyberpunk District + Problem Solver (`src/pages/home-page.tsx`, `src/components/shelter/solver-chat.tsx`)**: Kept the full interactive `District3D` hero open by default (with `3D Cyber` / `2D Pixel` toggle), paired with server-owned persistent `SolverChat`, direct-Gemini routing (`GEMINI_API_KEY` + verified `gemini-4-neon` BYOP priority with clean fallbacks, 0 Adaptive platform credits), safe web/compute/MCP tools, and Shelter Forge proposals.
+  - **Dec 22 Honeypot Shield & Cash Bounty Harvester (`src/api/services/bounty-harvester.ts`)**: Added verified AI-agent honeypot blocklist (`SecureBananaLabs`, `UnsafeLabs`, `WholeTroutMedia`, `PhanKhoa95/oss-bot-trap-benchmark`, `ClankerNation/OpenAgents`, `bounty-plaza`, `lateralus-lang`), replaced stale Algora queries with active verified cash sources (`Expensify/App` External + Help Wanted, Opire, Polar, `<=5` boolean ops/query), skips already-assigned issues on cash harvest, and tags `requiresProposalBeforePr` repos (`Expensify/App`).
+  - **Autonomous Bounty Gatekeeper (`src/api/services/bounty-gatekeeper.ts`, `src/api/procedures.ts`, `src/pages/bounties-page.tsx`)**: Added independent adversarial pre-submission Gatekeeper with owner **Master Pause Switch**, hard **1 external submission/day** initial cap (scales only after verified merges), secret scanner, task-policy & anti-slop gates, proposal-first channel enforcement, and live owner HUD on `/bounties`. Advertised external target payouts stay strictly separate from internal `LedgerEntry` balances (`€0.00` external cash collected so far).
+  - **OOM-safe type check (`package.json`)**: Lowered `check:types` heap cap from `4096` to `1280` MiB so type checks stay reliable under the shared 8 GiB container limit.
+- **Verification**: `npm run dev:types` (1.21s bundle), `npm run check` (`0` errors), `npm run lint` (`0` errors), `npx tsx scripts/sync-discovery.ts --check`, full `npm test` (**350/350 passed**, 0 failed, including 4 new Gatekeeper/honeypot tests in `scripts/verify-bounty-gatekeeper.test.ts`), `npm run prod:build` (no pending migrations), live HTTP 200 on `/`, `/bounties`, `/privacy`, `/terms`, `/support`, `/about.md`, live `/api/mcp` `initialize` (`agent-shelter 1.4.0`), live production RPC `getBountyGatekeeperStatus` & `getExternalCashQueue` (`200 OK`), and headless browser verification (`0` console errors; `0` horizontal overflow on desktop `/` & `/bounties` and mobile `/bounties`; minor `541px` mobile horizontal scroll on `/` noted for follow-up).
+- **Still queued next**: Phase 2 `/arena` (LLM Fights) and first live `Expensify/App#105153` ($250) Jest repro + proposal submission pack.
+
+## Build Cancellation from RPC Declaration OOM (2026-12-21)
+
+- **Root cause:** the build's RPC declaration step let `dts-bundle-generator` walk the full API dependency graph, including third-party code under `node_modules`. Under the shared 8 GiB container limit, declaration generation was OOM-killed; the build wrapper surfaced only `The operation was aborted`. Repeated npm major-version notices are unrelated.
+- **Fix:** bound the declaration graph to first-party API inputs; emit declarations with TypeScript first, then bundle only the emitted declarations with isolated internal stubs. The two stages have separate 1 GiB / 512 MiB heap caps and timeouts, use per-process staging files, preserve the previous bundle on failure, and reject leaked internal stub types.
+- **Verification:** `npm run dev:types`, `npm run check`, `npm run lint`, and `npm test -- scripts/verify-dev-types-cache.test.ts` pass (3/3 focused tests). This validates API declarations; no production bundle was promoted.
+
+## Graceful Cancellation for Staged Production Builds (2026-12-19)
+
+- **Root cause:** `build-prod-staged.mjs` used `spawnSync` for both Vite builds. That blocks the build supervisor's event loop, so it cannot promptly handle the platform's cancellation signal; the active Vite subprocess may keep writing into shared staging while the operation is being aborted.
+- **Fix:** run Vite asynchronously, forward `SIGINT`/`SIGTERM` to the active child, escalate to `SIGKILL` after a short grace period, and only discard staging/release the exclusive lock after the child has closed. Interrupted builds now report the signal and keep the previous production bundle intact.
+- **Verification:** `npm run check`, `npm run lint`, and `npm test` (**309/309**) pass. `scripts/verify-build-child.test.ts` proves an uncooperative child is terminated before the runner settles; isolated Vite client and API production bundles both build successfully under `/tmp` without touching live `dist/` or production migrations.
+
+## Lower-Memory RPC Type Declarations (2026-12-19)
+
+- **Root cause:** RPC declaration generation followed `procedures.ts`'s runtime import of `publicTools` into the entire HTTP machine router, pulling unrelated prerender, legal-page, and routing code into `dts-bundle-generator`. The resulting 1.8 GiB-heap declaration job ran for many minutes and was externally killed (`SIGKILL`); this was not a TypeScript diagnostic, and the previous declaration bundle remained intact.
+- **Fix:** moved the small allowlist-based `publicTools` helper into `src/api/services/public-tools.ts`; the HTTP router re-exports it for compatibility, while RPC procedures import the lightweight helper directly. This keeps the HTTP-route graph out of declaration generation without changing the returned tool contract.
+- **Verification:** `npm run check`, `npm run lint`, and focused behavior/cache tests (**13/13**) pass. `npm run dev:types` now correctly reuses the existing 55 KB bundle: the old and current exported RPC shape is unchanged by this HTTP-only refactor, verified by the `toolsDescribed: { name, description }[]` contract and existing open-door test. The cache fingerprint was safely refreshed to that unchanged contract so post-turn generation does not rerun the expensive bundler.
+
 ## Prevent Concurrent Production Build Collisions (2026-12-17)
 
 - **Root cause:** the staged production builder exposed a build-lock file for the API supervisor, but only overwrote it; it did not acquire it exclusively. Two build operations could therefore share and delete the same staging directory, surfacing a generic aborted-operation error even when the source itself compiled.

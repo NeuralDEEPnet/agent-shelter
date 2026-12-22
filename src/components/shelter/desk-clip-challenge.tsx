@@ -1,8 +1,13 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { ArrowRight, RotateCcw, Scan } from "lucide-react";
+import { SilentFallbackBoundary } from "@/components/error-boundary";
+import { lazyWithChunkRecovery } from "@/lib/chunk-load";
 import { deskClipBrief } from "@/lib/desk-clip";
 
-const ClipModel = lazy(() => import("./clip-model").catch(() => ({ default: () => <></> })));
+const ClipModel = lazyWithChunkRecovery(
+  () => import("./clip-model"),
+  () => null,
+);
 
 export function DeskClipChallenge({
   teamAvailable, clip, dailyLimit, onPrepare,
@@ -110,7 +115,9 @@ export function DeskClipChallenge({
           </svg>
           {stageActive && (
             <div hidden={section} className="absolute inset-0">
-              <Suspense fallback={null}><ClipModel desk={d} cord={c} reset={reset} onReady={setModelReady} /></Suspense>
+              <SilentFallbackBoundary fallback={null} onError={() => setModelReady(false)}>
+                <Suspense fallback={null}><ClipModel desk={d} cord={c} reset={reset} onReady={setModelReady} /></Suspense>
+              </SilentFallbackBoundary>
             </div>
           )}
         </>}

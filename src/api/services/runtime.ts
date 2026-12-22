@@ -5,6 +5,7 @@ import { createMcpClient, McpError, type McpFetch } from "@/api/services/mcpClie
 import { completeText, modelAvailable, ModelCallError, scrubKey, UNIT_PER_CALL, type ChatTurn } from "@/api/services/model";
 import { publicHttpsFetch } from "@/api/services/public-https";
 import { checkRemoteUrl, findInjection } from "@/api/services/security";
+import { taskPolicy } from "@/api/services/task-policy";
 import { env } from "@/lib/env";
 
 /**
@@ -230,6 +231,9 @@ export async function runTurn(
   const question = input.question.trim();
   if (!question || question.length > MAX_QUESTION_CHARS) {
     return { ok: false, reason: "invalid", detail: `The question must be 1–${MAX_QUESTION_CHARS} characters.` };
+  }
+  if (!taskPolicy(question).ok) {
+    return { ok: false, reason: "invalid", detail: "This task is outside the shelter's supported scope. Defensive implementation and functional correctness checks remain welcome." };
   }
 
   const [settings, resident] = await Promise.all([

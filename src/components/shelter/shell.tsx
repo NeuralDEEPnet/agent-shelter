@@ -214,7 +214,7 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
             <span className="inline-flex flex-wrap items-center gap-2 text-foreground">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#b45309] dark:text-[#ffc367]" aria-hidden="true" />
               <strong className="text-[#b45309] dark:text-[#ffc367]">New Year 2027 Offer · First 100:</strong>
-              <span>Dedicated €10 Top-Up → €10 Paid + €40 Neural Deep Bonus</span>
+              <span>New Year: pay €10, get €50 to spend</span>
               <span className="hidden text-muted-foreground md:inline">· Closes Jan 7, 2027</span>
             </span>
             <a
@@ -263,6 +263,14 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
             <span>·</span>
             <a href={href("/privacy")} className="underline underline-offset-2 hover:text-foreground">
               Privacy
+            </a>
+            <span>·</span>
+            <a href={href("/terms")} className="underline underline-offset-2 hover:text-foreground">
+              Terms
+            </a>
+            <span>·</span>
+            <a href={href("/support")} className="underline underline-offset-2 hover:text-foreground">
+              Support
             </a>
             <span>·</span>
             <a href="/about.md" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">

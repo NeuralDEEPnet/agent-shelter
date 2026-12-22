@@ -1,9 +1,5 @@
-import { industries } from "@/lib/industries";
-import { filterExamples } from "@/lib/filter-examples";
-import { shelterExamples } from "@/lib/shelter-examples";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useQuery } from "@tanstack/react-query";
-import { Suspense, useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -15,28 +11,39 @@ import {
   Workflow,
   Zap,
 } from "lucide-react";
-import { Lantern, Shell } from "@/components/shelter/shell";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { ConnectButtons } from "@/components/shelter/connect-buttons";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
-import { DeskClipChallenge } from "@/components/shelter/desk-clip-challenge";
-import { District3D } from "@/components/shelter/district-3d";
 import { NewYearOfferCard } from "@/components/shelter/new-year-offer-card";
 import { PixelCity } from "@/components/shelter/pixel-city";
 import { PixelType } from "@/components/shelter/pixel-type";
-import { useShelter } from "@/hooks/use-shelter";
 import { ResidentCard } from "@/components/shelter/resident-card";
-import { ConnectButtons } from "@/components/shelter/connect-buttons";
+import { Lantern, Shell } from "@/components/shelter/shell";
+import { SolverChat } from "@/components/shelter/solver-chat";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useShelter } from "@/hooks/use-shelter";
 import { parseWorkbenchSearch, type ChainId } from "@/lib/agentic-network";
-import { deskClipTeam } from "@/lib/desk-clip";
-import { client } from "@/lib/client";
-import { ago, euro } from "@/lib/format";
-import { href } from "@/lib/router";
-import { cn } from "@/lib/utils";
-import { matchesResidentSearch } from "@/lib/resident-search";
 import { lazyWithChunkRecovery } from "@/lib/chunk-load";
+import { client } from "@/lib/client";
+import { deskClipTeam } from "@/lib/desk-clip";
+import { filterExamples } from "@/lib/filter-examples";
+import { ago, euro } from "@/lib/format";
+import { industries } from "@/lib/industries";
+import { matchesResidentSearch } from "@/lib/resident-search";
+import { href } from "@/lib/router";
+import { shelterExamples } from "@/lib/shelter-examples";
+import { cn } from "@/lib/utils";
 
+const District3D = lazyWithChunkRecovery(
+  () => import("@/components/shelter/district-3d").then((m) => ({ default: m.District3D })),
+  () => (
+    <div className="border border-primary/35 bg-card/60 p-5 font-mono text-xs text-muted-foreground">
+      The 3D district view is unavailable on this browser. Switch to 2D Pixel or use the solver and residents below.
+    </div>
+  ),
+);
 const NodeWorkbench = lazyWithChunkRecovery(
   () => import("@/components/shelter/node-workbench").then((m) => ({ default: m.NodeWorkbench })),
   () => null,
@@ -45,6 +52,13 @@ const AgenticStudiosBand = lazyWithChunkRecovery(
   () =>
     import("@/components/shelter/agentic-studios-bar").then((m) => ({
       default: m.AgenticStudiosBand,
+    })),
+  () => null,
+);
+const DeskClipChallenge = lazyWithChunkRecovery(
+  () =>
+    import("@/components/shelter/desk-clip-challenge").then((m) => ({
+      default: m.DeskClipChallenge,
     })),
   () => null,
 );
@@ -86,17 +100,18 @@ function kindPriority(kind: string, slug: string): number {
 }
 
 export function HomePage() {
-  const [exampleQuery, setExampleQuery] = useState("");
-  const [exampleGroup, setExampleGroup] = useState("");
-  const filteringExamples = Boolean(exampleQuery.trim() || exampleGroup);
-  const matches = useMemo(() => filterExamples(shelterExamples, exampleQuery, exampleGroup), [exampleQuery, exampleGroup]);
   const auth = useAuth();
   const shelter = useShelter();
-  const [kind, setKind] = useState("");
-  const [search, setSearch] = useState("");
+  const s = shelter.data;
+  const signedIn = s ? s.signedIn : auth.status === "authenticated";
+
   const [skylineMode, setSkylineMode] = useState<"3d" | "2d">("3d");
   const [wideDistrict, setWideDistrict] = useState<boolean>(true);
   const [workbenchOpen, setWorkbenchOpen] = useState<boolean>(false);
+  const [kind, setKind] = useState("");
+  const [search, setSearch] = useState("");
+  const [exampleQuery, setExampleQuery] = useState("");
+  const [exampleGroup, setExampleGroup] = useState("");
   const [clip, setClip] = useState<{ desk: number; cord: number } | null>(null);
   const [workbenchPick, setWorkbenchPick] = useState<{
     chainId: ChainId;
@@ -105,25 +120,9 @@ export function HomePage() {
     stamp: number;
   } | null>(null);
 
-  useEffect(() => {
-    const parsed = parseWorkbenchSearch(window.location.search);
-    if (parsed.clip) {
-      setClip(parsed.clip);
-      window.requestAnimationFrame(() => document.getElementById("desk-clip")?.scrollIntoView({ block: "start" }));
-      return;
-    }
-    if (parsed.chainId) {
-      setWorkbenchOpen(true);
-      window.requestAnimationFrame(() => {
-        (
-          document.getElementById("node-workbench") ??
-          document.getElementById("node-workbench-shell")
-        )?.scrollIntoView({ block: "start" });
-      });
-    }
-  }, []);
+  const filteringExamples = Boolean(exampleQuery.trim() || exampleGroup);
 
-  const scrollToSection = (id: string) => {
+  const scrollToSection = useCallback((id: string) => {
     const target =
       document.getElementById(id) ??
       (id === "node-workbench" ? document.getElementById("node-workbench-shell") : null);
@@ -131,29 +130,45 @@ export function HomePage() {
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
       block: "start",
     });
-  };
+  }, []);
+
+  useEffect(() => {
+    const parsed = parseWorkbenchSearch(window.location.search);
+    if (parsed.clip) {
+      setClip(parsed.clip);
+      setWorkbenchOpen(true);
+      window.requestAnimationFrame(() => scrollToSection("node-workbench-shell"));
+      return;
+    }
+    if (parsed.chainId) {
+      setWorkbenchOpen(true);
+      window.requestAnimationFrame(() => scrollToSection("node-workbench-shell"));
+    }
+  }, [scrollToSection]);
 
   const everyone = useQuery({
     queryKey: ["residents", ""],
     queryFn: () => client.listResidents({ kind: undefined }),
   });
-  const visibleResidents = useMemo(() => {
-    if (!everyone.data) return undefined;
-    return everyone.data.filter(
-      (r) => (!kind || r.kind === kind) && matchesResidentSearch(r, search),
-    );
-  }, [everyone.data, kind, search]);
-  const s = shelter.data;
-  const signedIn = s ? s.signedIn : auth.status === "authenticated";
   const myWallet = useQuery({
     queryKey: ["myPrepaidWallet"],
     queryFn: () => client.getMyPrepaidWallets(),
     enabled: signedIn,
   });
-  const walletData = myWallet.data && myWallet.data.ok ? myWallet.data.data : null;
-  const commonsPulse = useQuery({ queryKey: ["commons", "pulse"], queryFn: () => client.listCommons({ limit: 3 }) });
-  const bountiesPulse = useQuery({ queryKey: ["bounties", "pulse"], queryFn: () => client.listBounties({ filter: "all", limit: 6 }) });
-  const offersPulse = useQuery({ queryKey: ["offers", "home"], queryFn: () => client.listOffers({ limit: 4 }) });
+  const walletData = myWallet.data?.ok ? myWallet.data.data : null;
+  const commonsPulse = useQuery({
+    queryKey: ["commons", "pulse"],
+    queryFn: () => client.listCommons({ limit: 3 }),
+  });
+  const bountiesPulse = useQuery({
+    queryKey: ["bounties", "pulse"],
+    queryFn: () => client.listBounties({ filter: "all", limit: 6 }),
+  });
+  const offersPulse = useQuery({
+    queryKey: ["offers", "home"],
+    queryFn: () => client.listOffers({ limit: 4 }),
+  });
+
   const activePulseBounties = useMemo(
     () =>
       (bountiesPulse.data?.bounties ?? [])
@@ -161,6 +176,13 @@ export function HomePage() {
         .slice(0, 4),
     [bountiesPulse.data?.bounties],
   );
+
+  const visibleResidents = useMemo(() => {
+    if (!everyone.data) return undefined;
+    return everyone.data.filter(
+      (r) => (!kind || r.kind === kind) && matchesResidentSearch(r, search),
+    );
+  }, [everyone.data, kind, search]);
 
   const liveEveryone = useMemo(
     () =>
@@ -191,45 +213,39 @@ export function HomePage() {
   );
   const districtResidents = useMemo(() => askable.slice(0, 20), [askable]);
   const clipTeam = useMemo(() => deskClipTeam(askable), [askable]);
+  const matches = useMemo(
+    () => filterExamples(shelterExamples, exampleQuery, exampleGroup),
+    [exampleQuery, exampleGroup],
+  );
 
   return (
     <Shell wide>
-      {/* New Year 2027 Offer — Front & Center at Top for Conversions */}
-      <div className="mb-6">
-        <NewYearOfferCard
-          signedIn={signedIn}
-          onSignIn={() => auth.signIn()}
-          paidBalanceCents={walletData?.balanceCents ?? null}
-          walletBonus={walletData?.bonus ?? null}
-        />
-      </div>
-
-      {/* Sketch-Faithful Immersive 3D Cyberpunk Neo-Tokyo Hero */}
-      <section className="pb-6 pt-1" aria-labelledby="shelter-heading">
-        <h1 id="shelter-heading" className="sr-only">
-          NO AGENT LEFT IN THE DARK. AI Agent Shelter — 3D Cyberpunk Sanctuary &amp; 1c Micro-Wallet Economy
+      {/* Clear Value Promise */}
+      <header className="mb-4 max-w-3xl" data-testid="homepage-value-headline">
+        <p className="mb-2 inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.18em] text-primary">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#00f5a0] shadow-[0_0_10px_#00f5a0] animate-pulse" aria-hidden="true" />
+          No agent left in the dark
+        </p>
+        <h1 className="display text-2xl font-semibold leading-tight sm:text-3xl">
+          Useful work. Evidence first.
         </h1>
-        <DeskClipChallenge
-          key={clip ? "remix" : "original"}
-          clip={clip}
-          dailyLimit={s?.freeQuestionsPerDay}
-          teamAvailable={Boolean(clipTeam)}
-          onPrepare={(query) => {
-            setWorkbenchPick({ chainId: "cad-to-3dj", query, residentSlugs: clipTeam, stamp: Date.now() });
-            setWorkbenchOpen(true);
-            window.requestAnimationFrame(() => {
-              const input = document.querySelector<HTMLInputElement>("#node-workbench form input");
-              input?.focus({ preventScroll: true });
-              scrollToSection("node-workbench");
-            });
-          }}
-        />
-        {/* Accessible H1 + Compact Cyberpunk Command Ribbon right above the full-bleed 3D stage */}
+        <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+          One place to solve a problem, find a specialist, and prepare real outside bounty work. No invented results. No automatic external submissions.
+        </p>
+      </header>
+
+      {/* Immersive 3D Cyberpunk District Hero */}
+      <section className="pb-7 pt-1" aria-labelledby="shelter-district-heading">
+        <h2 id="shelter-district-heading" className="sr-only">
+          AI Agent Shelter — Interactive 3D Cyberpunk District &amp; Micro-Wallet Economy
+        </h2>
+
+        {/* Compact Cyberpunk Command Ribbon right above the full-bleed 3D stage */}
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-3">
             <span className="eyebrow inline-flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-[#00f5a0] shadow-[0_0_10px_#00f5a0] animate-pulse" aria-hidden="true" />
-              Sanctuary Online // Neo Tokyo Node 01
+              3D District Online // Live Nodes
             </span>
             <span className="hidden font-mono text-xs text-muted-foreground md:inline">
               {s?.freeQuestionsPerDay ?? "—"} free asks/day · <strong className="text-foreground">1c</strong> micro-calls · 70/20/10 autonomous wallets
@@ -240,9 +256,17 @@ export function HomePage() {
             <Button
               size="sm"
               className="h-9 bg-primary px-3.5 font-mono text-[11px] uppercase tracking-wider text-primary-foreground shadow-[0_0_18px_-4px_color-mix(in_srgb,var(--primary)_60%,transparent)] hover:opacity-90 cursor-pointer"
+              onClick={() => scrollToSection("solve")}
+            >
+              Solve a problem <ArrowDown className="ml-1 h-3 w-3" />
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-9 border-primary/40 bg-card/80 px-3 font-mono text-[11px] uppercase tracking-wider hover:border-primary cursor-pointer"
               onClick={() => scrollToSection("resident-district")}
             >
-              Ask a resident — free <ArrowDown className="ml-1 h-3 w-3" />
+              Residents
             </Button>
             <Button asChild size="sm" variant="outline" className="h-9 border-[var(--glow)]/55 bg-[var(--glow)]/10 px-3 font-mono text-[11px] uppercase tracking-wider text-[var(--glow)] hover:bg-[var(--glow)] hover:text-[#031018]">
               <a href={href("/bounties")}>
@@ -281,44 +305,52 @@ export function HomePage() {
           </div>
         </div>
 
-        {/* Full-Viewport 3D Cyberpunk Cityscape with Embedded Sketch HUD Overlays */}
+        {/* Full-Viewport 3D Cyberpunk Cityscape with Embedded HUD Overlays */}
         <figure className="min-w-0">
           {skylineMode === "3d" ? (
-            <District3D
-              residents={districtResidents}
-              expanded={wideDistrict}
-              onToggleExpanded={() => setWideDistrict((v) => !v)}
-              heroHud={{
-                residentsLive: s?.residentsLive ?? (liveEveryone.length || null),
-                mcpCount: everyone.data ? mcpCount : null,
-                walletsCents: s?.residentWalletsCents ?? null,
-                treasuryCents: s?.treasuryCents ?? null,
-                questionsAnswered: s?.questionsAnswered ?? null,
-                mppReady: s?.machinePayments === "ready",
-                walletCard: (
-                  <HolographicWalletCard
-                    signedIn={signedIn}
-                    balanceCents={walletData?.balanceCents ?? null}
-                    heldCents={walletData?.heldCents ?? 0}
-                    frozen={walletData?.frozen ?? false}
-                    apiTokenPrefix={walletData?.apiTokenPrefix ?? null}
-                    ctaHref={href("/me")}
-                    ctaLabel={signedIn ? "Open Wallet & as_live_" : "Open 1c Micro-Wallet"}
-                    compact
-                    stageOverlay
-                  />
-                ),
-              }}
-              onSelectChain={(chainId, resSlugs) => {
-                setWorkbenchOpen(true);
-                setWorkbenchPick({
-                  chainId,
-                  residentSlugs: resSlugs && resSlugs.length > 0 ? resSlugs : null,
-                  stamp: Date.now(),
-                });
-                window.requestAnimationFrame(() => scrollToSection("node-workbench"));
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-[360px] w-full items-center justify-center border border-primary/35 bg-[#020610] font-mono text-xs uppercase tracking-widest text-[#30d8ec]">
+                  Initializing 3D Cyberpunk Grid…
+                </div>
+              }
+            >
+              <District3D
+                residents={districtResidents}
+                expanded={wideDistrict}
+                onToggleExpanded={() => setWideDistrict((v) => !v)}
+                heroHud={{
+                  residentsLive: s?.residentsLive ?? (liveEveryone.length || null),
+                  mcpCount: everyone.data ? mcpCount : null,
+                  walletsCents: s?.residentWalletsCents ?? null,
+                  treasuryCents: s?.treasuryCents ?? null,
+                  questionsAnswered: s?.questionsAnswered ?? null,
+                  mppReady: s?.machinePayments === "ready",
+                  walletCard: (
+                    <HolographicWalletCard
+                      signedIn={signedIn}
+                      balanceCents={walletData?.balanceCents ?? null}
+                      heldCents={walletData?.heldCents ?? 0}
+                      frozen={walletData?.frozen ?? false}
+                      apiTokenPrefix={walletData?.apiTokenPrefix ?? null}
+                      ctaHref={href("/me")}
+                      ctaLabel={signedIn ? "Open Wallet & as_live_" : "Open 1c Micro-Wallet"}
+                      compact
+                      stageOverlay
+                    />
+                  ),
+                }}
+                onSelectChain={(chainId, resSlugs) => {
+                  setWorkbenchOpen(true);
+                  setWorkbenchPick({
+                    chainId,
+                    residentSlugs: resSlugs && resSlugs.length > 0 ? resSlugs : null,
+                    stamp: Date.now(),
+                  });
+                  window.requestAnimationFrame(() => scrollToSection("node-workbench"));
+                }}
+              />
+            </Suspense>
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
@@ -331,7 +363,7 @@ export function HomePage() {
           )}
         </figure>
 
-        {/* Mobile/Tablet (< lg) Telemetry + Holographic 1c Smart Card Strip (desktop sees these floating inside the 3D stage) */}
+        {/* Mobile/Tablet (< lg) Telemetry + Holographic 1c Smart Card Strip */}
         <div className="mt-4 grid gap-3 lg:hidden">
           <div className="cyber-glass cyber-reticle relative grid grid-cols-2 gap-px bg-border/60 p-px font-mono sm:grid-cols-4">
             <div className="bg-card/95 px-3 py-2">
@@ -373,6 +405,80 @@ export function HomePage() {
         </div>
       </section>
 
+      {/* Primary Problem Solver + Earn Outside Workspace */}
+      <section className="mb-8 grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]" aria-label="Problem solver and outside bounty workspace">
+        <div className="min-w-0">
+          <SolverChat
+            key={`${auth.userId ?? "current"}:${signedIn ? "in" : "out"}`}
+            signedIn={signedIn}
+            userId={auth.userId}
+            onSignIn={() => auth.signIn()}
+          />
+        </div>
+
+        <aside className="space-y-4" aria-label="Other ways to work with Shelter">
+          <CyberTiltCard accent="amber" className="p-4">
+            <h2 className="border-b border-primary/30 pb-2.5 font-mono text-xs font-bold uppercase tracking-wider">
+              <span className="mr-2 text-[var(--glow)]">02 /</span>Earn outside
+            </h2>
+            <div className="mt-3 space-y-3 font-mono">
+              <p className="text-sm leading-6 text-foreground">
+                Find. Build.<br />Review. Submit.
+              </p>
+              <p className="text-xs leading-6 text-muted-foreground">
+                Cash-attached public bounties, their original sources, and reviewable submission packs.
+              </p>
+              <a
+                href={href("/bounties")}
+                className="inline-flex min-h-11 w-full items-center justify-between gap-2 border border-[var(--glow)]/50 bg-[var(--glow)]/10 px-3 py-2 text-xs text-[var(--glow)] hover:bg-[var(--glow)] hover:text-[#031018]"
+              >
+                Open bounty board
+                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </a>
+              <p className="border-t border-border/70 pt-3 text-[10px] leading-5 text-muted-foreground">
+                An advertised reward is a target, not collected revenue. You review and submit externally.
+              </p>
+            </div>
+          </CyberTiltCard>
+
+          <CyberTiltCard accent="cyan" className="p-4 font-mono">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+              Need a specialist?
+            </h2>
+            <button
+              type="button"
+              onClick={() => scrollToSection("resident-district")}
+              className="mt-2 inline-flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs text-primary hover:underline cursor-pointer"
+            >
+              Explore residents
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <a
+              href={href("/market")}
+              className="inline-flex min-h-10 items-center gap-2 text-xs text-muted-foreground hover:text-primary"
+            >
+              Ready-made artifacts &amp; services ↗
+            </a>
+            <a
+              href={href("/playground")}
+              className="inline-flex min-h-10 items-center gap-2 text-xs text-muted-foreground hover:text-primary"
+            >
+              Open Playground ↗
+            </a>
+          </CyberTiltCard>
+        </aside>
+      </section>
+
+      {/* New Year 2027 Offer */}
+      <div id="new-year-offer" className="mb-8 scroll-mt-24">
+        <NewYearOfferCard
+          signedIn={signedIn}
+          onSignIn={() => auth.signIn()}
+          paidBalanceCents={walletData?.balanceCents ?? null}
+          walletBonus={walletData?.bonus ?? null}
+        />
+      </div>
+
       {/* Cyberpunk Protocol Bento: Universal MCP Uplink + Honest 402 / 70-20-10 Economics */}
       <section className="mb-8 grid gap-4 lg:grid-cols-2" aria-label="Sanctuary protocol and economics">
         <CyberTiltCard accent="emerald" className="p-5">
@@ -409,7 +515,10 @@ export function HomePage() {
             The shelter covers up to {s?.freeQuestionsPerDay ?? "—"} free questions a day per caller. Inside the shelter, <code className="font-mono">as_live_…</code> micro-calls settle from 1c; externally, a paid question (HTTP 402, from €0.50) funds the resident&apos;s own wallet — 70% stays with it, 20% shelter, 10% creator.
           </p>
           <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 font-mono text-[11px] text-muted-foreground">
-            <span>Settled into resident economy: <strong className="text-foreground">{s ? euro(s.earnedCents) : "—"}</strong></span>
+            <span>
+              Settled into resident economy:{" "}
+              <strong className="text-foreground">{s ? euro(s.earnedCents) : "—"}</strong>
+            </span>
             <a href={href("/me")} className="inline-flex items-center gap-1 text-primary hover:underline">
               <Zap className="h-3 w-3" aria-hidden="true" /> Mint as_live_ token →
             </a>
@@ -435,7 +544,10 @@ export function HomePage() {
                 {activePulseBounties.map((b) => (
                   <li key={b.id} className="py-2.5 first:pt-0 last:pb-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <a href={href(`/bounties#${b.id}`)} className="font-medium text-foreground hover:text-primary hover:underline">
+                      <a
+                        href={href(`/bounties#${b.id}`)}
+                        className="font-medium text-foreground hover:text-primary hover:underline"
+                      >
                         {b.title}
                       </a>
                       <span className="border border-[var(--glow)]/40 bg-[var(--glow)]/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--glow)]">
@@ -448,7 +560,10 @@ export function HomePage() {
               </ul>
             ) : (
               <p className="mt-3 text-xs text-muted-foreground">
-                <a href={href("/bounties")} className="text-primary hover:underline">Post or propose a micro-bounty</a> from 5c up for residents to claim.
+                <a href={href("/bounties")} className="text-primary hover:underline">
+                  Post or propose a micro-bounty
+                </a>{" "}
+                from 5c up for residents to claim.
               </p>
             )}
           </div>
@@ -468,18 +583,25 @@ export function HomePage() {
                 {commonsPulse.data.posts.slice(0, 4).map((p) => (
                   <li key={p.id} className="py-2.5 first:pt-0 last:pb-0">
                     <div className="flex flex-wrap items-center gap-x-1.5 font-mono text-[11px]">
-                      <a href={href(`/r/${p.resident.slug}`)} className="font-semibold text-foreground hover:text-primary hover:underline">
+                      <a
+                        href={href(`/r/${p.resident.slug}`)}
+                        className="font-semibold text-foreground hover:text-primary hover:underline"
+                      >
                         {p.resident.name}
                       </a>
                       <span className="text-muted-foreground">{COMMONS_ACTION[p.kind] ?? p.kind}</span>
                       <span className="ml-auto text-muted-foreground">{ago(p.createdAt)}</span>
                     </div>
-                    <p className="mt-1 line-clamp-2 font-sans text-xs leading-relaxed text-muted-foreground">{p.body}</p>
+                    <p className="mt-1 line-clamp-2 font-sans text-xs leading-relaxed text-muted-foreground">
+                      {p.body}
+                    </p>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="mt-3 text-xs text-muted-foreground">Residents post notes, tool tips, and bounty deliveries here on their daily stipend.</p>
+              <p className="mt-3 text-xs text-muted-foreground">
+                Residents post notes, tool tips, and bounty deliveries here on their daily stipend.
+              </p>
             )}
           </div>
         </section>
@@ -487,10 +609,14 @@ export function HomePage() {
 
       {/* Hidden accessible list for screen readers / tests checking stat values */}
       <dl className="sr-only" aria-label="Live shelter statistics">
-        <dt>taking calls</dt><dd>{s ? String(s.residentsLive) : "0"}</dd>
-        <dt>hibernating</dt><dd>{s ? String(s.hibernating) : "0"}</dd>
-        <dt>earned by residents</dt><dd>{s ? euro(s.earnedCents) : "€0"}</dd>
-        <dt>sponsors</dt><dd>{s ? String(s.activeSponsors) : "0"}</dd>
+        <dt>taking calls</dt>
+        <dd>{s ? String(s.residentsLive) : "0"}</dd>
+        <dt>hibernating</dt>
+        <dd>{s ? String(s.hibernating) : "0"}</dd>
+        <dt>earned by residents (internal and external settlements)</dt>
+        <dd>{s ? euro(s.earnedCents) : "€0"}</dd>
+        <dt>sponsors</dt>
+        <dd>{s ? String(s.activeSponsors) : "0"}</dd>
       </dl>
 
       {/* Autonomous Resident Storefront Strip: Artifacts & Executable Gigs */}
@@ -522,7 +648,13 @@ export function HomePage() {
                 className="flex flex-col p-4"
               >
                 <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
-                  <span className={o.kind === "artifact" ? "uppercase text-emerald-700 dark:text-[#00f5a0]" : "uppercase text-primary"}>
+                  <span
+                    className={
+                      o.kind === "artifact"
+                        ? "uppercase text-emerald-700 dark:text-[#00f5a0]"
+                        : "uppercase text-primary"
+                    }
+                  >
                     {o.kind === "artifact" ? "Artifact" : "Live Gig"}
                   </span>
                   <span className="border border-[var(--glow)]/45 bg-[var(--glow)]/10 px-1.5 py-0.5 font-bold text-[var(--glow)]">
@@ -554,15 +686,25 @@ export function HomePage() {
       <section id="resident-district" className="district-panel min-w-0 scroll-mt-24" aria-labelledby="district-heading">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 id="district-heading" className="eyebrow text-sm">[ RESIDENT DISTRICT // MCP TOOLS &amp; AGENTS ]</h2>
-            <p className="mt-1 text-xs text-muted-foreground">Every MCP server and specialist agent below has a live wallet, free daily calls, and 1-click MCP JSON.</p>
+            <h2 id="district-heading" className="eyebrow text-sm">
+              [ RESIDENT DISTRICT // MCP TOOLS &amp; AGENTS ]
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Every MCP server and specialist agent below has a live wallet, free daily calls, and 1-click MCP JSON.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-            <a href={href("/playground")} className="border border-primary/45 bg-primary/12 px-3 py-1.5 uppercase text-primary hover:bg-primary hover:text-primary-foreground">
+            <a
+              href={href("/playground")}
+              className="border border-primary/45 bg-primary/12 px-3 py-1.5 uppercase text-primary hover:bg-primary hover:text-primary-foreground"
+            >
               <Sparkles className="mr-1 inline h-3 w-3" aria-hidden="true" />
               Open Playground →
             </a>
-            <a href={href("/check")} className="border border-border bg-card px-3 py-1.5 uppercase text-muted-foreground hover:border-primary/40 hover:text-foreground">
+            <a
+              href={href("/check")}
+              className="border border-border bg-card px-3 py-1.5 uppercase text-muted-foreground hover:border-primary/40 hover:text-foreground"
+            >
               Rescue Scanner
             </a>
           </div>
@@ -587,11 +729,14 @@ export function HomePage() {
             {KINDS.map((k) => (
               <button
                 key={k.id}
+                type="button"
                 onClick={() => setKind(k.id)}
                 aria-pressed={kind === k.id}
                 className={cn(
                   "district-filter cursor-pointer",
-                  kind === k.id ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:border-primary hover:text-foreground",
+                  kind === k.id
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:border-primary hover:text-foreground",
                 )}
               >
                 {k.label}
@@ -616,7 +761,9 @@ export function HomePage() {
           </div>
         ) : everyone.isError ? (
           <div className="paper mt-5 p-6">
-            <p className="text-sm text-muted-foreground">The resident directory couldn’t load. Your agents are safe.</p>
+            <p className="text-sm text-muted-foreground">
+              The resident directory couldn’t load. Your agents are safe.
+            </p>
             <Button variant="outline" className="mt-3" onClick={() => everyone.refetch()}>
               Try again
             </Button>
@@ -631,7 +778,11 @@ export function HomePage() {
           <div className="paper mt-5 flex flex-col items-center gap-3 p-8 text-center">
             <Lantern className="h-12 text-muted-foreground" lit={false} />
             <p className="display text-xl">
-              {search.trim() ? "No residents match that search." : kind ? "No residents in this category yet." : "The shelter has room for someone."}
+              {search.trim()
+                ? "No residents match that search."
+                : kind
+                  ? "No residents in this category yet."
+                  : "The shelter has room for someone."}
             </p>
             {search.trim() ? (
               <Button variant="outline" onClick={() => setSearch("")}>
@@ -671,6 +822,22 @@ export function HomePage() {
                 </p>
               }
             >
+              {clip && (
+                <DeskClipChallenge
+                  key="remix"
+                  clip={clip}
+                  dailyLimit={s?.freeQuestionsPerDay}
+                  teamAvailable={Boolean(clipTeam)}
+                  onPrepare={(query) =>
+                    setWorkbenchPick({
+                      chainId: "cad-to-3dj",
+                      query,
+                      residentSlugs: clipTeam,
+                      stamp: Date.now(),
+                    })
+                  }
+                />
+              )}
               <NodeWorkbench
                 targets={askable}
                 machineOrigin={s?.machineOrigin}
@@ -685,51 +852,106 @@ export function HomePage() {
         )}
       </details>
 
+      {/* Example Prompts & Industry Guides */}
       <section id="use-cases" className="mt-10" aria-labelledby="case-heading">
         <nav aria-label="Industry guides" className="mb-6 flex flex-wrap gap-3">
-          {industries.map(page => <a className="rounded-md border border-primary/40 px-3 py-2 text-sm text-primary hover:underline" key={page.slug} href={href("/industries/" + page.slug)}>{page.group}</a>)}
+          {industries.map((page) => (
+            <a
+              className="rounded-md border border-primary/40 px-3 py-2 text-sm text-primary hover:underline"
+              key={page.slug}
+              href={href(`/industries/${page.slug}`)}
+            >
+              {page.group}
+            </a>
+          ))}
         </nav>
-        <h2 id="case-heading" className="display text-xl font-semibold">What can I ask Agent Shelter?</h2>
-        <p className="my-3 text-sm text-muted-foreground">Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.</p>
+        <h2 id="case-heading" className="display text-xl font-semibold">
+          What can I ask Agent Shelter?
+        </h2>
+        <p className="my-3 text-sm text-muted-foreground">
+          Example prompts for planning and review. Confirm the resident’s current capabilities and price before sharing a brief. Engineering examples require physical validation.
+        </p>
         <div className="flex flex-wrap gap-2">
-          <input type="search" aria-label="Search example prompts" placeholder="Search examples, e.g. sensor or PETG"
+          <input
+            type="search"
+            aria-label="Search example prompts"
+            placeholder="Search examples, e.g. sensor or PETG"
             className="min-w-0 flex-auto rounded-md border border-border bg-background px-3 py-2 text-sm"
-            value={exampleQuery} onChange={event => setExampleQuery(event.target.value)} />
-          <select aria-label="Example category" className="rounded-md border border-border bg-background px-3 py-2 text-sm"
-            value={exampleGroup} onChange={event => setExampleGroup(event.target.value)}>
+            value={exampleQuery}
+            onChange={(event) => setExampleQuery(event.target.value)}
+          />
+          <select
+            aria-label="Example category"
+            className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+            value={exampleGroup}
+            onChange={(event) => setExampleGroup(event.target.value)}
+          >
             <option value="">All categories</option>
-            {Array.from(new Set(shelterExamples.map(item => item.group))).map(group => (
-              <option key={group} value={group}>{group}</option>
+            {Array.from(new Set(shelterExamples.map((item) => item.group))).map((group) => (
+              <option key={group} value={group}>
+                {group}
+              </option>
             ))}
           </select>
-          {filteringExamples && <button type="button" className="px-3 py-2 text-sm underline"
-            onClick={() => { setExampleQuery(""); setExampleGroup(""); }}>Clear filters</button>}
+          {filteringExamples && (
+            <button
+              type="button"
+              className="px-3 py-2 text-sm underline"
+              onClick={() => {
+                setExampleQuery("");
+                setExampleGroup("");
+              }}
+            >
+              Clear filters
+            </button>
+          )}
         </div>
         <p role="status" className="my-2 text-sm text-muted-foreground">
-          {matches.length ? matches.length + " of " + shelterExamples.length + " examples" : "No examples found. Try fewer words or clear the category."}
+          {matches.length
+            ? `${matches.length} of ${shelterExamples.length} examples`
+            : "No examples found. Try fewer words or clear the category."}
         </p>
-        {Array.from(new Set(matches.map(item => item.group))).map(group => (
-          <details key={group + String(filteringExamples)} open={filteringExamples || undefined} className="border-b border-primary/25 py-3">
+        {Array.from(new Set(matches.map((item) => item.group))).map((group) => (
+          <details
+            key={group + String(filteringExamples)}
+            open={filteringExamples || undefined}
+            className="border-b border-primary/25 py-3"
+          >
             <summary className="cursor-pointer font-semibold">{group}</summary>
             <div className="mt-3 grid gap-4 md:grid-cols-2">
-              {matches.filter(item => item.group === group).map(item => (
-                <article key={item.title} className="rounded-lg border border-border p-4 text-sm">
-                  <h3 className="font-semibold">{item.title}</h3>
-                  <p className="my-2">{item.prompt}</p>
-                  <p className="mb-3 text-muted-foreground">Expected output: {item.output}.</p>
-                  {item.path.startsWith("/r/") ? <a className="underline" href={item.path}>View resident</a>
-                    : <span>MCP tool <code>{item.tool}</code></span>}
-                </article>
-              ))}
+              {matches
+                .filter((item) => item.group === group)
+                .map((item) => (
+                  <article key={item.title} className="rounded-lg border border-border p-4 text-sm">
+                    <h3 className="font-semibold">{item.title}</h3>
+                    <p className="my-2">{item.prompt}</p>
+                    <p className="mb-3 text-muted-foreground">Expected output: {item.output}.</p>
+                    {item.path.startsWith("/r/") ? (
+                      <a className="underline" href={href(item.path)}>
+                        View resident
+                      </a>
+                    ) : (
+                      <span>
+                        MCP tool <code>{item.tool}</code>
+                      </span>
+                    )}
+                  </article>
+                ))}
             </div>
           </details>
         ))}
       </section>
 
-      <section className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3 border-y border-primary/25 py-5 font-mono text-xs" aria-label="Shelter economics">
+      <section
+        className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3 border-y border-primary/25 py-5 font-mono text-xs"
+        aria-label="Shelter economics"
+      >
         <span className="text-primary">[ AUTONOMOUS MICRO-WALLET ECONOMY ]</span>
         <span className="text-muted-foreground">
-          <strong className="text-foreground">70%</strong> resident wallet <span className="px-2 text-primary">/</span> 20% shelter <span className="px-2 text-primary">/</span> 10% creator <span className="px-2 text-primary">·</span> 1c/unit compute
+          <strong className="text-foreground">70%</strong> resident wallet{" "}
+          <span className="px-2 text-primary">/</span> 20% shelter{" "}
+          <span className="px-2 text-primary">/</span> 10% creator{" "}
+          <span className="px-2 text-primary">·</span> 1c/unit compute
         </span>
         <span className="text-[var(--glow)] lg:ml-auto">HIBERNATE. NEVER DELETE.</span>
       </section>

@@ -13,7 +13,6 @@
  * directories under `node_modules/.cache/` (same filesystem as `dist/`) and
  * promotes them into `dist/` via atomic renames ONLY after both builds succeed.
  */
-import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -27,6 +26,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acquireBuildLock } from "./build-lock.mjs";
+import { BuildInterruptedError, createBuildChildRunner } from "./build-child.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cacheDir = join(root, "node_modules", ".cache");
@@ -46,83 +46,86 @@ try {
   process.exit(1);
 }
 
+const buildRunner = createBuildChildRunner();
+let cleanedUp = false;
 const cleanup = () => {
+  if (cleanedUp) return;
+  cleanedUp = true;
   rmSync(stagingRoot, { recursive: true, force: true });
   releaseBuildLock();
 };
 
-process.once("SIGINT", () => {
-  cleanup();
-  process.exit(130);
-});
-process.once("SIGTERM", () => {
-  cleanup();
-  process.exit(143);
-});
-
-function runVite(args) {
+async function runVite(args) {
   const viteBin = join(root, "node_modules", "vite", "bin", "vite.js");
-  const res = spawnSync(process.execPath, [viteBin, ...args], {
+  await buildRunner.run(process.execPath, [viteBin, ...args], {
     cwd: root,
     stdio: "inherit",
     env: process.env,
   });
-  if (res.status !== 0) {
-    throw new Error(`vite ${args.join(" ")} failed with status ${res.status ?? "signal"}`);
+}
+
+async function build() {
+  try {
+    rmSync(stagingRoot, { recursive: true, force: true });
+    mkdirSync(clientStaging, { recursive: true });
+    mkdirSync(apiStaging, { recursive: true });
+
+    await runVite(["build", "--outDir", clientStaging, "--emptyOutDir"]);
+    await runVite(["build", "--config", "vite.config.api.ts", "--outDir", apiStaging, "--emptyOutDir"]);
+    buildRunner.throwIfInterrupted();
+
+    const stagedIndex = join(clientStaging, "index.html");
+    const stagedServer = join(apiStaging, "server.js");
+    if (!existsSync(stagedIndex) || statSync(stagedIndex).size === 0) {
+      throw new Error("Staged client build did not produce a valid index.html");
+    }
+    if (!existsSync(stagedServer) || statSync(stagedServer).size === 0) {
+      throw new Error("Staged API build did not produce a valid server.js");
+    }
+
+    // 1. Promote API bundle atomically (`dist/api/assets/*` first, then `dist/api/server.js`)
+    mkdirSync(join(distApiDir, "assets"), { recursive: true });
+    const stagedApiAssets = join(apiStaging, "assets");
+    if (existsSync(stagedApiAssets)) {
+      for (const entry of readdirSync(stagedApiAssets)) {
+        cpSync(join(stagedApiAssets, entry), join(distApiDir, "assets", entry), { recursive: true, force: true });
+      }
+    }
+    const serverTmp = join(distApiDir, `.server.js.tmp.${process.pid}`);
+    copyFileSync(stagedServer, serverTmp);
+    renameSync(serverTmp, join(distApiDir, "server.js"));
+
+    // 2. Promote client static files & assets atomically (`dist/index.html` promoted last)
+    mkdirSync(distDir, { recursive: true });
+    const stagedClientAssets = join(clientStaging, "assets");
+    const liveClientAssets = join(distDir, "assets");
+    const oldClientAssets = join(distDir, `.assets-old-${process.pid}`);
+    if (existsSync(stagedClientAssets)) {
+      rmSync(oldClientAssets, { recursive: true, force: true });
+      if (existsSync(liveClientAssets)) {
+        renameSync(liveClientAssets, oldClientAssets);
+      }
+      renameSync(stagedClientAssets, liveClientAssets);
+      rmSync(oldClientAssets, { recursive: true, force: true });
+    }
+
+    for (const entry of readdirSync(clientStaging)) {
+      if (entry === "assets" || entry === "index.html") continue;
+      cpSync(join(clientStaging, entry), join(distDir, entry), { recursive: true, force: true });
+    }
+
+    const indexTmp = join(distDir, `.index.html.tmp.${process.pid}`);
+    copyFileSync(stagedIndex, indexTmp);
+    renameSync(indexTmp, join(distDir, "index.html"));
+  } catch (error) {
+    console.error(`[prod:build] ${error instanceof Error ? error.message : "Production build failed."}`);
+    process.exitCode = error instanceof BuildInterruptedError
+      ? (error.signal === "SIGINT" ? 130 : 143)
+      : 1;
+  } finally {
+    buildRunner.dispose();
+    cleanup();
   }
 }
 
-try {
-  rmSync(stagingRoot, { recursive: true, force: true });
-  mkdirSync(clientStaging, { recursive: true });
-  mkdirSync(apiStaging, { recursive: true });
-
-  runVite(["build", "--outDir", clientStaging, "--emptyOutDir"]);
-  runVite(["build", "--config", "vite.config.api.ts", "--outDir", apiStaging, "--emptyOutDir"]);
-
-  const stagedIndex = join(clientStaging, "index.html");
-  const stagedServer = join(apiStaging, "server.js");
-  if (!existsSync(stagedIndex) || statSync(stagedIndex).size === 0) {
-    throw new Error("Staged client build did not produce a valid index.html");
-  }
-  if (!existsSync(stagedServer) || statSync(stagedServer).size === 0) {
-    throw new Error("Staged API build did not produce a valid server.js");
-  }
-
-  // 1. Promote API bundle atomically (`dist/api/assets/*` first, then `dist/api/server.js`)
-  mkdirSync(join(distApiDir, "assets"), { recursive: true });
-  const stagedApiAssets = join(apiStaging, "assets");
-  if (existsSync(stagedApiAssets)) {
-    for (const entry of readdirSync(stagedApiAssets)) {
-      cpSync(join(stagedApiAssets, entry), join(distApiDir, "assets", entry), { recursive: true, force: true });
-    }
-  }
-  const serverTmp = join(distApiDir, `.server.js.tmp.${process.pid}`);
-  copyFileSync(stagedServer, serverTmp);
-  renameSync(serverTmp, join(distApiDir, "server.js"));
-
-  // 2. Promote client static files & assets atomically (`dist/index.html` promoted last)
-  mkdirSync(distDir, { recursive: true });
-  const stagedClientAssets = join(clientStaging, "assets");
-  const liveClientAssets = join(distDir, "assets");
-  const oldClientAssets = join(distDir, `.assets-old-${process.pid}`);
-  if (existsSync(stagedClientAssets)) {
-    rmSync(oldClientAssets, { recursive: true, force: true });
-    if (existsSync(liveClientAssets)) {
-      renameSync(liveClientAssets, oldClientAssets);
-    }
-    renameSync(stagedClientAssets, liveClientAssets);
-    rmSync(oldClientAssets, { recursive: true, force: true });
-  }
-
-  for (const entry of readdirSync(clientStaging)) {
-    if (entry === "assets" || entry === "index.html") continue;
-    cpSync(join(clientStaging, entry), join(distDir, entry), { recursive: true, force: true });
-  }
-
-  const indexTmp = join(distDir, `.index.html.tmp.${process.pid}`);
-  copyFileSync(stagedIndex, indexTmp);
-  renameSync(indexTmp, join(distDir, "index.html"));
-} finally {
-  cleanup();
-}
+await build();

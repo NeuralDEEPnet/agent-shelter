@@ -116,3 +116,40 @@ export class RootErrorBoundary extends React.Component<
     return this.props.children;
   }
 }
+
+type SilentFallbackBoundaryProps = {
+  fallback: ReactNode;
+  onError?: () => void;
+  children: ReactNode;
+};
+
+type SilentFallbackBoundaryState = {
+  failed: boolean;
+};
+
+/**
+ * Isolates non-critical decorative widgets (such as 3D WebGL hero viewports) so
+ * any lazy-load or runtime failure falls back quietly to their 2D/SVG artwork
+ * instead of escalating to the page-wide root error boundary.
+ */
+export class SilentFallbackBoundary extends React.Component<
+  SilentFallbackBoundaryProps,
+  SilentFallbackBoundaryState
+> {
+  state: SilentFallbackBoundaryState = { failed: false };
+
+  static getDerivedStateFromError(): SilentFallbackBoundaryState {
+    return { failed: true };
+  }
+
+  componentDidCatch() {
+    this.props.onError?.();
+  }
+
+  render() {
+    if (this.state.failed) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}

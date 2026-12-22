@@ -35,21 +35,42 @@ export function safeSessionRemove(key: string): void {
 const CSS_PRELOAD_RE = /Unable to preload CSS for ([^\s]+)/i;
 const BENIGN_RESIZE_OBSERVER_RE =
   /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i;
+const EXTERNAL_CANVAS_CONTEXT_RE =
+  /null is not an object \(evaluating ['"]context\.getImageData['"]\)/i;
 
-export function isBenignResizeObserverError(value: unknown): boolean {
-  if (!value) return false;
-  if (typeof value === "string") return BENIGN_RESIZE_OBSERVER_RE.test(value);
-  if (value instanceof Error) return BENIGN_RESIZE_OBSERVER_RE.test(value.message);
+function extractErrorMessage(value: unknown): string {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (value instanceof Error) return value.message;
   if (typeof value === "object") {
     const record = value as { message?: unknown; error?: unknown };
-    if (typeof record.message === "string" && BENIGN_RESIZE_OBSERVER_RE.test(record.message)) {
-      return true;
+    if (typeof record.message === "string" && record.message) {
+      return record.message;
     }
-    if (record.error && isBenignResizeObserverError(record.error)) {
-      return true;
+    if (record.error) {
+      return extractErrorMessage(record.error);
     }
   }
-  return false;
+  return "";
+}
+
+export function isBenignResizeObserverError(value: unknown): boolean {
+  const msg = extractErrorMessage(value);
+  return msg ? BENIGN_RESIZE_OBSERVER_RE.test(msg) : false;
+}
+
+/**
+ * Recognizes Safari/WebKit browser-extension or injected-script failures that
+ * call `context.getImageData(...)` on a null 2D context (e.g. a WebGL canvas or
+ * canvas-restricted Safari environment). This codebase never calls `getImageData`.
+ */
+export function isExternalCanvasContextError(value: unknown): boolean {
+  const msg = extractErrorMessage(value);
+  return msg ? EXTERNAL_CANVAS_CONTEXT_RE.test(msg) : false;
+}
+
+export function isBenignWindowError(value: unknown): boolean {
+  return isBenignResizeObserverError(value) || isExternalCanvasContextError(value);
 }
 
 /**
@@ -63,13 +84,44 @@ export function installResizeObserverErrorGuard(
   if (!target) return () => {};
 
   const onWindowError = (event: Event) => {
-    if (!isBenignResizeObserverError(event)) return;
+    if (!isBenignWindowError(event)) return;
     event.stopImmediatePropagation();
     event.preventDefault();
   };
 
   target.addEventListener("error", onWindowError, true);
   return () => target.removeEventListener("error", onWindowError, true);
+}
+
+type WindowWithOnError = EventTarget & {
+  onerror?: OnErrorEventHandler | null;
+};
+
+/**
+ * Wraps `window.onerror` (installed by platform telemetry) so benign browser
+ * warnings and external Safari `context.getImageData` extension errors are not
+ * logged as fatal global JS errors, while every real app error passes through.
+ */
+export function installBenignWindowErrorFilter(
+  win: WindowWithOnError | undefined = typeof window !== "undefined" ? window : undefined,
+): () => void {
+  if (!win) return () => {};
+  const previous = win.onerror ?? null;
+  const wrapped: OnErrorEventHandler = function (message, source, lineno, colno, error) {
+    if (isBenignWindowError(message) || isBenignWindowError(error)) {
+      return true;
+    }
+    if (typeof previous === "function") {
+      return previous.call(win, message, source, lineno, colno, error);
+    }
+    return false;
+  };
+  win.onerror = wrapped;
+  return () => {
+    if (win.onerror === wrapped) {
+      win.onerror = previous;
+    }
+  };
 }
 
 export function extractFailedCssPreloadHref(error: unknown): string | null {
@@ -108,7 +160,11 @@ export function isChunkLoadError(error: unknown): boolean {
     message.includes("Failed to load module script") ||
     message.includes("does not provide an export named") ||
     message.includes("Importing binding name") ||
-    message.includes("import not found:")
+    message.includes("import not found:") ||
+    message.includes("Loading chunk") ||
+    message.includes("Loading CSS chunk") ||
+    message.includes("without a valid default export") ||
+    /^(?:TypeError:\s*)?Load failed$/i.test(message.trim())
   );
 }
 
@@ -202,6 +258,23 @@ export type AnyLazyComponent = Parameters<typeof lazy>[0] extends () => Promise<
   ? C
   : never;
 
+export function isValidReactLazyComponent(value: unknown): boolean {
+  if (typeof value === "function") return true;
+  if (typeof value === "object" && value !== null && "$$typeof" in value) return true;
+  return false;
+}
+
+export function isValidLazyModule<C extends AnyLazyComponent>(
+  mod: unknown,
+): mod is { default: C } {
+  return (
+    typeof mod === "object" &&
+    mod !== null &&
+    "default" in mod &&
+    isValidReactLazyComponent((mod as { default?: unknown }).default)
+  );
+}
+
 /**
  * Pure async loader step behind `lazyWithChunkRecovery`, exported so offline
  * tests can verify retry, one-shot reload, and fallback behavior deterministically.
@@ -221,8 +294,18 @@ export async function resolveChunkWithRecovery<C extends AnyLazyComponent>(
   const runtime = options.runtime ?? defaultChunkRuntime;
   const hangOnReload = options.hangOnReload ?? true;
 
+  const loadValidated = async (): Promise<{ default: C }> => {
+    const mod: unknown = await load();
+    if (!isValidLazyModule<C>(mod)) {
+      const err = new Error("Dynamic module resolved without a valid default export");
+      err.name = "ChunkLoadError";
+      throw err;
+    }
+    return mod;
+  };
+
   try {
-    const mod = await load();
+    const mod = await loadValidated();
     runtime.clearGuard();
     return mod;
   } catch (firstErr) {
@@ -231,7 +314,7 @@ export async function resolveChunkWithRecovery<C extends AnyLazyComponent>(
     }
     await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
     try {
-      const mod = await load();
+      const mod = await loadValidated();
       runtime.clearGuard();
       return mod;
     } catch (secondErr) {

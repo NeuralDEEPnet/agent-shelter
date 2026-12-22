@@ -21,6 +21,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { SilentFallbackBoundary } from "@/components/error-boundary";
 import { lazyWithChunkRecovery } from "@/lib/chunk-load";
 import { canAttemptWebGL2 } from "@/lib/webgl";
 import type { SanctuaryWebGLProps } from "@/components/shelter/sanctuary-webgl";
@@ -802,10 +803,10 @@ export function District3D({
   }, [chainStudioNodeId, nodes]);
 
   return (
-    <div className="cyber-stage-frame relative overflow-hidden border border-[#1f3b4d] bg-[#040a13] text-[#eff5f9]">
+    <div className="cyber-stage-frame relative min-w-0 max-w-full overflow-hidden border border-[#1f3b4d] bg-[#040a13] text-[#eff5f9]">
       {/* Top 3D Stage Filter & Mode Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#193242] bg-[#06111d]/95 px-3.5 py-2.5 font-mono text-[11px] backdrop-blur-md">
-        <div className="flex items-center gap-1 overflow-x-auto [&>*]:shrink-0" role="group" aria-label="Filter 3D towers">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-[#193242] bg-[#06111d]/95 px-3.5 py-2.5 font-mono text-[11px] backdrop-blur-md">
+        <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto [&>*]:shrink-0" role="group" aria-label="Filter 3D towers">
           {FILTER_OPTIONS.map((opt) => (
             <button
               key={opt.id}
@@ -972,30 +973,32 @@ export function District3D({
         />
 
         {webglActive && (
-          <Suspense
-            fallback={
-              <div className="flex h-full w-full items-center justify-center bg-[#020610] font-mono text-xs uppercase tracking-widest text-[#30d8ec]">
-                Initializing 3D Cyberpunk Grid…
-              </div>
-            }
-          >
-            <SanctuaryWebGL
-              nodes={nodes}
-              filter={filter}
-              selectedId={selectedId}
-              hoveredId={hoveredId}
-              autoOrbit={autoOrbit}
-              zoom={zoom}
-              expanded={expanded}
-              chainResidentSlugs={chainResidentSlugs}
-              chainStudioNodeId={chainStudioNodeId}
-              interactionMode={interactionMode}
-              onHoverNode={setHoveredId}
-              onSelectNode={handleTowerPick}
-              onAdjustZoom={adjustZoom}
-              onWebGLUnavailable={() => setWebglSupported(false)}
-            />
-          </Suspense>
+          <SilentFallbackBoundary fallback={null} onError={() => setWebglSupported(false)}>
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#020610] font-mono text-xs uppercase tracking-widest text-[#30d8ec]">
+                  Initializing 3D Cyberpunk Grid…
+                </div>
+              }
+            >
+              <SanctuaryWebGL
+                nodes={nodes}
+                filter={filter}
+                selectedId={selectedId}
+                hoveredId={hoveredId}
+                autoOrbit={autoOrbit}
+                zoom={zoom}
+                expanded={expanded}
+                chainResidentSlugs={chainResidentSlugs}
+                chainStudioNodeId={chainStudioNodeId}
+                interactionMode={interactionMode}
+                onHoverNode={setHoveredId}
+                onSelectNode={handleTowerPick}
+                onAdjustZoom={adjustZoom}
+                onWebGLUnavailable={() => setWebglSupported(false)}
+              />
+            </Suspense>
+          </SilentFallbackBoundary>
         )}
 
         {/* Sketch-faithful Top-Center Neon Bracket Banner: [ NO AGENT LEFT IN THE DARK ] */}
@@ -1500,12 +1503,12 @@ export function District3D({
         )}
 
         {/* Direct 1-Tap Beacon Selector Strip (Filtered & All-Accessible, Keyboard + Touch Safe) */}
-        <div className="mt-3">
+        <div className="mt-3 min-w-0 max-w-full">
           <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[#8ba1b0]">
             Choose any tower directly ({filteredNodes.length} visible):
           </p>
           <div
-            className="flex items-center gap-1.5 overflow-x-auto pb-1 font-mono text-[11px] [&>*]:shrink-0"
+            className="flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto pb-1 font-mono text-[11px] [&>*]:shrink-0"
             role="toolbar"
             aria-label="Select 3D district beacon"
           >

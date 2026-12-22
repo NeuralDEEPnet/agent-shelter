@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import { PRIVACY_POLICY, renderPrivacyFragmentHtml } from "./src/lib/privacy";
+import { SUPPORT_INFO, TERMS_OF_SERVICE, renderLegalFragmentHtml } from "./src/lib/legal";
 
 /**
  * Crawlable human pages.
@@ -69,6 +70,24 @@ export function outageFragment(path: string): Fragment {
         "@type": "WebPage",
         name: PRIVACY_POLICY.title,
         description: PRIVACY_POLICY.description,
+        url: canonical,
+      },
+    };
+  }
+  if (pathname === "/terms" || pathname === "/support") {
+    const doc = pathname === "/terms" ? TERMS_OF_SERVICE : SUPPORT_INFO;
+    const canonical = `https://agent-shelter-neuraldeepnet.on.adaptive.ai${doc.path}`;
+    return {
+      status: 200,
+      title: doc.title,
+      description: doc.description,
+      canonical,
+      html: renderLegalFragmentHtml(doc),
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        name: doc.title,
+        description: doc.description,
         url: canonical,
       },
     };

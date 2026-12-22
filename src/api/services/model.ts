@@ -1,20 +1,28 @@
 import { route } from "@neuraldeep/model-router";
-import { createOpenRouter } from "@openrouter/ai-sdk-provider";
-import { generateText, Output } from "ai";
 import { z } from "zod";
 import { env } from "@/lib/env";
 
 /**
- * Direct model calls through the platform's OpenRouter proxy — the cheap tier
- * only (spend discipline is an owner directive). Residents are bounded
- * prompt-in / answer-out work; no delegated agent runs.
+ * Direct, owner-key Gemini calls only. No silent platform-billed fallback.
+ * Residents are bounded prompt-in / answer-out work; no delegated agent runs.
  */
 
 export const EVAL_ROUTE = route("eval");
 export const CHEAP_MODEL_ID = EVAL_ROUTE.model;
-const DIRECT_GEMINI_MODEL_ID =
+export const DIRECT_GEMINI_MODEL_ID =
   EVAL_ROUTE.chain.find((id) => id.startsWith("google/"))?.slice("google/".length) ??
   "gemini-2.5-flash";
+export const GEMINI_FAST_CHAIN = ["gemini-3.8-flash", DIRECT_GEMINI_MODEL_ID, "gemini-2.5-flash"].filter(
+  (v, i, arr) => Boolean(v) && arr.indexOf(v) === i,
+);
+/** Verified live on GEMINI_API_KEY (2026-12-21): gemini-4-neon, gemini-3.1-pro-preview, gemini-3.8-flash, gemini-2.5-flash. */
+export const GEMINI_PRO_CHAIN = ["gemini-4-neon", "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-2.5-flash"];
+export const GEMINI_VERIFIED_BYOP_MODELS = new Set([
+  "gemini-4-neon",
+  "gemini-3.1-pro-preview",
+  "gemini-3.8-flash",
+  "gemini-2.5-flash",
+]);
 
 /** Metered unit: one model call (any size within the caps) = 1 unit. */
 export const UNIT_PER_CALL = 1;
@@ -95,19 +103,13 @@ function describeModelFailure(error: unknown): ModelCallError {
   return new ModelCallError(detail, detail);
 }
 
-function provider() {
-  const baseURL = env.OPENROUTER_OPENCODE_BASE_URL;
-  if (!baseURL) return null;
-  return createOpenRouter({ baseURL, apiKey: env.API_KEY, headers: { "x-boxman-app-id": env.VITE_APP_ID } });
-}
-
 export function serverGeminiKey(): string | null {
   const raw = (env.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY ?? "").trim();
   return raw.length >= 12 && raw.length <= 512 && !/\s/.test(raw) ? raw : null;
 }
 
 export function modelAvailable(): boolean {
-  return Boolean(serverGeminiKey() || env.OPENROUTER_OPENCODE_BASE_URL);
+  return Boolean(serverGeminiKey());
 }
 
 function extractGeminiCandidateText(rawBody: string): string {
@@ -292,38 +294,18 @@ export async function completeText(input: {
     });
   }
   const srvKey = serverGeminiKey();
-  const openrouter = provider();
-  if (srvKey) {
-    try {
-      return await completeWithServerGemini({
-        apiKey: srvKey,
-        system: input.system,
-        turns: input.turns,
-        maxOutputTokens: input.maxOutputTokens,
-        timeoutMs: input.timeoutMs,
-        fetchImpl: input.serverFetchImpl,
-      });
-    } catch (geminiErr) {
-      if (!openrouter) throw geminiErr;
-    }
-  }
-  if (!openrouter) throw new ModelCallError("No model is reachable from this app right now.", "GEMINI_API_KEY and OPENROUTER_OPENCODE_BASE_URL unset");
-  try {
-    const result = await generateText({
-      model: openrouter.chat(CHEAP_MODEL_ID),
-      system: input.system,
-      messages: input.turns,
-      maxOutputTokens: input.maxOutputTokens ?? 500,
-      temperature: 0.4,
-      abortSignal: AbortSignal.timeout(input.timeoutMs ?? 30_000),
-    });
-    return result.text.trim();
-  } catch (error) {
-    throw describeModelFailure(error);
-  }
+  if (!srvKey) throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
+  return completeWithServerGemini({
+    apiKey: srvKey,
+    system: input.system,
+    turns: input.turns,
+    maxOutputTokens: input.maxOutputTokens,
+    timeoutMs: input.timeoutMs,
+    fetchImpl: input.serverFetchImpl,
+  });
 }
 
-/** Structured JSON completion via server Gemini primary (0 platform credits), falling back to OpenRouter. */
+/** Structured JSON completion via direct Gemini only (0 platform model credits). */
 export async function completeStructuredJson<T>(input: {
   system: string;
   user: string;
@@ -334,44 +316,23 @@ export async function completeStructuredJson<T>(input: {
   serverFetchImpl?: typeof fetch;
 }): Promise<T> {
   const srvKey = serverGeminiKey();
-  const openrouter = provider();
-  if (srvKey) {
-    try {
-      const raw = await completeWithServerGemini({
-        apiKey: srvKey,
-        system: `${input.system}\n\nReturn ONLY valid JSON matching this shape (no markdown fences, no extra text):\n${input.schemaHint}`,
-        turns: [{ role: "user", content: input.user }],
-        maxOutputTokens: input.maxOutputTokens ?? 500,
-        temperature: 0,
-        timeoutMs: input.timeoutMs ?? 30_000,
-        responseMimeType: "application/json",
-        fetchImpl: input.serverFetchImpl,
-      });
-      const parsed = input.schema.safeParse(JSON.parse(stripJsonFences(raw)));
-      if (!parsed.success) {
-        throw new ModelCallError("The judge returned an unreadable verdict.", JSON.stringify(parsed.error.issues).slice(0, 300));
-      }
-      return parsed.data;
-    } catch (geminiErr) {
-      if (!openrouter) throw geminiErr;
-    }
-  }
-  if (!openrouter) throw new ModelCallError("No model is reachable from this app right now.", "GEMINI_API_KEY and OPENROUTER_OPENCODE_BASE_URL unset");
+  if (!srvKey) throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
+  const raw = await completeWithServerGemini({
+    apiKey: srvKey,
+    system: `${input.system}\n\nReturn ONLY valid JSON matching this shape (no markdown fences, no extra text):\n${input.schemaHint}`,
+    turns: [{ role: "user", content: input.user }],
+    maxOutputTokens: input.maxOutputTokens ?? 500,
+    temperature: 0,
+    timeoutMs: input.timeoutMs ?? 30_000,
+    responseMimeType: "application/json",
+    fetchImpl: input.serverFetchImpl,
+  });
   try {
-    const result = await generateText({
-      model: openrouter.chat(CHEAP_MODEL_ID),
-      system: input.system,
-      prompt: input.user,
-      output: Output.object({ schema: input.schema }),
-      maxOutputTokens: input.maxOutputTokens ?? 500,
-      temperature: 0,
-      abortSignal: AbortSignal.timeout(input.timeoutMs ?? 30_000),
-    });
-    const parsed = input.schema.safeParse(result.output);
-    if (!parsed.success) throw new Error("judge returned an unreadable verdict");
+    const parsed = input.schema.safeParse(JSON.parse(stripJsonFences(raw)));
+    if (!parsed.success) throw new Error("invalid verdict shape");
     return parsed.data;
-  } catch (error) {
-    throw describeModelFailure(error);
+  } catch {
+    throw new ModelCallError("The judge returned an unreadable verdict.", "Invalid structured JSON");
   }
 }
 
@@ -393,5 +354,191 @@ export async function judge(input: { system: string; user: string; serverFetchIm
     maxOutputTokens: 300,
     timeoutMs: 30_000,
     serverFetchImpl: input.serverFetchImpl,
+  });
+}
+
+export type GroundedCitation = { title: string; url: string };
+
+export type GroundedGeminiResult = {
+  text: string;
+  citations: GroundedCitation[];
+  queries: string[];
+  model: string;
+};
+
+function extractGroundingMetadata(rawBody: string): { citations: GroundedCitation[]; queries: string[] } {
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      candidates?: {
+        groundingMetadata?: {
+          webSearchQueries?: unknown[];
+          groundingChunks?: { web?: { uri?: string; title?: string } }[];
+        };
+      }[];
+    };
+    const meta = parsed.candidates?.[0]?.groundingMetadata;
+    const queries = Array.isArray(meta?.webSearchQueries)
+      ? meta.webSearchQueries.filter((q): q is string => typeof q === "string" && q.trim().length > 0).slice(0, 6)
+      : [];
+    const seen = new Set<string>();
+    const citations: GroundedCitation[] = [];
+    for (const chunk of meta?.groundingChunks ?? []) {
+      const url = typeof chunk.web?.uri === "string" ? chunk.web.uri.trim() : "";
+      if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      const title =
+        typeof chunk.web?.title === "string" && chunk.web.title.trim()
+          ? chunk.web.title.trim().slice(0, 140)
+          : new URL(url).hostname;
+      citations.push({ title, url });
+      if (citations.length >= 10) break;
+    }
+    return { citations, queries };
+  } catch {
+    return { citations: [], queries: [] };
+  }
+}
+
+/**
+ * Direct Google Gemini call with reasoning and model fallback chain (0 Adaptive platform credits).
+ * Automatically falls back across `GEMINI_FAST_CHAIN` or `GEMINI_PRO_CHAIN` on 404/429/5xx.
+ */
+export async function completeWithGeminiReasoning(input: {
+  system: string;
+  turns: ChatTurn[];
+  tier?: "fast" | "pro";
+  maxOutputTokens?: number;
+  temperature?: number;
+  thinkingBudget?: number;
+  timeoutMs?: number;
+  responseMimeType?: "application/json";
+  googleSearch?: boolean;
+  apiKey?: string | null;
+  /** Optional explicit verified model ID for BYOP callers (must be in GEMINI_VERIFIED_BYOP_MODELS). */
+  modelOverride?: string | null;
+  fetchImpl?: typeof fetch;
+  /** Called before EVERY provider attempt, including model fallbacks. */
+  beforeProviderCall?: (model: string) => Promise<void>;
+  signal?: AbortSignal;
+}): Promise<GroundedGeminiResult> {
+  const key = (input.apiKey === undefined ? serverGeminiKey() ?? "" : input.apiKey ?? "").trim();
+  if (!key) {
+    throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
+  }
+
+  const baseChain = input.tier === "pro" ? GEMINI_PRO_CHAIN : GEMINI_FAST_CHAIN;
+  const override = typeof input.modelOverride === "string" ? input.modelOverride.trim() : "";
+  if (override && !GEMINI_VERIFIED_BYOP_MODELS.has(override)) {
+    throw new ModelCallError(`Model "${override}" is not in the verified live Gemini allowlist.`, "unverified model");
+  }
+  const chain = override ? [override, ...baseChain.filter((m) => m !== override)] : baseChain;
+  const doFetch = input.fetchImpl ?? fetch;
+  let lastError: ModelCallError | null = null;
+  const deadline = AbortSignal.timeout(Math.min(90_000, Math.max(1, input.timeoutMs ?? 45_000)));
+  const signal = input.signal ? AbortSignal.any([deadline, input.signal]) : deadline;
+
+  for (const model of chain) {
+    signal.throwIfAborted();
+    const isPro = /pro|neon|argon/i.test(model);
+    const generationConfig: Record<string, unknown> = {
+      temperature: input.temperature ?? 0.3,
+      maxOutputTokens: Math.max(64, Math.min(4096, input.maxOutputTokens ?? 1600)),
+      ...(input.responseMimeType && !input.googleSearch ? { responseMimeType: input.responseMimeType } : {}),
+    };
+    if (typeof input.thinkingBudget === "number") {
+      if (input.thinkingBudget > 0 || !isPro) {
+        generationConfig.thinkingConfig = { thinkingBudget: input.thinkingBudget };
+      }
+    } else if (!isPro) {
+      generationConfig.thinkingConfig = { thinkingBudget: 1024 };
+    }
+
+    const body: Record<string, unknown> = {
+      systemInstruction: { parts: [{ text: input.system }] },
+      contents: input.turns.map((t) => ({
+        role: t.role === "assistant" ? "model" : "user",
+        parts: [{ text: t.content }],
+      })),
+      generationConfig,
+      ...(input.googleSearch ? { tools: [{ google_search: {} }] } : {}),
+    };
+
+    let res: Response;
+    // Reservation failures must propagate, never be retried as provider errors.
+    await input.beforeProviderCall?.(model);
+    signal.throwIfAborted();
+    try {
+      res = await doFetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": key,
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      const safe = scrubKey(err instanceof Error ? err.message : String(err), key);
+      lastError = describeModelFailure(new Error(safe));
+      continue;
+    }
+
+    const rawBody = await res.text().catch(() => "");
+    if (!res.ok) {
+      const safe = scrubKey(rawBody || `HTTP ${res.status}`, key).slice(0, 500);
+      lastError = describeModelFailure(Object.assign(new Error(safe), { statusCode: res.status }));
+      if (res.status === 404 || res.status === 429 || res.status >= 500 || /not found|unsupported|thinking/i.test(safe)) {
+        continue;
+      }
+      throw lastError;
+    }
+
+    try {
+      const text = extractGeminiCandidateText(rawBody);
+      if (!text) {
+        lastError = new ModelCallError("The model provider returned an empty answer.", "empty candidate");
+        continue;
+      }
+      const { citations, queries } = input.googleSearch ? extractGroundingMetadata(rawBody) : { citations: [], queries: [] };
+      return { text: scrubKey(text, key), citations, queries, model };
+    } catch (err) {
+      const safe = scrubKey(err instanceof Error ? err.message : "Invalid JSON from Gemini", key);
+      lastError = new ModelCallError("The model provider returned an unreadable answer.", safe);
+    }
+  }
+
+  throw lastError ?? new ModelCallError("All configured Gemini models failed.", "exhausted chain");
+}
+
+/** Direct Google Search-grounded Gemini completion (0 Adaptive platform credits). */
+export async function completeWithGeminiGrounded(input: {
+  query: string;
+  context?: string;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  apiKey?: string | null;
+  fetchImpl?: typeof fetch;
+  beforeProviderCall?: (model: string) => Promise<void>;
+  signal?: AbortSignal;
+}): Promise<GroundedGeminiResult> {
+  const system = [
+    "You are a factual web research assistant inside AI Agent Shelter.",
+    "Use Google Search grounding to find accurate, current, concrete facts, numbers, specs, or URLs.",
+    "Never invent links or numbers. Keep your summary crisp, structured, and directly useful for solving the task.",
+  ].join("\n");
+  const user = input.context ? `Research query: ${input.query}\n\nContext: ${input.context}` : `Research query: ${input.query}`;
+  return completeWithGeminiReasoning({
+    system,
+    turns: [{ role: "user", content: user }],
+    tier: "fast",
+    googleSearch: true,
+    maxOutputTokens: input.maxOutputTokens ?? 1000,
+    temperature: 0.2,
+    thinkingBudget: 512,
+    timeoutMs: input.timeoutMs ?? 35_000,
+    apiKey: input.apiKey,
+    fetchImpl: input.fetchImpl,
+    beforeProviderCall: input.beforeProviderCall,
+    signal: input.signal,
   });
 }

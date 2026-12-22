@@ -266,7 +266,8 @@ test("webhook order: a late earlier status never undoes a terminal one; outcomes
 
   // Opened two days before the digest, finished an hour before it. A daily digest counts it as
   // delivered, not as opened; Monday's weekly digest looks back seven days and counts both.
-  // Fixed Malta dates keep the result the same whatever day the suite runs on.
+  // Fixed instants (noon UTC, the same weekday in Malta) keep the result the same whatever
+  // day the suite runs on.
   const alerts = await import("../src/api/services/alerts");
   const digestAt = async (now: Date) => {
     await db.onrampSession.update({

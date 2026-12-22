@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as T from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { acquireWebGL2Context, markWebGL2Unavailable } from "@/lib/webgl";
+import { acquireWebGL2Context, markWebGL2Unavailable, releaseCanvasMemory } from "@/lib/webgl";
 
 type Size = { desk: number; cord: number };
 
@@ -145,6 +145,7 @@ export default function ClipModel({ desk, cord, reset, onReady }: Size & { reset
       controls.dispose();
       if (part) release(part);
       renderer.dispose();
+      releaseCanvasMemory(element);
       viewer.current = null;
     };
   }, [onReady]);

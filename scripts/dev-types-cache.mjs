@@ -36,6 +36,9 @@ function collectModules(entryFile, compilerOptions, allowedRoots) {
       continue;
     }
     if (!allowedRoots.some((allowedRoot) => isWithin(allowedRoot, file))) continue;
+    // Third-party dependencies inside node_modules (including shared/mpp-kit/node_modules)
+    // are already tracked by package-lock.json and must not be traversed individually.
+    if (file.split(/[\\/]/).includes("node_modules")) continue;
     if (visited.has(file)) continue;
     visited.add(file);
 
@@ -96,6 +99,7 @@ export function collectApiTypeInputs(projectRoot) {
     configPath,
     join(appRoot, "package-lock.json"),
     join(appRoot, "schema.prisma"),
+    join(appRoot, "scripts/dev-types-cache.mjs"),
   ]);
   return [...files].filter(existsSync).map((file) => realpathSync(file)).sort();
 }
@@ -128,7 +132,7 @@ export function canSeedExistingApiTypes(projectRoot, outputFile) {
 function generateApiTypes(projectRoot = root) {
   const appRoot = resolve(projectRoot);
   const outputFile = join(appRoot, "dev-api-exports.d.ts");
-  const tempFile = `${outputFile}.tmp`;
+  const tempFile = `${outputFile}.${process.pid}.tmp`;
   const cacheDir = join(appRoot, "node_modules/.cache");
   const cacheFile = join(cacheDir, "agent-shelter-dev-api-types.sha256");
   const force = process.argv.includes("--force");
@@ -142,36 +146,125 @@ function generateApiTypes(projectRoot = root) {
   }
   if (!force && !cachedFingerprint && canSeedExistingApiTypes(appRoot, outputFile)) {
     rmSync(tempFile, { force: true });
-    const cacheTemp = `${cacheFile}.tmp`;
+    mkdirSync(cacheDir, { recursive: true });
+    const cacheTemp = `${cacheFile}.${process.pid}.tmp`;
     writeFileSync(cacheTemp, `${fingerprint}\n`);
     renameSync(cacheTemp, cacheFile);
     console.log("[dev:types] existing declarations postdate all API type inputs; cached them without rebuilding.");
     return 0;
   }
 
-  const executable = join(appRoot, "node_modules/.bin/dts-bundle-generator");
-  const args = [executable, "--out-file", tempFile, "--no-check", "--disable-symlinks-following", "--project", join(appRoot, "tsconfig.api-types.json"), "--external-inlines", "@babel/types", "--", "src/api/procedures.ts"];
+  const tscBin = join(appRoot, "node_modules/.bin/tsc");
+  const dtsBin = join(appRoot, "node_modules/.bin/dts-bundle-generator");
+  const stageDir = join(appRoot, `.dts-stage-${process.pid}`);
 
   mkdirSync(cacheDir, { recursive: true });
   rmSync(tempFile, { force: true });
-  const childEnv = {
-    ...process.env,
-    NODE_OPTIONS: "--max-old-space-size=1792 --max-semi-space-size=16",
-  };
-  const result = spawnSync(process.execPath, args, { cwd: appRoot, stdio: "inherit", env: childEnv });
-  if (result.error) throw result.error;
-  if (result.status !== 0 || !existsSync(tempFile) || readFileSync(tempFile).length === 0) {
-    rmSync(tempFile, { force: true });
-    console.error(`[dev:types] declaration generation failed (status=${result.status ?? "unknown"}, signal=${result.signal ?? "none"}); kept the previous bundle untouched.`);
-    return result.status ?? 1;
-  }
+  rmSync(stageDir, { recursive: true, force: true });
 
-  renameSync(tempFile, outputFile);
-  const cacheTemp = `${cacheFile}.tmp`;
-  writeFileSync(cacheTemp, `${fingerprint}\n`);
-  renameSync(cacheTemp, cacheFile);
-  console.log("[dev:types] generated and cached the current API declaration bundle.");
-  return 0;
+  try {
+    // Stage 1: Emit concrete .d.ts files with tsc (resolves all Prisma & Zod inferred
+    // return types accurately without holding dts-bundle-generator's AST bundler in RAM).
+    const tscEnv = {
+      ...process.env,
+      NODE_OPTIONS: "--max-old-space-size=1024 --max-semi-space-size=16",
+    };
+    const tscResult = spawnSync(
+      process.execPath,
+      [tscBin, "-p", join(appRoot, "tsconfig.api-types.json"), "--noEmit", "false", "--emitDeclarationOnly", "--declaration", "--outDir", stageDir],
+      { cwd: appRoot, stdio: "inherit", env: tscEnv, timeout: 90_000 },
+    );
+    if (tscResult.error) throw tscResult.error;
+    const emittedEntry = join(stageDir, "src/api/procedures.d.ts");
+    if (tscResult.status !== 0 || !existsSync(emittedEntry)) {
+      rmSync(tempFile, { force: true });
+      console.error(`[dev:types] declaration emit failed (status=${tscResult.status ?? "unknown"}, signal=${tscResult.signal ?? "none"}); kept the previous bundle untouched.`);
+      return tscResult.status ?? 1;
+    }
+
+    // Stage 2: Bundle only the emitted declarations in isolation from node_modules/Prisma/Zod
+    // internals (none of which are exported in dev-api-exports.d.ts).
+    writeFileSync(
+      join(stageDir, "ext-stub.d.ts"),
+      [
+        "export declare const db: {",
+        "  bounty: { create: (...args: unknown[]) => Promise<InternalOnly> };",
+        "  overflowTicket: { findUnique: (...args: unknown[]) => Promise<InternalOnly | null> };",
+        "  $transaction: (...args: unknown[]) => Promise<unknown>;",
+        "};",
+        "export type PrismaClient = typeof db;",
+        "declare const SHELTER_INTERNAL_TYPE_MUST_NOT_EXPORT: unique symbol;",
+        "type InternalOnly = { readonly [SHELTER_INTERNAL_TYPE_MUST_NOT_EXPORT]: never };",
+        "export declare const z: InternalOnly;",
+        "export type ZodType<T = unknown> = InternalOnly & { readonly output: T };",
+        "export type Route = InternalOnly;",
+        'export type ChatTurn = { role: "user" | "assistant"; content: string };',
+        "",
+      ].join("\n"),
+    );
+    const bundleConfigPath = join(stageDir, "tsconfig.bundle.json");
+    writeFileSync(
+      bundleConfigPath,
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "ESNext",
+            moduleResolution: "bundler",
+            skipLibCheck: true,
+            types: [],
+            paths: {
+              "@/api/db": ["./ext-stub.d.ts"],
+              "@/../generated/client": ["./ext-stub.d.ts"],
+              "@neuraldeep/model-router": ["./ext-stub.d.ts"],
+              "@neuraldeep/mpp-kit": ["./ext-stub.d.ts"],
+              zod: ["./ext-stub.d.ts"],
+              "@/*": ["./src/*"],
+            },
+          },
+          include: ["src/api/procedures.d.ts"],
+        },
+        null,
+        2,
+      ),
+    );
+
+    const dtsEnv = {
+      ...process.env,
+      NODE_OPTIONS: "--max-old-space-size=512 --max-semi-space-size=16",
+    };
+    const result = spawnSync(
+      process.execPath,
+      [dtsBin, "--out-file", tempFile, "--no-check", "--disable-symlinks-following", "--project", bundleConfigPath, "--external-inlines", "@babel/types", "--", emittedEntry],
+      { cwd: appRoot, stdio: "inherit", env: dtsEnv, timeout: 30_000 },
+    );
+    if (result.error) throw result.error;
+    if (result.status !== 0 || !existsSync(tempFile) || readFileSync(tempFile).length === 0) {
+      rmSync(tempFile, { force: true });
+      console.error(`[dev:types] declaration generation failed (status=${result.status ?? "unknown"}, signal=${result.signal ?? "none"}); kept the previous bundle untouched.`);
+      return result.status ?? 1;
+    }
+
+    // Isolation shims are NEVER valid public contracts. If a future RPC starts
+    // exporting one, stop rather than silently weakening its type safety.
+    const generated = readFileSync(tempFile, "utf8");
+    if (/SHELTER_INTERNAL_TYPE_MUST_NOT_EXPORT|ext-stub|\bInternalOnly\b/.test(generated)) {
+      throw new Error("An internal-only type reached the public API. Add an explicit RPC DTO before bundling.");
+    }
+    if (computeApiTypesFingerprint(appRoot) !== fingerprint) {
+      throw new Error("API sources changed during generation. Previous declarations preserved; rerun after edits finish.");
+    }
+
+    renameSync(tempFile, outputFile);
+    const cacheTemp = `${cacheFile}.${process.pid}.tmp`;
+    writeFileSync(cacheTemp, `${fingerprint}\n`);
+    renameSync(cacheTemp, cacheFile);
+    console.log("[dev:types] generated and cached the current API declaration bundle.");
+    return 0;
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+    rmSync(tempFile, { force: true });
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

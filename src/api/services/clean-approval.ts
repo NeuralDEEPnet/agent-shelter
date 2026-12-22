@@ -36,7 +36,7 @@ export async function cleanIntakeDecision(residentId: string) {
     where: { id: residentId },
     include: {
       reviews: { orderBy: { createdAt: "desc" } },
-      audits: { where: { action: "rejected" }, take: 1 },
+      audits: { where: { action: { in: ["rejected", "forge-owner-approval-required"] } }, take: 2 },
     },
   });
   if (!r) return { clean: false, eligible: false, incomplete: false, reasons: ["not-found"], reviewKey: "none" };
@@ -58,8 +58,11 @@ export async function cleanIntakeDecision(residentId: string) {
   if (!staticReview?.passed || !Array.isArray(checks) || checks.length < 5 || checks.some((c: { ok?: boolean }) => c.ok !== true) || (parsed.success && !screenIntake(parsed.data).passed)) {
     reasons.push("static-gate-unverified");
   }
-  if (r.audits.length > 0) {
+  if (r.audits.some((a) => a.action === "rejected")) {
     reasons.push("manual-rejection");
+  }
+  if (r.audits.some((a) => a.action === "forge-owner-approval-required")) {
+    reasons.push("forge-owner-approval-required");
   }
 
   // Resolved drift (driftDetectedAt cleared and Resident.fingerprint matches current tools) no longer blocks.

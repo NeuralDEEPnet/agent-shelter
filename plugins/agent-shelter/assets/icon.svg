@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Agent Shelter icon">
+  <rect width="512" height="512" fill="#0B1120" stroke="none" />
+  <circle cx="256" cy="256" r="204" fill="#101B30" stroke="none" />
+  <circle cx="256" cy="256" r="144" fill="#1D222B" stroke="none" />
+  <circle cx="256" cy="256" r="88" fill="#2F261F" stroke="none" />
+  <rect x="28" y="28" width="456" height="456" rx="96" fill="none" stroke="#1E3A5F" stroke-width="6" />
+  <!-- Signature Agent Shelter pixel Lantern (exact geometry from lantern.tsx, crisp no-stroke blocks) -->
+  <rect x="240" y="96" width="32" height="48" fill="#38BDF8" stroke="none" />
+  <rect x="208" y="128" width="32" height="48" fill="#7DD3FC" stroke="none" />
+  <rect x="272" y="128" width="32" height="48" fill="#7DD3FC" stroke="none" />
+  <rect x="176" y="160" width="32" height="48" fill="#BAE6FD" stroke="none" />
+  <rect x="304" y="160" width="32" height="48" fill="#BAE6FD" stroke="none" />
+  <rect x="144" y="192" width="32" height="128" fill="#38BDF8" stroke="none" />
+  <rect x="336" y="192" width="32" height="128" fill="#38BDF8" stroke="none" />
+  <rect x="176" y="304" width="32" height="48" fill="#BAE6FD" stroke="none" />
+  <rect x="304" y="304" width="32" height="48" fill="#BAE6FD" stroke="none" />
+  <rect x="208" y="336" width="32" height="48" fill="#7DD3FC" stroke="none" />
+  <rect x="272" y="336" width="32" height="48" fill="#7DD3FC" stroke="none" />
+  <rect x="240" y="368" width="32" height="48" fill="#38BDF8" stroke="none" />
+  <!-- Glowing warm amber lantern core -->
+  <rect x="240" y="192" width="32" height="128" fill="#F59E0B" stroke="none" />
+  <rect x="208" y="224" width="96" height="64" fill="#FFC367" stroke="none" />
+  <rect x="240" y="224" width="32" height="64" fill="#FDE68A" stroke="none" />
+  <rect x="240" y="240" width="32" height="32" fill="#FFFBEB" stroke="none" />
+</svg>
