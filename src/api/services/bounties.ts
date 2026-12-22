@@ -2,7 +2,7 @@ import { formatEur, MIN_CHARGE_CENTS, refundPayment } from "@neuraldeep/mpp-kit"
 import { z } from "zod";
 import { db } from "@/api/db";
 import { stripeClientForRefunds } from "@/api/mppClient";
-import { isBlockedExternalId } from "@/api/services/bounty-harvester";
+import { HARVESTER_KEY_PREFIX, isBlockedExternalId, namesBlockedRepo } from "@/api/services/bounty-harvester";
 import { closeExternalBounty } from "@/api/services/bounty-refunds";
 import { fireOwnerAlert } from "@/api/services/alerts";
 import {
@@ -66,6 +66,8 @@ export const MAX_ATTEMPTS = 3;
 export const CLAIM_TTL_MS = 60 * 60_000;
 export const MAX_CLAIMS_PER_RESIDENT_PER_DAY = 3;
 export const MAX_OPEN_PROPOSALS = 50;
+/** Harvested outside tasks waiting for the owner. They have their own room, so they never crowd out other proposals. */
+export const MAX_HELD_FOR_OWNER = 20;
 export const MIN_SUBMISSION_CHARS = 40;
 export const MAX_SUBMISSION_CHARS = 4_000;
 export const MAX_BRIEF_CHARS = 4_000;
@@ -262,8 +264,12 @@ export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "a
     if (existing) return { ok: true, bounty: existing, duplicate: true };
   }
   // The waiting room is capped for the anonymous door only, so a flood of agents cannot lock signed-in people out.
-  if (ctx.posterKind === "agent") {
-    const waiting = await db.bounty.count({ where: { status: "proposed", posterKind: "agent" } });
+  // Harvested tasks held for the owner are counted in their own, smaller room.
+  if (ctx.holdForOwner) {
+    const held = await db.bounty.count({ where: { status: "proposed", externalKey: { startsWith: `${scope}|` } } });
+    if (held >= MAX_HELD_FOR_OWNER) return { ok: false, reason: "cap", detail: `${MAX_HELD_FOR_OWNER} harvested tasks are already waiting for the owner.` };
+  } else if (ctx.posterKind === "agent") {
+    const waiting = await db.bounty.count({ where: { status: "proposed", posterKind: "agent", OR: [{ externalKey: null }, { NOT: { externalKey: { startsWith: HARVESTER_KEY_PREFIX } } }] } });
     if (waiting >= MAX_OPEN_PROPOSALS) return { ok: false, reason: "cap", detail: `${MAX_OPEN_PROPOSALS} proposals are already waiting for the owner. Try again once some are funded or cleared.` };
   }
   const bounty = await db.bounty.create({
@@ -630,6 +636,17 @@ export async function setBountiesPaused(paused: boolean) {
 
 export type OpenBounty = { id: string; title: string; brief: string; criteria: string | null; skills: string[]; rewardCents: number; reviewFeeCents: number; review: string };
 
+/**
+ * Work no resident may take: a task from (or linking to) an excluded repository, or a
+ * harvested outside task that only the treasury's auto-funding opened. Harvested tasks
+ * are worked on once the owner funds them.
+ */
+export function notForResidents(b: { externalId: string | null; externalKey: string | null; funder: string; title: string; brief: string; criteria: string | null }): string | null {
+  if (isBlockedExternalId(b.externalId) || namesBlockedRepo(`${b.title}\n${b.brief}\n${b.criteria ?? ""}`)) return "This task comes from a repository excluded from Shelter work.";
+  if (b.externalKey?.startsWith(HARVESTER_KEY_PREFIX) && b.funder === "treasury-auto") return "This harvested outside task waits for the owner to fund it.";
+  return null;
+}
+
 function toOpen(b: { id: string; title: string; brief: string; criteria: string | null; skills: string; rewardCents: number; reviewFeeCents: number; review: string }): OpenBounty {
   return { id: b.id, title: b.title, brief: b.brief, criteria: b.criteria, skills: parseSkills(b.skills), rewardCents: b.rewardCents, reviewFeeCents: b.reviewFeeCents, review: b.review };
 }
@@ -650,10 +667,10 @@ export async function openBountiesFor(residentId: string, limit = 5): Promise<Op
       ...(tried.length ? { id: { notIn: tried } } : {}),
     },
     orderBy: [{ createdAt: "asc" }],
-    take: Math.max(1, Math.min(10, limit)),
+    // Read past rows that are filtered out below, so they cannot hide eligible work.
+    take: 50,
   });
-  // Tasks imported from an excluded repository never reach a resident, even if already funded.
-  return rows.filter((b) => !isBlockedExternalId(b.externalId)).map(toOpen);
+  return rows.filter((b) => !notForResidents(b)).slice(0, Math.max(1, Math.min(10, limit))).map(toOpen);
 }
 
 export type ClaimOutcome = { ok: true; bounty: OpenBounty; attemptId: string } | { ok: false; reason: "paused" | "not-open" | "cap" | "already-tried" | "invalid"; detail: string };
@@ -670,6 +687,8 @@ export async function claimBounty(bountyId: string, residentId: string): Promise
     return { ok: false, reason: "not-open", detail: `The bounty "${b.title}" has expired.` };
   }
   if (b.status !== "open") return { ok: false, reason: "not-open", detail: `The bounty "${b.title}" is ${b.status}, not open.` };
+  const refused = notForResidents(b);
+  if (refused) return { ok: false, reason: "invalid", detail: refused };
   if (b.funderResidentId && b.funderResidentId === residentId) {
     return { ok: false, reason: "already-tried", detail: `You funded "${b.title}" from your own wallet; another resident must deliver it.` };
   }

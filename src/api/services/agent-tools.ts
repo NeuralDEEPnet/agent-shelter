@@ -1,7 +1,7 @@
 import { UTILITY_TOOL_SERVERS } from "@/api/services/foster-servers";
 import { executeDeclarativeCompute, type ComputeResult } from "@/api/services/declarative-compute";
 import { completeWithGeminiGrounded, completeWithGeminiReasoning, scrubKey, type ChatTurn, type GroundedCitation } from "@/api/services/model";
-import { parseGitHubTaskUrl } from "@/api/services/bounty-harvester";
+import { namesBlockedRepo, parseGitHubTaskUrl } from "@/api/services/bounty-harvester";
 import { publicHttpsFetch } from "@/api/services/public-https";
 import { checkRemoteUrl } from "@/api/services/security";
 import { taskPolicy } from "@/api/services/task-policy";
@@ -92,6 +92,7 @@ export async function webFetchTool(rawUrl: string, opts: { fetchImpl?: typeof pu
   if (policy) return fail(policy);
   const verdict = checkRemoteUrl(trimmed);
   if (!verdict.ok) return fail(`Blocked URL: ${verdict.reason}`);
+  if (/^(?:www\.)?github\.com$/i.test(verdict.url.hostname) && namesBlockedRepo(verdict.url.toString())) return fail("Blocked URL: the repository is excluded from Shelter work.");
   // A GitHub issue or pull request page is far larger than the body limit, so it is
   // read through GitHub's public API instead. The source stays the page's own URL.
   const github = parseGitHubTaskUrl(verdict.url.toString());
@@ -237,9 +238,9 @@ function canonicalUrl(raw: string): string | null {
   verdict.url.hash = "";
   return verdict.url.toString();
 }
-/** The public https sources a text names, canonical and in order, at most four: what a loop reads first. */
-export function sourceUrlsIn(text: string): string[] {
-  return [...new Set((text.match(/https:\/\/[^\s<>"`]+/g) ?? []).map(s => canonicalUrl(s.replace(/[),.;!?]+$/, ""))).filter((s): s is string => !!s))].slice(0, 4);
+/** The public https sources a text names, canonical and in order: by default the first four, which a loop reads first. */
+export function sourceUrlsIn(text: string, limit = 4): string[] {
+  return [...new Set((text.match(/https:\/\/[^\s<>"`]+/g) ?? []).map(s => canonicalUrl(s.replace(/[),.;!?]+$/, ""))).filter((s): s is string => !!s))].slice(0, limit);
 }
 const taskUrls = sourceUrlsIn;
 async function withSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {

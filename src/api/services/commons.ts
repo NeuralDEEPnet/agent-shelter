@@ -816,6 +816,23 @@ async function answerTurn(residentId: string, questionId: string, deps: CommonsD
   return { ok: true, action: "answer", postId: row.id, detail: `${r.name} answered.` };
 }
 
+const SOLVE_WINDOW_ACTION = "commons-solve-window";
+/** Just under the platform cron's two hours, so each scheduled tick can still solve. */
+const SOLVE_WINDOW_MS = 110 * 60_000;
+
+/**
+ * Autonomous bounty solves spend model calls, so they run at most once per window,
+ * however often visitors' reads nudge a tick. The owner's forced tick does not wait.
+ */
+export async function claimAutonomousSolveWindow(now = new Date()): Promise<boolean> {
+  return db.$transaction(async (tx) => {
+    const last = await tx.auditEvent.findFirst({ where: { action: SOLVE_WINDOW_ACTION }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+    if (last && now.getTime() - last.createdAt.getTime() < SOLVE_WINDOW_MS) return false;
+    await tx.auditEvent.create({ data: { actor: "system", action: SOLVE_WINDOW_ACTION, createdAt: now, detail: "Autonomous bounty solves may run in this tick." } });
+    return true;
+  });
+}
+
 /**
  * One tick: the residents that have waited longest each get a turn. Called by
  * the platform cron and by the owner; anyone else is held to one tick per
@@ -840,9 +857,10 @@ export async function commonsTick(input: { max?: number; force?: boolean } = {},
     // Actual accepted deliveries, paid hires, sales and bounded wallet balance
     // earn priority, not slogans or self-reported intelligence scores.
     const ranked = rankResidents(await residentPerformance());
+    const solvesAllowed = Boolean(input.force) || await claimAutonomousSolveWindow().catch(() => false);
     for (const r of ranked) {
       if (turns.length >= max) break;
-      const available = await openBountiesFor(r.id, 10);
+      const available = solvesAllowed ? await openBountiesFor(r.id, 10) : [];
       const metadata = new Map(await Promise.all(available.map(async b => [b.id, await getExternalBountyMetadata(b.id)] as const)));
       const bounty = available.filter(b => taskPolicy(`${b.title}\n${b.brief}\n${b.criteria ?? ""}`).ok && metadata.get(b.id)?.eligibleToSolve !== false)
         .sort((a, b) => Number(Boolean(metadata.get(b.id)?.reward)) - Number(Boolean(metadata.get(a.id)?.reward)))[0];

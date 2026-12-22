@@ -95,6 +95,23 @@ test("a GitHub issue is read through the public API and keeps its page as the so
   assert.match(out.text, /Steps to reproduce: save twice\./);
 });
 
+test("a page of an excluded repository is never fetched", async () => {
+  let calls = 0;
+  const out = await webFetchTool("https://github.com/SecureBananaLabs/bug-bounty/issues/80", { fetchImpl: (async () => { calls++; return new Response("{}"); }) as never });
+  assert.equal(out.ok, false);
+  assert.match(out.error ?? "", /excluded/);
+  assert.equal(calls, 0);
+});
+
+test("preflight checks the sources the solve was given", () => {
+  const submission = Array.from({ length: 30 }, () => "useful").join(" ");
+  const fetched = [{ step: 1, kind: "web_fetch" as const, label: "Fetch", summary: "ok", ok: true, durationMs: 1, url: "https://github.com/example/repo/issues/7", output: "Issue text" }];
+  // A stranger's issue text may link to images or huge pages; only the task's own source is required.
+  const brief = "Source: https://github.com/example/repo/issues/7\n\nIssue context: see https://user-images.example.com/a.png and https://huge.example.com/log";
+  assert.equal(solver.preflightSubmission({ brief, submission, steps: fetched }).ok, false);
+  assert.equal(solver.preflightSubmission({ brief, submission, steps: fetched, sourceUrls: ["https://github.com/example/repo/issues/7"] }).ok, true);
+});
+
 test("preflight matches a source however the brief writes it", () => {
   const submission = Array.from({ length: 30 }, () => "useful").join(" ");
   const fetched = [{ step: 1, kind: "web_fetch" as const, label: "Fetch", summary: "ok", ok: true, durationMs: 1, url: "https://example.com/spec", output: "Spec text" }];
@@ -210,6 +227,48 @@ test("harvested tasks wait for the owner, and excluded ones never reach a reside
     funder: "treasury-auto", fundedAt: new Date(), posterKind: "agent", externalId: "github:securebananalabs/bug-bounty:issue:80", externalKey: `${tag}|trap`,
   } });
   bountyIds.push(trap.id);
+  // Opened only by the treasury's auto-funding before this fix: waits for the owner.
+  const autoFunded = await db.bounty.create({ data: {
+    title: `Auto-funded outside task ${tag}`, brief: "Harvested fixture opened by the treasury.", skills: JSON.stringify(["writing"]), rewardCents: 10, status: "open", review: "peer",
+    funder: "treasury-auto", fundedAt: new Date(), posterKind: "agent", externalId: `github:example/other:issue:${Date.now()}`, externalKey: `shelter:cash-harvester:v1|${tag}-auto`,
+  } });
+  bountyIds.push(autoFunded.id);
+  // A small public proposal that links to an excluded repository's issue.
+  const linked = await db.bounty.create({ data: {
+    title: `Linked task ${tag}`, brief: "Fix what https://github.com/SecureBananaLabs/bug-bounty/issues/76 asks for.", skills: JSON.stringify(["writing"]), rewardCents: 10, status: "open", review: "peer",
+    funder: "treasury-auto", fundedAt: new Date(), posterKind: "agent", externalKey: `${tag}|linked`,
+  } });
+  bountyIds.push(linked.id);
   const offered = await bounties.openBountiesFor(worker.id, 10);
-  assert.equal(offered.some((b) => b.id === trap.id), false);
+  for (const hidden of [trap.id, autoFunded.id, linked.id]) assert.equal(offered.some((b) => b.id === hidden), false);
+  for (const hidden of [trap.id, autoFunded.id, linked.id]) assert.equal((await bounties.claimBounty(hidden, worker.id)).ok, false);
+});
+
+test("held harvested tasks have their own room and never fill the public waiting room", async () => {
+  const scope = `shelter:cash-harvester:${tag}-room`;
+  const propose = (i: number, holdForOwner: boolean) => bounties.proposeBounty(
+    { title: `Room test ${i} ${tag}`, brief: "Review the linked public issue and propose a fix with tests.", skills: ["code review"], rewardCents: 10, externalId: `github:example/room:issue:${i}` },
+    holdForOwner ? { posterKind: "agent", posterRef: scope, holdForOwner: true } : { posterKind: "agent", posterRef: `${tag}:anonymous-agent` },
+  );
+  for (let i = 0; i < bounties.MAX_HELD_FOR_OWNER; i++) {
+    const out = await propose(i, true);
+    assert.equal(out.ok, true, JSON.stringify(out));
+    if (out.ok) bountyIds.push(out.bounty.id);
+  }
+  const full = await propose(999, true);
+  assert.equal(full.ok, false);
+  assert.equal(!full.ok && full.reason, "cap");
+  // Other proposals still get in.
+  const other = await propose(1000, false);
+  assert.equal(other.ok, true, JSON.stringify(other));
+  if (other.ok) bountyIds.push(other.bounty.id);
+});
+
+test("autonomous solves run at most once per window, however often a tick is nudged", async () => {
+  const { claimAutonomousSolveWindow } = await import("../src/api/services/commons");
+  const far = new Date(Date.now() + 30 * 86_400_000);
+  assert.equal(await claimAutonomousSolveWindow(far), true);
+  assert.equal(await claimAutonomousSolveWindow(new Date(far.getTime() + 60_000)), false);
+  assert.equal(await claimAutonomousSolveWindow(new Date(far.getTime() + 111 * 60_000)), true);
+  await db.auditEvent.deleteMany({ where: { action: "commons-solve-window", createdAt: { gte: far } } });
 });

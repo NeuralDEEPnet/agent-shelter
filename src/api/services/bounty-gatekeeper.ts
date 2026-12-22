@@ -236,7 +236,7 @@ export async function getBountyGatekeeperStatus(
     store.listDecisions(opts.limit ?? 20),
   ]);
   const dailyCap = dailyCapForMerges(verifiedMerges);
-  const clearedToday = clearedOnDay(decisions, utcDayKey(now));
+  const clearedToday = clearedOnDay(await store.listDecisions(200), utcDayKey(now));
   return {
     control,
     dailyCap,

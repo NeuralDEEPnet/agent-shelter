@@ -93,6 +93,17 @@ export function isBlockedHoneypotRepo(owner: string, repo: string): boolean {
   return false;
 }
 
+/** True when a text links to any page of an excluded GitHub repository. */
+export function namesBlockedRepo(text: string): boolean {
+  for (const m of text.matchAll(/\bgithub\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})/gi)) {
+    if (isBlockedHoneypotRepo(m[1]!, m[2]!.replace(/\.git$/i, ""))) return true;
+  }
+  return false;
+}
+
+/** Bounties the harvester proposed carry this prefix in their external key. */
+export const HARVESTER_KEY_PREFIX = "shelter:cash-harvester:";
+
 /** True for a bounty imported from an excluded repository ("github:owner/repo:kind:number"). */
 export function isBlockedExternalId(externalId: string | null | undefined): boolean {
   const m = /^github:([^/:\s]+)\/([^/:\s]+):(?:issue|pull):\d+$/i.exec(externalId ?? "");
@@ -250,7 +261,7 @@ async function resolveDeps(deps: HarvesterDeps) {
   const propose = deps.propose ?? (async (proposal: Proposal): Promise<ProposalResult> => {
     const { proposeBounty } = await import("./bounties");
     // Strangers' issues are never funded or opened automatically: the owner reviews each one first.
-    return proposeBounty(proposal, { posterKind: "agent", posterRef: "shelter:cash-harvester:v1", holdForOwner: true });
+    return proposeBounty(proposal, { posterKind: "agent", posterRef: `${HARVESTER_KEY_PREFIX}v1`, holdForOwner: true });
   });
   return { store, moderate, propose, fetchImpl: deps.fetchImpl ?? publicHttpsFetch, now: deps.now ?? (() => new Date()) };
 }
