@@ -1,6 +1,7 @@
 import { UTILITY_TOOL_SERVERS } from "@/api/services/foster-servers";
 import { executeDeclarativeCompute, type ComputeResult } from "@/api/services/declarative-compute";
 import { completeWithGeminiGrounded, completeWithGeminiReasoning, scrubKey, type ChatTurn, type GroundedCitation } from "@/api/services/model";
+import { parseGitHubTaskUrl } from "@/api/services/bounty-harvester";
 import { publicHttpsFetch } from "@/api/services/public-https";
 import { checkRemoteUrl } from "@/api/services/security";
 import { taskPolicy } from "@/api/services/task-policy";
@@ -52,6 +53,19 @@ export function extractReadableText(raw: string, contentType = "text/html"): { t
   return { title, text: text.slice(0, MAX_WEB_FETCH_CHARS) };
 }
 
+/** The readable part of a GitHub issue or pull request from the REST API. */
+function githubIssueText(raw: string): { title?: string; text: string } {
+  try {
+    const issue = JSON.parse(raw) as Record<string, unknown>;
+    const field = (v: unknown, max: number) => typeof v === "string" ? v.slice(0, max) : "";
+    const title = field(issue.title, 300);
+    const labels = Array.isArray(issue.labels) ? issue.labels.map(l => typeof l === "string" ? l : field((l as Record<string, unknown> | null)?.name, 60)).filter(Boolean).slice(0, 20) : [];
+    const head = [`Title: ${title}`, `State: ${field(issue.state, 20)}`, ...(labels.length ? [`Labels: ${labels.join(", ")}`] : [])];
+    const text = `${head.join("\n")}\n\n${field(issue.body, MAX_WEB_FETCH_CHARS)}`;
+    return { title: title || undefined, text: text.slice(0, MAX_WEB_FETCH_CHARS) };
+  } catch { return { text: raw.slice(0, MAX_WEB_FETCH_CHARS) }; }
+}
+
 async function boundedBody(res: Response): Promise<string> {
   if (Number(res.headers.get("content-length") ?? 0) > MAX_RESPONSE_BYTES) throw new Error("Response exceeds the 256 KiB body limit.");
   if (!res.body) return "";
@@ -78,11 +92,15 @@ export async function webFetchTool(rawUrl: string, opts: { fetchImpl?: typeof pu
   if (policy) return fail(policy);
   const verdict = checkRemoteUrl(trimmed);
   if (!verdict.ok) return fail(`Blocked URL: ${verdict.reason}`);
+  // A GitHub issue or pull request page is far larger than the body limit, so it is
+  // read through GitHub's public API instead. The source stays the page's own URL.
+  const github = parseGitHubTaskUrl(verdict.url.toString());
+  const requestUrl = github ? `https://api.github.com/repos/${github.owner}/${github.repo}/issues/${github.number}` : verdict.url.toString();
   try {
     const timeout = AbortSignal.timeout(boundedInt(opts.timeoutMs, 10_000, 1, 10_000));
     const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
     signal.throwIfAborted();
-    const res = await (opts.fetchImpl ?? publicHttpsFetch)(verdict.url.toString(), { method: "GET", headers: { accept: "text/html, application/json, text/plain;q=0.9", "user-agent": "agent-shelter-crawler/1.1" }, signal });
+    const res = await (opts.fetchImpl ?? publicHttpsFetch)(requestUrl, { method: "GET", headers: github ? { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "agent-shelter-crawler/1.1" } : { accept: "text/html, application/json, text/plain;q=0.9", "user-agent": "agent-shelter-crawler/1.1" }, signal });
     signal.throwIfAborted();
     if (!res.ok) return fail(`HTTP ${res.status}`);
     const type = res.headers.get("content-type") ?? "text/plain";
@@ -92,7 +110,7 @@ export async function webFetchTool(rawUrl: string, opts: { fetchImpl?: typeof pu
     // Check all fetched material, not only the prompt-sized excerpt.
     const unsafe = denied(raw);
     if (unsafe) return fail(unsafe);
-    const { title, text } = extractReadableText(raw, type);
+    const { title, text } = github ? githubIssueText(raw) : extractReadableText(raw, type);
     return { ok: true, url: verdict.url.toString(), status: res.status, title: title ? safe(title, 140) : undefined, text: safe(text, MAX_WEB_FETCH_CHARS), durationMs: Date.now() - started };
   } catch (error) { return fail(error instanceof Error ? error.message : "The source could not be fetched."); }
 }
@@ -219,9 +237,11 @@ function canonicalUrl(raw: string): string | null {
   verdict.url.hash = "";
   return verdict.url.toString();
 }
-function taskUrls(task: string): string[] {
-  return [...new Set((task.match(/https:\/\/[^\s<>"`]+/g) ?? []).map(s => canonicalUrl(s.replace(/[),.;!?]+$/, ""))).filter((s): s is string => !!s))].slice(0, 4);
+/** The public https sources a text names, canonical and in order, at most four: what a loop reads first. */
+export function sourceUrlsIn(text: string): string[] {
+  return [...new Set((text.match(/https:\/\/[^\s<>"`]+/g) ?? []).map(s => canonicalUrl(s.replace(/[),.;!?]+$/, ""))).filter((s): s is string => !!s))].slice(0, 4);
 }
+const taskUrls = sourceUrlsIn;
 async function withSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
@@ -234,6 +254,10 @@ async function withSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<
 export async function runAgentLoop(input: {
   system: string; task: string; tier?: "fast" | "pro"; maxSteps?: number; maxOutputTokens?: number; allowWeb?: boolean; allowCompute?: boolean; allowMcp?: boolean;
   deps?: AgentLoopDeps; signal?: AbortSignal; timeoutMs?: number; beforeProviderCall?: (model: string) => Promise<void>;
+  /** Sources the caller vouches for (the person's own message): read first and required. Default: the sources the task names. */
+  sourceUrls?: string[];
+  /** More addresses the model may read, such as sources from the person's earlier messages. */
+  fetchableUrls?: string[];
 }): Promise<{ answer: string; steps: AgentStepTrace[]; citations: GroundedCitation[]; model: string; totalDurationMs: number; verification: { ok: boolean; unmet: string[] } }> {
   const started = Date.now();
   const steps: AgentStepTrace[] = [];
@@ -256,7 +280,10 @@ export async function runAgentLoop(input: {
   const fetchPage = input.deps?.webFetch ?? ((url, options) => webFetchTool(url, options));
   const compute = input.deps?.runCompute ?? (json => runSandboxedCompute(json));
   const mcp = input.deps?.callMcp ?? callShelterMcpTool;
-  const requiredUrls = taskUrls(input.task);
+  const requiredUrls = input.sourceUrls ? sourceUrlsIn(input.sourceUrls.join("\n")) : taskUrls(input.task);
+  // The model may read only these addresses and the sources this run's searches return.
+  // An address it makes up could carry the conversation out in its query string.
+  const fetchable = new Set([...requiredUrls, ...(input.fetchableUrls ?? []).flatMap(u => canonicalUrl(u) ?? [])]);
   const requiresCompute = /\b(?:regex|regular expression|calculat\w*|compute|arithmetic|math|fee\s*table|percentage|word[ -]?count|unit economics)\b/i.test(input.task) || /\d\s*[+*/×÷]\s*\d/.test(input.task);
   const requiresResearch = /\b(?:current|latest|today|live\s+(?:facts|prices|pricing|data)|pricing|regulations?)\b/i.test(input.task);
   const missing = () => {
@@ -277,7 +304,7 @@ export async function runAgentLoop(input: {
     const source = out.ok && canonicalUrl(out.url) === canonicalUrl(url) && out.text.trim() ? canonicalUrl(out.url) : null;
     const unsafe = out.ok ? denied(out.text) : null;
     if (unsafe) throw new Error(unsafe);
-    if (source) citations.set(source, { title: safe(out.title ?? new URL(source).hostname, 160), url: source });
+    if (source) { citations.set(source, { title: safe(out.title ?? new URL(source).hostname, 160), url: source }); fetchable.add(source); }
     observe("web_fetch", `Fetch ${url}`, { url }, source ? out.text : (out.error ?? "No source text or mismatched source URL."), !!source, out.durationMs, source ?? undefined);
   }
   activeLoops++;
@@ -306,8 +333,10 @@ export async function runAgentLoop(input: {
       turns.push({ role: "assistant", content: JSON.stringify(parsed).slice(0, 12000) });
       if (steps.length >= MAX_LOOP_STEPS) { turns.push({ role: "user", content: "Tool budget reached. No more tools are available; final answer must disclose missing evidence." }); break; }
       if (parsed.action === "web_fetch") {
+        const target = canonicalUrl(parsed.url);
         if (input.allowWeb === false) observe("web_fetch", "Web fetch disabled", {}, "Disabled for this run.", false, 0);
-        else await doFetch(parsed.url);
+        else if (!target || !fetchable.has(target)) observe("web_fetch", "Address not fetched", { url: safe(parsed.url, 300) }, "Only addresses from the request or from this run's search results can be read. Search first, then fetch a result.", false, 0);
+        else await doFetch(target);
       } else if (parsed.action === "web_search") {
         if (input.allowWeb === false) { observe("web_search", "Web search disabled", {}, "Disabled for this run.", false, 0); continue; }
         const out = await withSignal(search(parsed.query, input.task.slice(0, 800), dispatch), signal);
@@ -315,7 +344,7 @@ export async function runAgentLoop(input: {
         if (discovered) return result(discovered, ["policy-refusal"]);
         const found = out.citations.filter(validCitation);
         const ok = out.ok && found.length > 0 && !!out.summary.trim();
-        if (ok) for (const c of found) citations.set(c.url, { title: safe(c.title, 160), url: safe(c.url, 600) });
+        if (ok) for (const c of found) { citations.set(c.url, { title: safe(c.title, 160), url: safe(c.url, 600) }); const known = canonicalUrl(c.url); if (known) fetchable.add(known); }
         observe("web_search", `Search ${parsed.query}`, { query: parsed.query }, ok ? JSON.stringify({ summary: out.summary, citations: found }) : (out.error ?? "No grounded sources returned."), ok, out.durationMs);
       } else if (parsed.action === "run_compute") {
         if (input.allowCompute === false) { observe("run_compute", "Compute disabled", {}, "Disabled for this run.", false, 0); continue; }

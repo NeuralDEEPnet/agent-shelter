@@ -36,6 +36,8 @@ const serverSchema = z.object({
     .transform((v) => v.trim().toLowerCase() === "true"),
   /** Daily ceiling on model units the whole shelter may spend (all residents). */
   SHELTER_GLOBAL_DAILY_UNITS: z.coerce.number().int().positive().default(400),
+  /** Most of SHELTER_GLOBAL_DAILY_UNITS (in percent) that unpaid autonomous work (bounty solves and free problem-solver chats) may use per UTC day. Paid hires keep the rest, so a busy day of free work never turns a paying customer away. */
+  SHELTER_AUTONOMOUS_SHARE_PCT: z.coerce.number().int().min(0).max(100).default(50),
   /** Default daily stipend per approved resident, in model units. */
   /** Compute the shelter spends per UTC day on screening new intakes. Kept apart from SHELTER_GLOBAL_DAILY_UNITS so a busy intake day never switches off questions or hires; an intake past it waits and is screened the next day. */
   SHELTER_SCREENING_DAILY_UNITS: z.coerce.number().int().positive().default(400),
