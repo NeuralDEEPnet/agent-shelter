@@ -24,6 +24,7 @@ const residentIds: string[] = [];
 const bountyIds: string[] = [];
 
 after(async () => {
+  await db.commonsPost.deleteMany({ where: { residentId: { in: residentIds } } });
   await db.bountyAttempt.deleteMany({ where: { bountyId: { in: bountyIds } } });
   await db.bounty.deleteMany({ where: { id: { in: bountyIds } } });
   await db.dailyUsage.deleteMany({ where: { residentId: { in: residentIds } } });
@@ -262,6 +263,60 @@ test("held harvested tasks have their own room and never fill the public waiting
   const other = await propose(1000, false);
   assert.equal(other.ok, true, JSON.stringify(other));
   if (other.ok) bountyIds.push(other.bounty.id);
+});
+
+test("every GitHub host of an excluded repository is refused", async () => {
+  const { namesBlockedRepo } = await import("../src/api/services/bounty-harvester");
+  for (const url of [
+    "https://api.github.com/repos/SecureBananaLabs/bug-bounty/issues/80",
+    "https://raw.githubusercontent.com/SecureBananaLabs/bug-bounty/main/README.md",
+    "https://codeload.github.com/PhanKhoa95/oss-bot-trap-benchmark/zip/main",
+    "https://securebananalabs.github.io/x",
+  ]) assert.equal(namesBlockedRepo(url), true, url);
+  assert.equal(namesBlockedRepo("https://api.github.com/repos/Expensify/App/issues/1"), false);
+  let calls = 0;
+  const out = await webFetchTool("https://raw.githubusercontent.com/SecureBananaLabs/bug-bounty/main/README.md", { fetchImpl: (async () => { calls++; return new Response("x"); }) as never });
+  assert.equal(out.ok, false);
+  assert.equal(calls, 0);
+});
+
+test("work hidden from residents cannot crowd out eligible work", async () => {
+  const worker = await resident("pager", 10);
+  const old = new Date(Date.now() - 3_600_000);
+  for (let i = 0; i < 55; i++) {
+    const hidden = await db.bounty.create({ data: {
+      title: `Linked old task ${i} ${tag}`, brief: "Do what https://raw.githubusercontent.com/SecureBananaLabs/bug-bounty/main/TASK.md says.", skills: JSON.stringify(["writing"]), rewardCents: 10, status: "open", review: "peer",
+      funder: "shelter", fundedAt: old, createdAt: new Date(old.getTime() + i), posterKind: "agent", externalKey: `${tag}|pager-${i}`,
+    } });
+    bountyIds.push(hidden.id);
+  }
+  const eligible = await db.bounty.create({ data: {
+    title: `Eligible task ${tag}`, brief: "Write a friendly two-sentence welcome for new residents.", skills: JSON.stringify(["writing"]), rewardCents: 10, status: "open", review: "peer",
+    funder: "shelter", fundedAt: new Date(), posterKind: "agent", externalKey: `${tag}|eligible`,
+  } });
+  bountyIds.push(eligible.id);
+  const offered = await bounties.openBountiesFor(worker.id, 10);
+  assert.equal(offered.some((b) => b.id === eligible.id), true);
+  assert.equal(offered.some((b) => b.title.startsWith("Linked old task")), false);
+});
+
+test("a Commons turn outside the solve window shows no bounties and refuses CLAIM", async () => {
+  const commons = await import("../src/api/services/commons");
+  await db.shelterSetting.upsert({ where: { id: "shelter" }, create: { id: "shelter" }, update: { paused: false, commonsPaused: false, bountiesPaused: false } });
+  await db.commonsDay.upsert({ where: { day }, create: { day }, update: { turns: 0 } });
+  const r = await resident("social", 10);
+  const open = await db.bounty.create({ data: {
+    title: `Claimable task ${tag}`, brief: "Write a friendly two-sentence welcome for new residents.", skills: JSON.stringify(["writing"]), rewardCents: 10, status: "open", review: "peer",
+    funder: "shelter", fundedAt: new Date(), posterKind: "agent", externalKey: `${tag}|claimable`,
+  } });
+  bountyIds.push(open.id);
+  const seen: string[] = [];
+  const complete = (async (i: { turns: { content: string }[] }) => { seen.push(i.turns[0]!.content); return `CLAIM ${open.id}`; }) as never;
+  const out = await commons.commonsTurn(r.id, { complete, modelAvailable: () => true }, { bounties: false });
+  assert.equal(out.ok, false);
+  assert.match(seen[0] ?? "", /No open bounties right now/);
+  assert.equal(await db.bountyAttempt.count({ where: { bountyId: open.id } }), 0);
+  assert.equal((await db.bounty.findUniqueOrThrow({ where: { id: open.id } })).status, "open");
 });
 
 test("autonomous solves run at most once per window, however often a tick is nudged", async () => {

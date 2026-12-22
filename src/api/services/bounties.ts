@@ -643,7 +643,7 @@ export type OpenBounty = { id: string; title: string; brief: string; criteria: s
  */
 export function notForResidents(b: { externalId: string | null; externalKey: string | null; funder: string; title: string; brief: string; criteria: string | null }): string | null {
   if (isBlockedExternalId(b.externalId) || namesBlockedRepo(`${b.title}\n${b.brief}\n${b.criteria ?? ""}`)) return "This task comes from a repository excluded from Shelter work.";
-  if (b.externalKey?.startsWith(HARVESTER_KEY_PREFIX) && b.funder === "treasury-auto") return "This harvested outside task waits for the owner to fund it.";
+  if (b.externalKey?.startsWith(HARVESTER_KEY_PREFIX) && b.funder === "treasury-auto") return "This harvested outside task was opened by the treasury before owner review. The owner can cancel it, which returns its funding to the treasury.";
   return null;
 }
 
@@ -657,20 +657,25 @@ export async function openBountiesFor(residentId: string, limit = 5): Promise<Op
   const s = await settings();
   if (s.bountiesPaused || s.paused) return [];
   const tried = (await db.bountyAttempt.findMany({ where: { residentId }, select: { bountyId: true } })).map((a) => a.bountyId);
-  const rows = await db.bounty.findMany({
-    where: {
-      status: "open",
-      AND: [
-        { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-        { OR: [{ funderResidentId: null }, { funderResidentId: { not: residentId } }] },
-      ],
-      ...(tried.length ? { id: { notIn: tried } } : {}),
-    },
-    orderBy: [{ createdAt: "asc" }],
-    // Read past rows that are filtered out below, so they cannot hide eligible work.
-    take: 50,
-  });
-  return rows.filter((b) => !notForResidents(b)).slice(0, Math.max(1, Math.min(10, limit))).map(toOpen);
+  const want = Math.max(1, Math.min(10, limit));
+  const where = {
+    status: "open",
+    AND: [
+      { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+      { OR: [{ funderResidentId: null }, { funderResidentId: { not: residentId } }] },
+      // Harvested tasks only the treasury opened are left out in the query itself, so they cannot crowd the pages below.
+      { OR: [{ externalKey: null }, { NOT: { externalKey: { startsWith: HARVESTER_KEY_PREFIX } } }, { NOT: { funder: "treasury-auto" } }] },
+    ],
+    ...(tried.length ? { id: { notIn: tried } } : {}),
+  };
+  // Excluded sources are found in the text, so read page by page until enough eligible work is found.
+  const out: OpenBounty[] = [];
+  for (let page = 0; page < 10 && out.length < want; page++) {
+    const rows = await db.bounty.findMany({ where, orderBy: [{ createdAt: "asc" }, { id: "asc" }], skip: page * 50, take: 50 });
+    out.push(...rows.filter((b) => !notForResidents(b)).map(toOpen));
+    if (rows.length < 50) break;
+  }
+  return out.slice(0, want);
 }
 
 export type ClaimOutcome = { ok: true; bounty: OpenBounty; attemptId: string } | { ok: false; reason: "paused" | "not-open" | "cap" | "already-tried" | "invalid"; detail: string };

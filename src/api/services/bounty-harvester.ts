@@ -93,10 +93,19 @@ export function isBlockedHoneypotRepo(owner: string, repo: string): boolean {
   return false;
 }
 
-/** True when a text links to any page of an excluded GitHub repository. */
+/**
+ * True when a text links to an excluded repository on any GitHub host: its pages, its API,
+ * its raw files and archives, or an excluded account's github.io site.
+ */
 export function namesBlockedRepo(text: string): boolean {
-  for (const m of text.matchAll(/\bgithub\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})/gi)) {
+  const owner = "([A-Za-z0-9][A-Za-z0-9-]{0,38})";
+  const repo = "([A-Za-z0-9_.-]{1,100})";
+  const repoLinks = new RegExp(`(?:^|[^A-Za-z0-9.-])(?:(?:www\\.)?github\\.com|api\\.github\\.com/repos|raw\\.githubusercontent\\.com|codeload\\.github\\.com)/${owner}/${repo}`, "gi");
+  for (const m of text.matchAll(repoLinks)) {
     if (isBlockedHoneypotRepo(m[1]!, m[2]!.replace(/\.git$/i, ""))) return true;
+  }
+  for (const m of text.matchAll(new RegExp(`(?:^|[^A-Za-z0-9.-])${owner}\\.github\\.io\\b`, "gi"))) {
+    if (BLOCKED_HONEYPOT_OWNERS.has(m[1]!.toLowerCase())) return true;
   }
   return false;
 }

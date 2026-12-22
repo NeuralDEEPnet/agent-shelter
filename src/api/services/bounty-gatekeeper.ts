@@ -236,7 +236,7 @@ export async function getBountyGatekeeperStatus(
     store.listDecisions(opts.limit ?? 20),
   ]);
   const dailyCap = dailyCapForMerges(verifiedMerges);
-  const clearedToday = clearedOnDay(await store.listDecisions(200), utcDayKey(now));
+  const clearedToday = clearedOnDay(await store.listDecisions(100), utcDayKey(now));
   return {
     control,
     dailyCap,
@@ -280,7 +280,7 @@ export async function runGatekeeperAudit(
     store.getControl(),
     store.countVerifiedMerges(),
     store.countSubmittedOnDay(utcDayKey(now)),
-    store.listDecisions(200),
+    store.listDecisions(100),
   ]);
   const dailyCap = dailyCapForMerges(verifiedMerges);
   // Submissions are posted by hand and not recorded yet, so other bounties cleared today count too.

@@ -92,7 +92,7 @@ export async function webFetchTool(rawUrl: string, opts: { fetchImpl?: typeof pu
   if (policy) return fail(policy);
   const verdict = checkRemoteUrl(trimmed);
   if (!verdict.ok) return fail(`Blocked URL: ${verdict.reason}`);
-  if (/^(?:www\.)?github\.com$/i.test(verdict.url.hostname) && namesBlockedRepo(verdict.url.toString())) return fail("Blocked URL: the repository is excluded from Shelter work.");
+  if (namesBlockedRepo(verdict.url.toString())) return fail("Blocked URL: the repository is excluded from Shelter work.");
   // A GitHub issue or pull request page is far larger than the body limit, so it is
   // read through GitHub's public API instead. The source stays the page's own URL.
   const github = parseGitHubTaskUrl(verdict.url.toString());
