@@ -9,11 +9,16 @@ on:
     - cron: "*/30 * * * *"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   manifests:
+    timeout-minutes: 10
     if: github.event_name != 'schedule' || github.event.schedule == '30 5 * * *'
     runs-on: ubuntu-latest
     steps:
@@ -33,12 +38,14 @@ jobs:
         run: node --test .github/scripts/bounty-intake.test.cjs
 
   live:
+    timeout-minutes: 10
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       issues: write
     steps:
+      - uses: actions/checkout@v4
       - name: Live discovery endpoints answer
         id: probe
         env:
@@ -84,6 +91,7 @@ jobs:
             }
 
   check:
+    timeout-minutes: 25
     # Public build: no private registry needed (see stubs/README.md).
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
