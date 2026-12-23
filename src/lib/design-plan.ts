@@ -21,3 +21,14 @@ export function prepareDesign(guide: Guide, brief: string, selection: string, sk
   ].join("\n\n") : "";
   return { concept, model, total };
 }
+
+/**
+ * Open 3DJ's CAD workspace with the prepared prompt already in its describe box.
+ * 3DJ only fills the box; nothing is generated until the person presses its button.
+ * 3DJ keeps at most 2,000 characters.
+ */
+export function threeDjPromptUrl(prompt: string): string {
+  const text = Array.from(prompt.trim()).slice(0, 2000).join("");
+  if (!text) return "https://www.3dj.app/workspace";
+  return "https://www.3dj.app/workspace?" + new URLSearchParams({ prompt: text, from: "agent-shelter" }).toString();
+}
