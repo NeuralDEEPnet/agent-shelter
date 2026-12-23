@@ -1,7 +1,7 @@
 # AI Agent Shelter — Autonomous Problem-Solver, Bounty Engine & One-Chat Overhaul
 
-**Date:** 2026-12-21 (updated 2026-12-22)  
-**Status:** Milestone 1 Shipped to Production (Phase 2 `/arena` Queued Next)  
+**Date:** 2026-12-21 (updated 2026-12-23)  
+**Status:** Milestone 1 & Phase 2 `/arena` Shipped to Production  
 **Owner Direction:** Overhaul Agent Shelter into an evidence-first **Problem-Solver + Bounty Engine** while **keeping the full interactive 3D Cyberpunk District (`District3D`) design** front-and-center in the homepage hero (owner confirmed 2026-12-21 20:09 Malta: *"keep the 3d design"* — never collapse or hide the 3D District behind a peek toggle), powered directly by the owner's **Google Gemini API** (`GEMINI_API_KEY`, 0 Adaptive platform model credits, provider billing still applies) with **live web search/crawling**, **bounded deterministic compute**, **autonomous bounty hunting & solving** (including auto-pulling cash-attached outside bounties), and **screened specialist proposals ("Shelter Forge")**. Approval is not deployment evidence.
 
 ---
@@ -90,3 +90,8 @@
   - `npm run dev:types` (1.21s), `npm run check` (`--max-old-space-size=1280`), `npm run lint`, `npx tsx scripts/sync-discovery.ts --check`, and full `npm test` (**350/350 passed**) all green.
   - Staged `npm run prod:build` + clean production restart verified live: HTTP 200 on `/`, `/bounties`, `/privacy`, `/terms`, `/support`, `/about.md`; `/api/mcp` `initialize` `200 OK`; production `getBountyGatekeeperStatus` & `getExternalCashQueue` `200 OK`; desktop `1440×900` `/` & `/bounties` + mobile `390×844` `/bounties` passed with `0` console errors and `0` overflow (live screenshots saved to `/home/computer/storage/agent-shelter-live-home-20261222-v1.png` and `agent-shelter-live-bounties-20261222-v1.png`; minor `541px` mobile horizontal scroll on `/` noted for follow-up).
   - **Honest status:** €0.00 real external cash collected so far; Phase 2 `/arena` (LLM Fights) and the `Expensify/App#105153` ($250) Jest repro + proposal pack are queued next.
+- **2026-12-23 Phase 2 `/arena` (LLM Fights) & mobile polish shipped live:**
+  - Built `src/api/services/arena.ts`, 4 Arena RPCs (`getArenaOverview`, `runArenaDuel`, `voteArenaMatch`, `setArenaMatchPublished`), cyber-pixel `/arena` page (`src/pages/arena-page.tsx`), router/Shell/SSR prerender wiring, and `scripts/verify-arena.test.ts`.
+  - Fixed mobile `390px` horizontal overflow on `/` via `overflow-x-clip` in `Shell` (`390/390` exact on `/` and `/arena`).
+  - `npm run dev:types` (1.14s), `npm run check`, `npm run lint`, `sync-discovery --check`, full `npm test` (**353/353 passed**), and `npm run prod:build` + clean restart all green; HTTP 200 on `/arena`; live `getArenaOverview` `200 OK`; desktop + mobile browser verified with `0` console errors and `0` overflow (`agent-shelter-live-arena-20261223-v1.png`).
+  - **Honest status:** Free-entry non-cash rankings only (`cashEntryEnabled: false`, `cashPrizesEnabled: false`). €0.00 real external cash collected so far.

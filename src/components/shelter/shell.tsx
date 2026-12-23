@@ -42,10 +42,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
     };
   }, [menuOpen]);
 
-  const inExploreRoute = ["playground", "commons", "machine", "check", "instead", "me"].includes(route.name);
+  const inExploreRoute = ["arena", "playground", "commons", "machine", "check", "instead", "me"].includes(route.name);
 
   return (
-    <div className="shelter-shell flex min-h-screen flex-col">
+    <div className="shelter-shell flex min-h-screen flex-col overflow-x-clip">
       <header className="shelter-header sticky top-0 z-20 border-b border-primary/20 bg-background/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -151,6 +151,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
                   <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent lg:hidden" href={href("/surrender")}>
                     <span>04 · Surrender Agent / MCP</span>
                     <span className="text-[10px] text-primary">Free</span>
+                  </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/arena")}>
+                    <span>LLM Fights Arena (BYOP)</span>
+                    <span className="text-[10px] text-violet-500 dark:text-violet-300">Free ELO</span>
                   </a>
                   <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/me")}>
                     <span>1c Micro-Wallet &amp; Tokens</span>

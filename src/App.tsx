@@ -28,6 +28,7 @@ const PlaygroundPage = lazyPage(() => import("@/pages/playground-page").then(m =
 const MachinePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MachinePage })));
 const CommonsPage = lazyPage(() => import("@/pages/commons-page").then(m => ({ default: m.CommonsPage })));
 const BountiesPage = lazyPage(() => import("@/pages/bounties-page").then(m => ({ default: m.BountiesPage })));
+const ArenaPage = lazyPage(() => import("@/pages/arena-page").then(m => ({ default: m.ArenaPage })));
 const CheckPage = lazyPage(() => import("@/pages/check-page").then(m => ({ default: m.CheckPage })));
 const InsteadPage = lazyPage(() => import("@/pages/instead-page").then(m => ({ default: m.InsteadPage })));
 const MePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MePage })));
@@ -102,6 +103,8 @@ function RoutePage() {
       return <CommonsPage />;
     case "bounties":
       return <BountiesPage />;
+    case "arena":
+      return <ArenaPage />;
     case "overflow":
       return <OverflowPage />;
     case "check":

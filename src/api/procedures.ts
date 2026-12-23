@@ -116,6 +116,7 @@ import { failProblemEnqueue, getPrivateSolverSession, prepareProblemSolve } from
 import type { SolverSessionView } from "@/lib/solver-contract";
 import type { ExternalCashQueueItem, IngestGitHubOutcome } from "@/api/services/bounty-harvester";
 import type { GatekeeperControl, GatekeeperDecision, GatekeeperStatus, SubmissionChannel } from "@/api/services/bounty-gatekeeper";
+import type { ArenaFighterInput, ArenaMatchRecord, ArenaMode, ArenaOverview } from "@/api/services/arena";
 import type { BountySolveTrace } from "@/api/services/bounty-solver";
 import type { ForgeOutcome } from "@/api/services/agent-forge";
 
@@ -2023,6 +2024,83 @@ export async function _screenNow(input: { residentId: string }) {
   if (!residentId) return refuse(notices.invalid("Resident ID is required."));
   const { screenResident } = await import("@/api/services/shelter");
   return screenResident(residentId);
+}
+
+/** Public + viewer-scoped LLM Fights (/arena) overview: ELO leaderboard, published matches, and free-entry policy. */
+export async function getArenaOverview(): Promise<Result<ArenaOverview>> {
+  const userId = await currentUserId();
+  try {
+    const { getArenaOverview: loadArena } = await import("@/api/services/arena");
+    return ok(await loadArena(userId));
+  } catch { return refuse(notices.unavailable("The LLM Fights arena is temporarily unavailable.")); }
+}
+
+/** Signed-in: run a bounded head-to-head LLM Fight with Shelter-free direct Gemini or ephemeral BYOP keys. */
+export async function runArenaDuel(input: {
+  mode: ArenaMode;
+  prompt: string;
+  fighterA: ArenaFighterInput;
+  fighterB: ArenaFighterInput;
+  publishPublic?: boolean;
+}): Promise<Result<{ match: Omit<ArenaMatchRecord, "ownerUserId"> }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const mode: ArenaMode = input?.mode === "micro-game" || input?.mode === "code-duel" || input?.mode === "prompt-duel" ? input.mode : "micro-game";
+  try {
+    const { runArenaDuel: executeDuel } = await import("@/api/services/arena");
+    const out = await executeDuel({
+      userId,
+      mode,
+      prompt: typeof input?.prompt === "string" ? input.prompt : "",
+      fighterA: input?.fighterA,
+      fighterB: input?.fighterB,
+      publishPublic: Boolean(input?.publishPublic),
+    });
+    if (!out.ok) {
+      if (out.code === "quota") return refuse(notices.quota(out.detail));
+      return refuse(notices.invalid(out.detail));
+    }
+    return ok({ match: out.match }, [
+      notices.info(
+        "Arena match complete",
+        out.match.published
+          ? "Published to the Arena feed and ELO leaderboard."
+          : "Saved privately to your Arena matches (toggle Publish to share).",
+      ),
+    ]);
+  } catch { return refuse(notices.unavailable("Arena duel failed safely without saving any API keys.")); }
+}
+
+/** Signed-in: cast one vote (A or B) on a published Arena match to update ELO rankings. */
+export async function voteArenaMatch(input: { matchId: string; choice: "A" | "B" }): Promise<Result<{ votesA: number; votesB: number }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  const matchId = cleanParam(input?.matchId);
+  if (!matchId) return refuse(notices.invalid("Match ID is required."));
+  const choice = input?.choice === "A" || input?.choice === "B" ? input.choice : null;
+  if (!choice) return refuse(notices.invalid("Pick Fighter A or Fighter B."));
+  const { voteArenaMatch: castVote } = await import("@/api/services/arena");
+  const out = await castVote({ matchId, userId, choice });
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ votesA: out.votesA, votesB: out.votesB }, [notices.info("Vote recorded", "ELO rankings updated.")]);
+}
+
+/** Signed-in owner of a private Arena match: explicitly opt in/out of public Arena publishing. */
+export async function setArenaMatchPublished(input: { matchId: string; published: boolean }): Promise<Result<{ published: boolean }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  const matchId = cleanParam(input?.matchId);
+  if (!matchId) return refuse(notices.invalid("Match ID is required."));
+  const { setArenaMatchPublished: togglePublish } = await import("@/api/services/arena");
+  const out = await togglePublish({ matchId, userId, published: Boolean(input?.published) });
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ published: out.published }, [
+    notices.info(
+      out.published ? "Match published" : "Match set private",
+      out.published ? "Now visible on the public Arena feed." : "Removed from the public Arena feed.",
+    ),
+  ]);
 }
 
 /** Owner view of the Stripe crypto onramp (test mode): health, today's count, status totals, latest sessions. */

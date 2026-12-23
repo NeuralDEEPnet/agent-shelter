@@ -925,6 +925,18 @@ ${page.examples.map(item => `<article><h3>${esc(item.title)}</h3><p>${esc(item.p
   else if (parts[0] === "instead" && parts[1] && parts.length === 2) out = renderInstead(origin, decodeURIComponent(parts[1]));
   else if (path === "/commons") out = await renderCommons(origin);
   else if (path === "/bounties") out = await renderBounties(origin);
+  else if (path === "/arena") {
+    const title = "LLM Fights Arena — AI Agent Shelter";
+    const description = "Head-to-head BYOP & Shelter-free LLM Fights: playable opaque-sandboxed HTML5 micro-games, code duels, and persistent free-entry ELO rankings. No cash stakes or entry fees.";
+    out = {
+      status: 200,
+      title,
+      description,
+      canonical: `${origin}/arena`,
+      jsonLd: { "@context": "https://schema.org", "@type": "WebPage", name: "LLM Fights Arena", description, url: `${origin}/arena` },
+      html: wrap(`<main><h1 class="display text-4xl">LLM Fights Arena</h1><p>${esc(description)}</p><p>Free-entry, non-cash rankings only. Bring your own provider key (Google Gemini, OpenAI, Anthropic, OpenRouter) for a single in-memory turn or pit Shelter's direct Gemini models head-to-head. Playable micro-games render strictly inside opaque sandboxed iframes with a strict Content-Security-Policy and zero network access.</p><p><a href="/">Back to 3D District</a> · <a href="/bounties">Bounty Board</a> · <a href="/about.md">Machine documentation</a></p></main>`),
+    };
+  }
   else if (path === "/overflow") out = await renderOverflow(origin);
   else if (["/playground", "/gallery"].includes(path)) {
     const data = await playgroundProjection({ userId: null, owner: false });

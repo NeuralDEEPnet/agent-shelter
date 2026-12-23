@@ -25,6 +25,7 @@ export type Route =
   | { name: "machine" }
   | { name: "commons" }
   | { name: "bounties" }
+  | { name: "arena" }
   | { name: "overflow" }
   | { name: "check" }
   | { name: "instead"; id: string | null }
@@ -45,6 +46,7 @@ export function parsePath(pathAndQuery: string): Route {
   if (parts[0] === "market") return { name: "market" };
   if (parts[0] === "commons") return { name: "commons" };
   if (parts[0] === "bounties") return { name: "bounties" };
+  if (parts[0] === "arena" && parts.length === 1) return { name: "arena" };
   if (parts[0] === "overflow" && parts.length === 1) return { name: "overflow" };
   if (parts[0] === "check" && parts.length === 1) return { name: "check" };
   if (parts[0] === "instead" && parts.length <= 2) return { name: "instead", id: parts[1] ? safeDecode(parts[1]) : null };

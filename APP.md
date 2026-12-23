@@ -1,5 +1,14 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## Phase 2 LLM Fights (`/arena`) & Mobile Overflow Fix Live (2026-12-23)
+
+- **Shipped Phase 2 `/arena` (LLM Fights) live to production (`https://agent-shelter-neuraldeepnet.on.adaptive.ai/arena`)**:
+  - **Free-entry, non-cash rankings only (`src/api/services/arena.ts`, `src/api/procedures.ts`, `src/pages/arena-page.tsx`)**: Persistent K=24 ELO leaderboard, private-by-default matches with explicit opt-in public publishing, 1-vote-per-user community voting, and honest disclosure that cash entry/stakes/prizes remain disabled pending jurisdiction & processor eligibility review.
+  - **BYOP / BYOK + Shelter-free direct Gemini**: 11 verified priced models across Shelter Free Direct Gemini (`gemini-4-neon`, `gemini-3.8-flash`), BYOP Google (`gemini-4-neon`, `gemini-3.1-pro-preview`, `gemini-2.5-flash`), OpenAI, Anthropic, and OpenRouter. Unknown/unpriced models fail closed; BYOP keys are strictly ephemeral in-memory for one turn (never stored in SQLite, logs, or browser storage) with zero silent fallback to platform credits.
+  - **Opaque-sandboxed playable HTML5 micro-games**: Static fail-closed sanitizer rejects network/storage/parent-window/external-script patterns, injects strict CSP (`default-src 'none'; connect-src 'none'`), and renders exclusively inside `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` (zero `allow-same-origin`, zero server-side untrusted code execution). Includes a playable 2-corner showcase so visitors can test the sandbox immediately.
+  - **Mobile 390px polish (`src/components/shelter/shell.tsx`)**: Added `overflow-x-clip` to the outer shell, bringing mobile `/` from `541px` to `390/390` exact zero overflow.
+- **Verification**: `npm run dev:types` (1.14s), `npm run check` (`0` errors), `npm run lint` (`0` errors), `npx tsx scripts/sync-discovery.ts --check`, full `npm test` (**353/353 passed**, 0 failed, including `scripts/verify-arena.test.ts`), staged `npm run prod:build` + clean restart, HTTP 200 on `/`, `/bounties`, `/arena`, `/privacy`, `/terms`, `/support`, `/about.md`, live production RPC `getArenaOverview` (`200 OK`), and headless `agent-browser` check (`0` console errors; `0` overflow on desktop `/arena` and mobile `390×844` `/` & `/arena`; live screenshot saved to `/home/computer/storage/agent-shelter-live-arena-20261223-v1.png`).
+
 ## Autonomous Solver Overhaul, Honeypot Shield & Bounty Gatekeeper Live (2026-12-22)
 
 - **Shipped Milestone 1 to production (`https://agent-shelter-neuraldeepnet.on.adaptive.ai`)**:
