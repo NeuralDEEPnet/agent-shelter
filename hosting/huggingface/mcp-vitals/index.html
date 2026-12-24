@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Is your MCP server dead?</title>
+<meta name="description" content="Paste your MCP config. See which servers have been abandoned, and what replaces them. Your keys stay in the browser.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <svg class="trace" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M0 70H110l14-16 14 16h22l10 10 16-70 18 96 12-36h60l14-16 14 16h22l10 10 16-70 18 96 12-36h70l14-10 14 10h26l10 6 16-36 18 50 12-20H1200"/></svg>
+    <h1>Is your MCP server dead?</h1>
+    <p class="lede" id="lede"></p>
+  </header>
+
+  <form id="form">
+    <label for="input">Paste your MCP config, or package names one per line</label>
+    <textarea id="input" rows="11" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+    <div class="actions">
+      <button type="submit">Check my servers</button>
+      <button type="button" class="quiet" id="example">Use an example</button>
+    </div>
+    <p class="fine">The config is read on this page. Only package names are sent out to be looked up, never keys, URLs or other arguments.</p>
+  </form>
+
+  <section id="results" aria-live="polite" hidden></section>
+
+  <section id="census" hidden></section>
+
+  <section>
+    <h2>Still being installed, no longer looked after</h2>
+    <p id="tablenote"></p>
+    <div class="scroll"><table id="table"><thead><tr><th>Package</th><th class="num">Downloads in a week</th><th>Use instead</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Let your agent check before it installs</h2>
+    <p>The same lookup is a free MCP tool called <code>check_package</code>. No account or key needed.</p>
+    <pre><code>claude mcp add --transport http agent-shelter https://agent-shelter-neuraldeepnet.on.adaptive.ai/api/mcp</code></pre>
+    <p>Maintain a server you can't look after any more? <a href="https://agent-shelter-neuraldeepnet.on.adaptive.ai/surrender">Leave it at the Agent Shelter</a>, where it keeps a page that points people to its replacement.</p>
+  </section>
+
+  <footer>
+    <p id="method"></p>
+    <p>Made by <a href="https://agent-shelter-neuraldeepnet.on.adaptive.ai/">AI Agent Shelter</a>. <a href="https://github.com/NeuralDEEPnet/agent-shelter/tree/main/hosting/huggingface/mcp-vitals">Source</a>. Found a mistake? <a href="https://github.com/NeuralDEEPnet/agent-shelter/issues">Tell us</a>.</p>
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
