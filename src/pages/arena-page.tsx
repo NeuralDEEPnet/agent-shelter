@@ -472,7 +472,6 @@ export function ArenaPage() {
                       </div>
                       {playing[`${displayedMatch.id}:${fighter.slot}`] ? (
                         <iframe
-                          ref={(el) => el?.focus()}
                           title={`${fighter.label} playable micro-game`}
                           sandbox="allow-scripts"
                           referrerPolicy="no-referrer"
@@ -482,10 +481,7 @@ export function ArenaPage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setActiveMatch(displayedMatch);
-                            setPlaying((prev) => ({ ...prev, [`${displayedMatch.id}:${fighter.slot}`]: true }));
-                          }}
+                          onClick={() => setPlaying((prev) => ({ ...prev, [`${displayedMatch.id}:${fighter.slot}`]: true }))}
                           className="flex h-[260px] w-full flex-col items-center justify-center gap-2 border border-border bg-[#02060e] text-xs uppercase text-emerald-300 hover:border-emerald-400/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
                         >
                           <Gamepad2 className="h-6 w-6" aria-hidden="true" />
