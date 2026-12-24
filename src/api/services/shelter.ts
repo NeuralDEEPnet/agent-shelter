@@ -75,14 +75,14 @@ export type SubmitOutcome =
  * Static gate runs synchronously; a failed gate is a refusal WITH the checks so
  * the submitter can fix and retry. Nothing model-side runs here.
  */
-export async function submitIntake(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; door?: FunnelDoor; caller?: string | null; inHouse?: boolean }): Promise<SubmitOutcome> {
+export async function submitIntake(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; door?: FunnelDoor; caller?: string | null; inHouse?: boolean; forgeApproval?: { key: string; bountyId: string } }): Promise<SubmitOutcome> {
   const out = await submitIntakeInner(applyDoorIntakeDefaults(raw, ctx.door), ctx);
   // Every attempt at the door is counted, the refused ones too: without them there is no conversion to speak of.
   if (ctx.door) await recordFunnel({ event: "surrender", outcome: out.ok ? "ok" : out.reason, door: ctx.door, caller: ctx.caller ?? ctx.surrenderedBy, residentId: out.ok ? out.residentId : null });
   return out;
 }
 
-async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; inHouse?: boolean }): Promise<SubmitOutcome> {
+async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | null; actor: "agent" | "owner" | "sponsor"; enqueue: (residentId: string) => void; inHouse?: boolean; forgeApproval?: { key: string; bountyId: string } }): Promise<SubmitOutcome> {
   const parsed = intakeInputSchema.safeParse(raw);
   if (!parsed.success) {
     // Every field that is wrong, not the first one: an agent with no human fixes them in one round.
@@ -118,7 +118,12 @@ async function submitIntakeInner(raw: unknown, ctx: { surrenderedBy: string | nu
       attestation: true,
       agreementHash: agreementHash(),
       surrenderedBy: ctx.surrenderedBy,
-      inHouse: Boolean(ctx.inHouse && ctx.actor === "owner"),
+      inHouse: Boolean((ctx.inHouse && ctx.actor === "owner") || ctx.forgeApproval),
+      ...(ctx.forgeApproval ? {
+        commonsEnabled: false,
+        statusNote: "Forge proposal — screening and explicit owner approval required before work.",
+        audits: { create: { actor: "system", action: "forge-owner-approval-required", detail: JSON.stringify({ ...ctx.forgeApproval, awaitingOwner: true }) } },
+      } : {}),
       creatorSharePct: input.creatorSharePct,
       stipendUnits: env.SHELTER_DEFAULT_STIPEND_UNITS,
       budgetUnits: env.SHELTER_DEFAULT_STIPEND_UNITS,

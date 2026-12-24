@@ -1,8 +1,29 @@
 import { sessionBelongsToRow } from "@/api/services/checkout-binding";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { formatEur, refundPayment } from "@neuraldeep/mpp-kit";
+import {
+  verifiedBountyCheckoutPayment,
+  verifiedNewYearOfferPayment,
+  verifiedOfferCheckoutPayment,
+  verifiedPrepaidTopUpPayment,
+  verifiedWebHirePayment,
+} from "@/api/adsConversions";
+import { reportWebhookOrderConversion } from "@/api/adsWebhookAttribution";
 import { db } from "@/api/db";
 import { servingOrigin, stripeClientForRefunds } from "@/api/mppClient";
+import {
+  attachPromoRedemptionInTx,
+  confirmNewYearOfferCheckout,
+  expireNewYearCheckoutSessionFromWebhook,
+  getPromoRedemptionForTarget,
+  getWalletBonusSummary,
+  isEligibleNeuralDeepCall,
+  NEW_YEAR_CAMPAIGN_ID,
+  reservePromoAndPaidInTx,
+  restorePromoRedemptionInTx,
+  reverseNewYearOfferPayment,
+  settlePromoRedemptionInTx,
+} from "@/api/private/new-year-offer.private";
 import {
   BillingUnavailable,
   billingConfigured,
@@ -476,10 +497,11 @@ export async function ensurePrepaidAccount(userId: string) {
 
 export async function getPrepaidWalletView(userId: string) {
   await recoverExpiredPrepaidQuestions(userId);
-  const [account, entries, topUps] = await Promise.all([
+  const [account, entries, topUps, bonus] = await Promise.all([
     ensurePrepaidAccount(userId),
     db.prepaidEntry.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 20 }),
     db.prepaidTopUp.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 10 }),
+    getWalletBonusSummary(userId),
   ]);
   return {
     balanceCents: account.balanceCents,
@@ -492,6 +514,7 @@ export async function getPrepaidWalletView(userId: string) {
     maxBalanceCents: MAX_PREPAID_BALANCE_CENTS,
     modes: PREPAID_MODES,
     terms: PREPAID_TERMS,
+    bonus,
     entries: entries.map((e) => ({
       id: e.id,
       kind: e.kind,
@@ -1047,13 +1070,23 @@ export async function getPrepaidWalletStatusByToken(
   const found = await lookupPrepaidAccountByToken(token);
   if (!found.ok) return found;
   if (opts?.reconcileOpen && billingConfigured()) {
-    const openRows = await db.prepaidTopUp.findMany({
-      where: { userId: found.userId, status: "open", checkoutSessionId: { not: null } },
-      orderBy: { createdAt: "desc" },
-      take: 3,
-    });
+    const [openRows, openPromoRows] = await Promise.all([
+      db.prepaidTopUp.findMany({
+        where: { userId: found.userId, status: "open", checkoutSessionId: { not: null } },
+        orderBy: { createdAt: "desc" },
+        take: 3,
+      }),
+      db.promoSlotReservation.findMany({
+        where: { campaignId: NEW_YEAR_CAMPAIGN_ID, userId: found.userId, status: "open", checkoutSessionId: { not: null } },
+        orderBy: { createdAt: "desc" },
+        take: 2,
+      }),
+    ]);
     for (const r of openRows) {
       await confirmPrepaidTopUp({ topUpId: r.id, userId: found.userId }).catch(() => undefined);
+    }
+    for (const pr of openPromoRows) {
+      await confirmNewYearOfferCheckout({ reservationId: pr.id, userId: found.userId }).catch(() => undefined);
     }
   }
   const view = await getPrepaidWalletView(found.userId);
@@ -1119,25 +1152,13 @@ export async function recoverExpiredPrepaidQuestions(userId: string, now = new D
         data: { status: "refunded", notice: "Delivery timed out; prepaid credit was restored.", finishedAt: now },
       });
       if (upd.count === 0) return false;
-      const a = await tx.prepaidAccount.findUnique({ where: { userId: q.userId } });
-      const debtRecovery = Math.min(a?.debtCents ?? 0, q.priceCents);
-      const restore = q.priceCents - debtRecovery;
-      await tx.prepaidAccount.update({
-        where: { userId: q.userId },
-        data: {
-          balanceCents: { increment: restore },
-          heldCents: { decrement: q.priceCents },
-          debtCents: { decrement: debtRecovery },
-        },
-      });
-      await tx.prepaidEntry.create({
-        data: {
-          userId: q.userId,
-          reference: `refund:${q.id}`,
-          kind: "delivery-refund",
-          deltaCents: restore,
-          note: "Restored reserved credit after delivery timeout",
-        },
+      await restorePromoRedemptionInTx(tx, {
+        purchaseKind: "question",
+        targetId: q.id,
+        userId: q.userId,
+        fallbackTotalCents: q.priceCents,
+        paidRefundRef: `refund:${q.id}`,
+        reasonNote: "Restored reserved credit after delivery timeout",
       });
       return true;
     });
@@ -1221,7 +1242,10 @@ export type PrepaidAskOutcome =
       answer: string;
       toolUsed: string | null;
       chargedCents: number;
+      paidChargedCents?: number;
+      bonusChargedCents?: number;
       remainingBalanceCents: number;
+      remainingBonusCents?: number;
       resident: { slug: string; name: string; kind: string };
       replayed: boolean;
     }
@@ -1230,6 +1254,7 @@ export type PrepaidAskOutcome =
       code: "invalid" | "not-found" | "frozen" | "insufficient-balance" | "paused" | "capacity" | "failed";
       detail: string;
       balanceCents?: number;
+      availableBonusCents?: number;
     };
 
 export async function runPrepaidMicroHire(input: {
@@ -1272,41 +1297,45 @@ export async function runPrepaidMicroHire(input: {
       return { ok: false, code: "invalid", detail: "This requestId was already used for a different question." };
     }
     if (existing.status === "served" && existing.answer) {
-      const a = await ensurePrepaidAccount(input.userId);
+      const [a, red, bonusView] = await Promise.all([
+        ensurePrepaidAccount(input.userId),
+        getPromoRedemptionForTarget("question", existing.id),
+        getWalletBonusSummary(input.userId),
+      ]);
       return {
         ok: true,
         questionId: existing.id,
         answer: existing.answer,
         toolUsed: existing.toolUsed,
         chargedCents: existing.priceCents,
+        paidChargedCents: red ? red.paidCents : existing.priceCents,
+        bonusChargedCents: red ? red.bonusCents : 0,
         remainingBalanceCents: a.balanceCents,
+        remainingBonusCents: bonusView.availableBonusCents,
         resident: { slug: resident.slug, name: resident.name, kind: resident.kind },
         replayed: true,
       };
     }
   }
 
-  // Reserve balance atomically
+  const eligibleForBonus = isEligibleNeuralDeepCall(resident, priceCents);
+
+  // Reserve balance atomically across separate promotional bonus ledger (eligible Neural Deep <= 50c only) + paid EUR balance
   const reserved = await db.$transaction(async (tx) => {
-    const a = await tx.prepaidAccount.upsert({ where: { userId: input.userId }, create: { userId: input.userId }, update: {} });
-    if (a.frozen) return { ok: false as const, code: "frozen" as const, detail: "Your prepaid balance is held for a payment review.", balanceCents: a.balanceCents };
-    if (a.balanceCents < priceCents) {
-      return {
-        ok: false as const,
-        code: "insufficient-balance" as const,
-        detail: `Prepaid balance (${formatEur(a.balanceCents)}) is below ${formatEur(priceCents)}. Top up from €0.50 on /me.`,
-        balanceCents: a.balanceCents,
-      };
-    }
-    const debited = await tx.prepaidAccount.updateMany({
-      where: { userId: input.userId, frozen: false, balanceCents: { gte: priceCents } },
-      data: { balanceCents: { decrement: priceCents }, heldCents: { increment: priceCents } },
+    const preQId = `pq_${randomBytes(12).toString("hex")}`;
+    const split = await reservePromoAndPaidInTx(tx, {
+      userId: input.userId,
+      totalCents: priceCents,
+      eligibleForBonus,
+      reservePaidNote: `Micro-hire "${resident.name}" (${formatEur(priceCents)})`,
+      reserveBonusNote: `Eligible Neural Deep micro-hire "${resident.name}" (${formatEur(priceCents)})`,
+      referenceSuffix: preQId,
     });
-    if (debited.count === 0) {
-      return { ok: false as const, code: "insufficient-balance" as const, detail: "Not enough prepaid credit available.", balanceCents: a.balanceCents };
-    }
+    if (!split.ok) return split;
+
     const q = await tx.prepaidQuestion.create({
       data: {
+        id: preQId,
         requestKey,
         userId: input.userId,
         residentId: resident.id,
@@ -1319,20 +1348,24 @@ export async function runPrepaidMicroHire(input: {
         expiresAt: new Date(Date.now() + 120_000),
       },
     });
-    await tx.prepaidEntry.create({
-      data: {
-        userId: input.userId,
-        reference: `reserve:${q.id}`,
-        kind: "reserve",
-        deltaCents: -priceCents,
-        note: `Micro-hire "${resident.name}" (${formatEur(priceCents)})`,
-      },
+    await attachPromoRedemptionInTx(tx, {
+      purchaseKind: "question",
+      targetId: q.id,
+      requestKey: `question:${requestKey}`,
+      userId: input.userId,
+      grantId: split.grantId,
+      residentSlug: resident.slug,
+      totalCents: priceCents,
+      bonusCents: split.bonusCents,
+      paidCents: split.paidCents,
     });
-    return { ok: true as const, questionRow: q };
+    return { ok: true as const, questionRow: q, bonusCents: split.bonusCents, paidCents: split.paidCents };
   });
 
   if (!reserved.ok) return reserved;
   const qRow = reserved.questionRow;
+  const paidChargedCents = reserved.paidCents;
+  const bonusChargedCents = reserved.bonusCents;
 
   if (resident.status === "hibernated") {
     await wakeResident(resident.id, "system", `Woken by a prepaid micro-wallet hire (${qRow.id}).`);
@@ -1349,48 +1382,35 @@ export async function runPrepaidMicroHire(input: {
   );
 
   if (!turn.ok) {
-    const restoredAcct = await db.$transaction(async (tx) => {
+    const restored = await db.$transaction(async (tx) => {
       // Only a reservation still held is restored: the expiry sweep may have restored it already while the turn ran.
       const won = await tx.prepaidQuestion.updateMany({
         where: { id: qRow.id, status: "reserved" },
         data: { status: "refunded", notice: turn.detail, finishedAt: new Date() },
       });
-      if (!won.count) return (await tx.prepaidAccount.findUnique({ where: { userId: input.userId } }))!;
-      const a = await tx.prepaidAccount.findUnique({ where: { userId: input.userId } });
-      const debtRecovery = Math.min(a?.debtCents ?? 0, priceCents);
-      const restore = priceCents - debtRecovery;
-      const u = await tx.prepaidAccount.update({
-        where: { userId: input.userId },
-        data: {
-          balanceCents: { increment: restore },
-          heldCents: { decrement: priceCents },
-          debtCents: { decrement: debtRecovery },
-        },
+      if (!won.count) return null;
+      return restorePromoRedemptionInTx(tx, {
+        purchaseKind: "question",
+        targetId: qRow.id,
+        userId: input.userId,
+        fallbackTotalCents: priceCents,
+        paidRefundRef: `refund:${qRow.id}`,
+        reasonNote: `Refunded micro-hire (${turn.reason})`,
       });
-      await tx.prepaidEntry.create({
-        data: {
-          userId: input.userId,
-          reference: `refund:${qRow.id}`,
-          kind: "delivery-refund",
-          deltaCents: restore,
-          note: `Refunded micro-hire (${turn.reason})`,
-        },
-      });
-      return u;
     });
     return {
       ok: false,
       code: turn.reason === "paused" ? "paused" : turn.reason === "budget" || turn.reason === "global" || turn.reason === "rate" ? "capacity" : "failed",
-      detail: `${turn.detail} Your ${formatEur(priceCents)} prepaid credit was restored.`,
-      balanceCents: restoredAcct.balanceCents,
+      detail: `${turn.detail} Your ${formatEur(priceCents)} wallet credit was restored.`,
+      balanceCents: restored?.paidBalanceCents ?? (await ensurePrepaidAccount(input.userId)).balanceCents,
+      availableBonusCents: restored?.availableBonusCents ?? (await getWalletBonusSummary(input.userId)).availableBonusCents,
     };
   }
 
   const finalAnswer = turn.answer.slice(0, policy.answerChars);
   const sampled = inProbation(resident);
 
-  let charged = true;
-  const finalAcct = await db.$transaction(async (tx) => {
+  const finalState = await db.$transaction(async (tx) => {
     // The charge stands only if the reservation is still held. If the expiry sweep already gave the credit back
     // while the turn ran, the answer is delivered and nothing is charged or paid out a second time.
     const won = await tx.prepaidQuestion.updateMany({
@@ -1398,17 +1418,32 @@ export async function runPrepaidMicroHire(input: {
       data: { status: "served", answer: finalAnswer, toolUsed: turn.toolUsed, finishedAt: new Date() },
     });
     if (!won.count) {
-      charged = false;
       await tx.prepaidQuestion.update({ where: { id: qRow.id }, data: { answer: finalAnswer, toolUsed: turn.toolUsed } });
-      return (await tx.prepaidAccount.findUnique({ where: { userId: input.userId } }))!;
+      return null;
     }
-    const u = await tx.prepaidAccount.update({
-      where: { userId: input.userId },
-      data: { heldCents: { decrement: priceCents } },
+    const u =
+      paidChargedCents > 0
+        ? await tx.prepaidAccount.update({
+            where: { userId: input.userId },
+            data: { heldCents: { decrement: paidChargedCents } },
+          })
+        : await tx.prepaidAccount.upsert({
+            where: { userId: input.userId },
+            create: { userId: input.userId },
+            update: {},
+          });
+    const promoSettled = await settlePromoRedemptionInTx(tx, {
+      purchaseKind: "question",
+      targetId: qRow.id,
+      userId: input.userId,
     });
     await tx.resident.update({
       where: { id: resident.id },
-      data: { paidCalls: { increment: 1 }, earnedCents: { increment: priceCents }, lastActiveAt: new Date() },
+      data: {
+        paidCalls: { increment: 1 },
+        ...(paidChargedCents > 0 ? { earnedCents: { increment: paidChargedCents } } : {}),
+        lastActiveAt: new Date(),
+      },
     });
     await tx.hireCall.create({
       data: {
@@ -1422,13 +1457,29 @@ export async function runPrepaidMicroHire(input: {
         sampled,
       },
     });
-    return u;
+    return { acct: u, remainingBonusCents: promoSettled.remainingBonusCents };
   });
-  if (charged) {
+  if (!finalState) {
+    return {
+      ok: true,
+      questionId: qRow.id,
+      answer: finalAnswer,
+      toolUsed: turn.toolUsed,
+      chargedCents: 0,
+      paidChargedCents: 0,
+      bonusChargedCents: 0,
+      remainingBalanceCents: (await ensurePrepaidAccount(input.userId)).balanceCents,
+      remainingBonusCents: (await getWalletBonusSummary(input.userId)).availableBonusCents,
+      resident: { slug: resident.slug, name: resident.name, kind: resident.kind },
+      replayed: false,
+    };
+  }
+  // Promotional bonus never generates royalties, ledger settlements, resident wallet credits, or creator payouts.
+  if (paidChargedCents > 0) {
     await accrueHundredthCentRoyalties({
       questionId: qRow.id,
       residentId: resident.id,
-      priceCents,
+      priceCents: paidChargedCents,
       creatorSharePct: resident.creatorSharePct,
     });
   }
@@ -1438,8 +1489,11 @@ export async function runPrepaidMicroHire(input: {
     questionId: qRow.id,
     answer: finalAnswer,
     toolUsed: turn.toolUsed,
-    chargedCents: charged ? priceCents : 0,
-    remainingBalanceCents: finalAcct.balanceCents,
+    chargedCents: priceCents,
+    paidChargedCents,
+    bonusChargedCents,
+    remainingBalanceCents: finalState.acct.balanceCents,
+    remainingBonusCents: finalState.remainingBonusCents,
     resident: { slug: resident.slug, name: resident.name, kind: resident.kind },
     replayed: false,
   };
@@ -1874,6 +1928,17 @@ export async function handleOneTimePaymentWebhook(
         auth: { internalWebhook: true },
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `web-hire ${hireCheckoutId ?? session.id}: ${out.detail}` };
+      if (out.status === "served") {
+        try {
+          const row = await db.webHireCheckout.findUnique({ where: { id: out.checkoutId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedWebHirePayment(row, out.amountCents),
+            checkoutKey: "hire:" + out.checkoutId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `web-hire ${out.checkoutId} → ${out.status}` };
     }
 
@@ -1886,6 +1951,21 @@ export async function handleOneTimePaymentWebhook(
         internalWebhook: true,
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `prepaid-topup ${topUpId ?? session.id}: ${out.detail}` };
+      if (out.status === "credited") {
+        try {
+          const row = topUpId
+            ? await db.prepaidTopUp.findUnique({ where: { id: topUpId } })
+            : await db.prepaidTopUp.findUnique({ where: { checkoutSessionId: session.id } });
+          if (row) {
+            await reportWebhookOrderConversion({
+              eventLivemode: event.livemode,
+              session,
+              measurement: verifiedPrepaidTopUpPayment(row, out.amountCents),
+              checkoutKey: "wallet:" + row.id,
+            });
+          }
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `prepaid-topup ${topUpId ?? session.id} → ${out.status} (${out.amountCents}c)` };
     }
 
@@ -1898,7 +1978,45 @@ export async function handleOneTimePaymentWebhook(
         auth: { internalWebhook: true },
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `bounty-fund ${bountyCheckoutId ?? session.id}: ${out.detail}` };
+      if (out.status === "funded") {
+        try {
+          const row = await db.bountyCheckout.findUnique({ where: { id: out.bountyCheckoutId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedBountyCheckoutPayment(row, out.amountCents),
+            checkoutKey: "bounty:" + out.bountyCheckoutId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `bounty-fund ${out.bountyCheckoutId} → ${out.status} (bounty ${out.bounty.id} ${out.bounty.status})` };
+    }
+
+    if (meta.kind === "new-year-offer") {
+      const reservationId = meta.reservationId ?? (typeof session.client_reference_id === "string" ? session.client_reference_id : null);
+      const out = await confirmNewYearOfferCheckout({
+        reservationId,
+        sessionId: session.id,
+        sessionSnapshot: session,
+        internalWebhook: true,
+      });
+      if (!out.ok) return { handled: true, outcome: "ignored", detail: `new-year-offer ${reservationId ?? session.id}: ${out.detail}` };
+      if (out.view.status === "claimed") {
+        try {
+          const row = await db.promoSlotReservation.findUnique({ where: { id: out.view.reservationId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedNewYearOfferPayment(row, out.view.paidCents),
+            checkoutKey: "promo:" + out.view.reservationId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
+      return {
+        handled: true,
+        outcome: "applied",
+        detail: `new-year-offer ${out.view.reservationId} → ${out.view.status} (paid=${out.view.paidCents}c, bonus=${out.view.bonusGrantedCents}c)`,
+      };
     }
 
     if (meta.kind === "offer-buy") {
@@ -1911,7 +2029,29 @@ export async function handleOneTimePaymentWebhook(
         runtime: runtimeOverrides,
       });
       if (!out.ok) return { handled: true, outcome: "ignored", detail: `offer-buy ${offerPurchaseId ?? session.id}: ${out.detail}` };
+      if (out.view.status === "delivered") {
+        try {
+          const row = await db.residentOfferPurchase.findUnique({ where: { id: out.view.purchaseId } });
+          await reportWebhookOrderConversion({
+            eventLivemode: event.livemode,
+            session,
+            measurement: verifiedOfferCheckoutPayment(row, out.view.amountCents),
+            checkoutKey: "offer:" + out.view.purchaseId,
+          });
+        } catch { /* Measurement must never interrupt fulfillment. */ }
+      }
       return { handled: true, outcome: "applied", detail: `offer-buy ${out.view.purchaseId} → ${out.view.status}` };
+    }
+  }
+
+  if (event.type === "checkout.session.expired") {
+    if (meta.app === "agent-shelter" && meta.kind === "new-year-offer") {
+      const released = await expireNewYearCheckoutSessionFromWebhook(obj as unknown as StripeCheckoutSession);
+      return {
+        handled: true,
+        outcome: released ? "applied" : "ignored",
+        detail: `new-year-offer session expired (${String(obj.id ?? "")}) released=${released}`,
+      };
     }
   }
 
@@ -1922,6 +2062,9 @@ export async function handleOneTimePaymentWebhook(
     if (await confirmCheckoutRefund(piId, amountRefunded)) {
       return { handled: true, outcome: "applied", detail: `Bounty refund confirmed (${amountRefunded} cents)` };
     }
+    if (await reverseNewYearOfferPayment({ paymentIntentId: piId, cumulativeRefundCents: amountRefunded, disputed: false })) {
+      return { handled: true, outcome: "applied", detail: `new-year-offer refund & bonus revoke for ${piId} (${amountRefunded}c)` };
+    }
     const reversed = await reversePrepaidTopUpPayment({ paymentIntentId: piId, cumulativeRefundCents: amountRefunded, disputed: false });
     if (reversed) return { handled: true, outcome: "applied", detail: `prepaid reversal for ${piId} (${amountRefunded}c)` };
     return { handled: false };
@@ -1930,6 +2073,9 @@ export async function handleOneTimePaymentWebhook(
   if (event.type === "charge.dispute.created") {
     const piId = stripeIdOf(obj.payment_intent as string | { id?: string } | null | undefined);
     if (!piId) return { handled: false };
+    if (await reverseNewYearOfferPayment({ paymentIntentId: piId, cumulativeRefundCents: 0, disputed: true })) {
+      return { handled: true, outcome: "applied", detail: `new-year-offer dispute freeze & bonus revoke for ${piId}` };
+    }
     const reversed = await reversePrepaidTopUpPayment({ paymentIntentId: piId, cumulativeRefundCents: 0, disputed: true });
     if (reversed) return { handled: true, outcome: "applied", detail: `prepaid dispute freeze for ${piId}` };
     return { handled: false };

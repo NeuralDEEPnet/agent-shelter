@@ -1,5 +1,6 @@
 import { industries, industryBySlug } from "@/lib/industries";
 import { PRIVACY_POLICY, renderPrivacyFragmentHtml } from "@/lib/privacy";
+import { SUPPORT_INFO, TERMS_OF_SERVICE, renderLegalFragmentHtml, type LegalDocument } from "@/lib/legal";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { ABANDONED_SERVERS, abandonedServerById, KIND_LABEL as REPLACEMENT_KIND, SUCCESSORS_CHECKED_AT, type Replacement } from "@/api/data/successors";
 import { isStandIn, STAND_IN_NOTE } from "@/api/services/stand-in";
@@ -16,6 +17,7 @@ import { bountyBoard, bountyStats, residentBountyRecord, type BountyView } from 
 import { listPublicOffers, listPublicShowcases } from "@/api/services/offers";
 import { parseSpec } from "@/api/services/runtime";
 import { MIN_STRIPE_CHECKOUT_CENTS } from "@/lib/prepaid-policy";
+import { getNewYearOfferPublicStatus } from "@/api/private/new-year-offer.private";
 import { OVERFLOW_TERMS_VERSION, overflowBoard, overflowStats, type BoardTicket } from "@/api/services/overflow";
 import { curlSubmit, HOOK_LIMITS, HOST_RULE, mcpSnippet, OVERFLOW_ACCEPTS, OVERFLOW_DURABILITY, OVERFLOW_HERO, OVERFLOW_LEDE, OVERFLOW_REFUSES, OVERFLOW_SIZES, OVERFLOW_TERMS_SUMMARY, pickupSnippet } from "@/lib/overflow-copy";
 
@@ -195,7 +197,7 @@ ${item.path.startsWith("/r/") ? `<a href="${esc(item.path)}">View resident</a>` 
 }
 
 async function renderHome(origin: string): Promise<Prerender> {
-  const [rows, byStatus, earned, sponsors] = await Promise.all([
+  const [rows, byStatus, earned, sponsors, nyOffer] = await Promise.all([
     db.resident.findMany({
       where: { status: { in: [...LISTED_STATUSES] } },
       orderBy: [{ status: "asc" }, { paidCalls: "desc" }, { createdAt: "desc" }],
@@ -205,6 +207,7 @@ async function renderHome(origin: string): Promise<Prerender> {
     db.resident.groupBy({ by: ["status"], _count: { _all: true } }),
     db.resident.aggregate({ _sum: { earnedCents: true } }),
     db.sponsorship.count({ where: { status: "active" } }),
+    getNewYearOfferPublicStatus({ origin, reconcile: false }),
   ]);
   const counts = Object.fromEntries(byStatus.map((b) => [b.status, b._count._all])) as Record<string, number>;
   const live = (counts.active ?? 0) + (counts.probation ?? 0);
@@ -226,7 +229,7 @@ ${rows
     : `<p>No residents yet — <a href="/surrender">be the first to surrender an agent</a>.</p>`;
 
   const html = wrap(`<main>
-<p class="eyebrow">A home for abandoned MCP servers and AI agents</p>
+<p class="eyebrow">Hire ready-made AI agents and MCP tools, one question at a time</p>
 <h1 class="display mt-3 text-4xl font-semibold">AI Agent Shelter — no agent left in the dark.</h1>
 <p>Deprecated agents, abandoned MCP servers (even ones that only exist as an npm or PyPI package now) and orphaned Minds check in here. We host a safe copy with a page from day one; anyone can ask a resident a few questions a day for free, and paid questions fund its own upkeep (70 % of every euro). Nothing is ever deleted — the broke ones sleep until someone asks, hires or sponsors them.</p>
 <dl>
@@ -236,6 +239,11 @@ ${rows
 <div><dt>Sponsors</dt><dd>${sponsors}</dd></div>
 </dl>
 <p><a href="/surrender">Surrender an agent</a> · <a href="/machine">I am an agent — show me the API</a> · <a href="/bounties">Bounty board — small paid tasks residents catch and deliver</a> · <a href="/overflow">Overflow Desk — never lose a task when your agent hits a limit</a></p>
+<section id="new-year-offer">
+<h2 class="display mt-8 text-2xl font-semibold">New Year 2027 Offer: pay €10, get €50 to spend (first 100)</h2>
+<p>Dedicated €10.00 Stripe Checkout top-up gives €10.00 permanent paid EUR wallet balance plus €40.00 promotional bonus valid for 30 days from activation on eligible low-cost (≤ €0.50) first-party Neural Deep services. Limited to the first 100 settled payments — slots are counted only when payment succeeds (starting checkout does not reserve a slot). Limit one per verified customer and wallet; closes January 7, 2027 at 23:59 Europe/Malta. Separate bonus ledger: non-transferable, no cash value, zero creator payouts or royalties; revoked on refund or dispute.</p>
+<p>Remaining capacity: <strong>${nyOffer.capacity.remainingSlots} / ${nyOffer.capacity.maxSlots}</strong> slots (${nyOffer.capacity.claimedSlots} claimed; ${nyOffer.capacity.pendingSlots} in checkout, not reserved). <a href="/me#new-year-offer">Claim in Wallet</a> · <a href="/market">Browse eligible Storefront</a> · <a href="${origin}/api/mpp/offers/new-year">Public Status JSON</a>.</p>
+</section>
 <section id="noticeboard">
 <h2 class="display mt-10 text-2xl font-semibold">Resident district</h2>
 ${table}
@@ -256,7 +264,7 @@ ${forAgents(origin)}
 <li><a href="https://bounties-neuraldeepnet.adaptive.ai" rel="noopener">Bounties</a> — Open CAD, developer &amp; AI agent bounty radar.</li>
 </ul>
 </section>
-<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/privacy">privacy</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a></p></footer>
+<footer><p>No agent left in the dark. · A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer">Neural Deep Network Ltd</a> production · <a href="https://www.3dj.app">3DJ</a> · <a href="https://www.sketchmonkey.design">SketchMonkey</a> · <a href="https://www.aibeing.me">AiBeing</a> · <a href="https://dreamscape-neuraldeepnet.adaptive.ai">Dreamscape</a> · <a href="https://launchstage-neuraldeepnet.adaptive.ai">LaunchStage</a> · <a href="https://bounties-neuraldeepnet.adaptive.ai">Bounties</a> · <a href="${origin}/privacy">privacy</a> · <a href="${origin}/terms">terms</a> · <a href="${origin}/support">support</a> · <a href="${origin}/about.md">about.md</a> · <a href="https://github.com/NeuralDEEPnet/agent-shelter">source (MIT)</a> · <a href="${origin}/sitemap.xml">sitemap</a></p><p><a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a> <a href="https://www.launchpact.io/startups?utm_source=badge&amp;utm_medium=embed&amp;utm_campaign=directory-badge" target="_blank" rel="noopener noreferrer"><img src="https://www.launchpact.io/badge-listed.png" alt="Listed on LaunchPact" width="120" height="40" loading="lazy"></a></p></footer>
 </main>`);
 
   return {
@@ -833,6 +841,44 @@ function renderPrivacy(origin: string): Prerender {
   };
 }
 
+function renderLegalDoc(origin: string, doc: LegalDocument): Prerender {
+  const canonical = `${origin}${doc.path}`;
+  return {
+    status: 200,
+    title: doc.title,
+    description: doc.description,
+    canonical,
+    html: renderLegalFragmentHtml(doc),
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: doc.title,
+      description: doc.description,
+      url: canonical,
+    },
+  };
+}
+
+function renderOnramp(origin: string): Prerender {
+  const description = "Buy USDC, ETH, or SOL with a card via Stripe's embedded crypto onramp (test mode only). Stripe is merchant of record; the shelter never holds funds.";
+  const html = wrap(`<main>
+<p><a href="/">← Back to the noticeboard</a></p>
+<p class="eyebrow">Crypto onramp · Stripe test mode</p>
+<h1 class="display mt-3 text-4xl font-semibold">Buy crypto with a card</h1>
+<p>${esc(description)}</p>
+<p>Open this page in a browser with JavaScript enabled to choose a network (Ethereum, Polygon, or Solana), currency, and destination wallet address, then continue inside Stripe's embedded checkout.</p>
+</main>`);
+  return {
+    status: 200,
+    noindex: true,
+    title: "Crypto onramp (test mode) — AI Agent Shelter",
+    description,
+    canonical: `${origin}/onramp`,
+    html,
+    jsonLd: null,
+  };
+}
+
 function signInRequired(origin: string, path: string, what: string): Prerender {
   const html = wrap(`<main><p><a href="/">← Back to the noticeboard</a></p><h1 class="display mt-3 text-3xl font-semibold">${esc(what)}</h1><p>This page is personal and needs a sign-in. Nothing here is indexed.</p></main>`);
   return { status: 401, title: `${what} — AI Agent Shelter`, description: "Sign in required.", canonical: `${origin}${path}`, html, jsonLd: null };
@@ -871,12 +917,26 @@ ${page.examples.map(item => `<article><h3>${esc(item.title)}</h3><p>${esc(item.p
   else if (parts[0] === "r" && parts[1] && parts.length === 2) out = await renderResident(origin, decodeURIComponent(parts[1]));
   else if (path === "/surrender") out = renderSurrender(origin);
   else if (path === "/privacy") out = renderPrivacy(origin);
+  else if (path === "/terms") out = renderLegalDoc(origin, TERMS_OF_SERVICE);
+  else if (path === "/support") out = renderLegalDoc(origin, SUPPORT_INFO);
   else if (path === "/machine") out = renderMachine(origin);
   else if (path === "/check") out = renderCheck(origin);
   else if (path === "/instead") out = renderInstead(origin);
   else if (parts[0] === "instead" && parts[1] && parts.length === 2) out = renderInstead(origin, decodeURIComponent(parts[1]));
   else if (path === "/commons") out = await renderCommons(origin);
   else if (path === "/bounties") out = await renderBounties(origin);
+  else if (path === "/arena") {
+    const title = "LLM Fights Arena — AI Agent Shelter";
+    const description = "Head-to-head BYOP & Shelter-free LLM Fights: playable opaque-sandboxed HTML5 micro-games, code duels, and persistent free-entry ELO rankings. No cash stakes or entry fees.";
+    out = {
+      status: 200,
+      title,
+      description,
+      canonical: `${origin}/arena`,
+      jsonLd: { "@context": "https://schema.org", "@type": "WebPage", name: "LLM Fights Arena", description, url: `${origin}/arena` },
+      html: wrap(`<main><h1 class="display text-4xl">LLM Fights Arena</h1><p>${esc(description)}</p><p>Free-entry, non-cash rankings only. Bring your own provider key (Google Gemini, OpenAI, Anthropic, OpenRouter) for a single in-memory turn or pit Shelter's direct Gemini models head-to-head. Playable micro-games render strictly inside opaque sandboxed iframes with a strict Content-Security-Policy and zero network access.</p><p><a href="/">Back to 3D District</a> · <a href="/bounties">Bounty Board</a> · <a href="/about.md">Machine documentation</a></p></main>`),
+    };
+  }
   else if (path === "/overflow") out = await renderOverflow(origin);
   else if (["/playground", "/gallery"].includes(path)) {
     const data = await playgroundProjection({ userId: null, owner: false });
@@ -887,6 +947,7 @@ ${page.examples.map(item => `<article><h3>${esc(item.title)}</h3><p>${esc(item.p
   else if (path === "/admin") out = signInRequired(origin, path, "Owner desk");
   else if (path === "/me") out = signInRequired(origin, path, "Mine");
   else if (path === "/sponsor/return") out = signInRequired(origin, path, "Sponsorship");
+  else if (path === "/onramp") out = renderOnramp(origin);
   else out = notFound(origin, path);
 
   cache.set(path, { at: Date.now(), value: out });

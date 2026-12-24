@@ -173,6 +173,24 @@ export type OwnerAlertEvent =
       amountCents: number;
       method: string;
       payeeName: string;
+    }
+  | {
+      kind: "promo-oversold";
+      dedupeKey: string;
+      campaignId: string;
+      reservationId: string;
+      walletId: string;
+      checkoutSessionId: string;
+      paymentIntentId?: string | null;
+      paidCents: number;
+    }
+  | {
+      /** A session or webhook whose Stripe mode disagrees with the onramp's mode, or Stripe switching the onramp off for the account. */
+      kind: "onramp-anomaly";
+      dedupeKey: string;
+      reason: "mode-mismatch-session" | "mode-mismatch-event" | "stripe-disabled" | "merchant-setup";
+      sessionId?: string | null;
+      detail: string;
     };
 
 const EXTREME_HOLD_REASON_RE =
@@ -186,6 +204,8 @@ const EXTREME_HOLD_REASON_RE =
 export function isExtremeOwnerAlert(event: OwnerAlertEvent): boolean {
   switch (event.kind) {
     case "payout-requested":
+    case "promo-oversold":
+    case "onramp-anomaly":
       return true;
     case "bounty-stalled":
       return event.rewardCents >= EXTREME_STALLED_BOUNTY_MIN_CENTS;
@@ -324,6 +344,47 @@ function formatEventEmail(event: OwnerAlertEvent): {
         sentAction: "owner-alert-sent:payout-requested",
         uncertainAction: "owner-alert-uncertain:payout-requested",
         auditDetail: `${event.requestId} ${event.amountCents}c (${event.method})`,
+      };
+    case "promo-oversold":
+      return {
+        subject: `Agent Shelter [REVIEW]: ${event.campaignId} oversold — ${formatEur(event.paidCents)} paid credited without bonus`,
+        body: [
+          `A promotional offer payment settled after all 100 slots were already claimed.`,
+          "",
+          `Campaign: ${event.campaignId}`,
+          `Reservation ID: ${event.reservationId}`,
+          `Wallet ID: ${event.walletId}`,
+          `Stripe Checkout Session: ${event.checkoutSessionId}`,
+          ...(event.paymentIntentId ? [`Stripe Payment Intent: ${event.paymentIntentId}`] : []),
+          `Action taken automatically: credited ${formatEur(event.paidCents)} as normal permanent paid wallet balance, granted €0.00 promotional bonus, and issued NO automatic refund.`,
+          "",
+          `Review at the private owner desk: ${origin}/admin`,
+        ].join("\n"),
+        residentId: null,
+        claimAction: "owner-alert-claimed:promo-oversold",
+        sentAction: "owner-alert-sent:promo-oversold",
+        uncertainAction: "owner-alert-uncertain:promo-oversold",
+        auditDetail: `${event.campaignId} oversold reservation=${event.reservationId} wallet=${event.walletId} paid=${event.paidCents}c`,
+      };
+    case "onramp-anomaly":
+      return {
+        subject: `Agent Shelter [URGENT]: crypto onramp ${event.reason.replaceAll("-", " ")}`,
+        body: [
+          event.reason.startsWith("mode-mismatch")
+            ? `Stripe reported a different mode (test or live) from the one the crypto onramp is set to. Nothing was handed to the browser or applied.`
+            : `Stripe refused to open crypto onramp sessions for the shelter's account.`,
+          "",
+          `Reason: ${event.reason}`,
+          ...(event.sessionId ? [`Session: ${event.sessionId}`] : []),
+          `Detail: ${event.detail}`,
+          "",
+          `Check the onramp keys and the Stripe Dashboard (Crypto onramp → Onboarding). Owner desk: ${origin}/admin`,
+        ].join("\n"),
+        residentId: null,
+        claimAction: "owner-alert-claimed:onramp-anomaly",
+        sentAction: "owner-alert-sent:onramp-anomaly",
+        uncertainAction: "owner-alert-uncertain:onramp-anomaly",
+        auditDetail: `${event.reason}${event.sessionId ? ` ${event.sessionId}` : ""}: ${event.detail.slice(0, 180)}`,
       };
   }
 }
@@ -492,6 +553,9 @@ export type OwnerDigestPreview = {
     liveMcps: number;
     hibernating: number;
     residentWalletsCents: number;
+    onrampOpened: number;
+    onrampCompleted: number;
+    onrampRejected: number;
   };
 };
 
@@ -503,6 +567,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   const ledgerId = mode === "weekly" ? `owner-digest:weekly:${cal.isoWeekKey}` : `owner-digest:daily:${cal.dateKey}`;
   const origin = baseOrigin();
 
+  const onrampLive = env.STRIPE_ONRAMP_MODE === "live";
   const [
     pendingIntakes,
     pendingPayouts,
@@ -516,6 +581,8 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     hibernating,
     walletAgg,
     callsInWindow,
+    onrampOpenedCount,
+    onrampFinishedByStatus,
   ] = await Promise.all([
     db.resident.findMany({
       where: { status: { in: ["screened", "submitted"] } },
@@ -568,7 +635,14 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
     db.resident.count({ where: { status: "hibernated" } }),
     db.wallet.aggregate({ _sum: { balanceCents: true } }),
     db.hireCall.count({ where: { createdAt: { gte: since }, outcome: "ok" } }),
+    db.onrampSession.count({ where: { createdAt: { gte: since }, status: { not: "reserving" }, livemode: onrampLive } }),
+    db.onrampSession.groupBy({ by: ["status"], where: { finishedAt: { gte: since }, livemode: onrampLive }, _count: { _all: true } }),
   ]);
+  // Openings count by creation time; outcomes by when they happened, so a session opened before the window still counts.
+  const onrampFinished = (status: string) => onrampFinishedByStatus.find((r) => r.status === status)?._count._all ?? 0;
+  const onrampOpened = onrampOpenedCount;
+  const onrampCompleted = onrampFinished("fulfillment_complete");
+  const onrampRejected = onrampFinished("rejected");
 
   const payoutResidentMap = new Map<string, string>();
   if (pendingPayouts.length > 0) {
@@ -599,7 +673,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
 
   const actionRequiredCount = pendingIntakes.length + pendingPayouts.length + awaitingBounties.length;
   const importantCount =
-    actionRequiredCount + uniqueApproved.length + acceptedBounties.length + paidMovements;
+    actionRequiredCount + uniqueApproved.length + acceptedBounties.length + paidMovements + onrampCompleted + onrampRejected;
   const wouldSend = mode === "weekly" || importantCount > 0;
   const residentWalletsCents = walletAgg._sum.balanceCents ?? 0;
 
@@ -650,6 +724,10 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   }
   lines.push(`• Paid wallet / hire / top-up movements: ${paidMovements} (${formatEur(paidGrossCents)})`);
   lines.push(`• Resident turns answered (${mode === "weekly" ? "7d" : "24h"}): ${callsInWindow}`);
+  const onrampModeLabel = onrampLive ? "live" : "test mode";
+  if (onrampOpened + onrampCompleted + onrampRejected > 0) {
+    lines.push(`• Crypto onramp (Stripe ${onrampModeLabel}): ${onrampOpened} opened · ${onrampCompleted} delivered · ${onrampRejected} rejected → ${origin}/admin#onramp`);
+  }
   lines.push("");
 
   lines.push("SANCTUARY SNAPSHOT:");
@@ -658,7 +736,7 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
   lines.push(`• Owner Command Desk: ${origin}/admin`);
   lines.push("");
   lines.push(
-    "Cadence rule: Daily summary sends at 09:00 Europe/Malta ONLY when important activity occurred (silent on quiet days); Weekly summary sends every Monday; Instant alert sends only for extreme/security-held intakes, creator payout requests, or >=€5.00 stalled escrows.",
+    "Cadence rule: Daily summary sends at 09:00 Europe/Malta ONLY when important activity occurred (silent on quiet days); Weekly summary sends every Monday; Instant alert sends only for extreme/security-held intakes, creator payout requests, >=€5.00 stalled escrows, or a crypto onramp anomaly (a Stripe mode mismatch, or Stripe switching the onramp off).",
   );
 
   return {
@@ -685,6 +763,9 @@ export async function previewOwnerSummaryDigest(now: Date = new Date()): Promise
       liveMcps,
       hibernating,
       residentWalletsCents,
+      onrampOpened,
+      onrampCompleted,
+      onrampRejected,
     },
   };
 }
@@ -906,6 +987,8 @@ export async function getOwnerDigestStatus(now: Date = new Date()): Promise<Owne
             "suspicious-alert-sent",
             "owner-alert-sent:payout-requested",
             "owner-alert-sent:bounty-stalled",
+            "owner-alert-sent:promo-oversold",
+            "owner-alert-sent:onramp-anomaly",
           ],
         },
       },

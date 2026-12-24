@@ -2,6 +2,7 @@ import { guideQuestionLink } from "@/lib/guide-question";
 import { BriefMatch } from "@/components/shelter/brief-match";
 import { industryBySlug } from "@/lib/industries";
 import { PRIVACY_POLICY } from "@/lib/privacy";
+import { SUPPORT_INFO, TERMS_OF_SERVICE, type LegalDocument } from "@/lib/legal";
 import { Suspense } from "react";
 import { ChunkLoadFallback } from "@/components/chunk-load-fallback";
 import { Shell } from "@/components/shelter/shell";
@@ -27,11 +28,13 @@ const PlaygroundPage = lazyPage(() => import("@/pages/playground-page").then(m =
 const MachinePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MachinePage })));
 const CommonsPage = lazyPage(() => import("@/pages/commons-page").then(m => ({ default: m.CommonsPage })));
 const BountiesPage = lazyPage(() => import("@/pages/bounties-page").then(m => ({ default: m.BountiesPage })));
+const ArenaPage = lazyPage(() => import("@/pages/arena-page").then(m => ({ default: m.ArenaPage })));
 const CheckPage = lazyPage(() => import("@/pages/check-page").then(m => ({ default: m.CheckPage })));
 const InsteadPage = lazyPage(() => import("@/pages/instead-page").then(m => ({ default: m.InsteadPage })));
 const MePage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.MePage })));
 const SponsorReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.SponsorReturnPage })));
 const PayReturnPage = lazyPage(() => import("@/pages/me-page").then(m => ({ default: m.PayReturnPage })));
+const OnrampPage = lazyPage(() => import("@/pages/onramp-page").then(m => ({ default: m.OnrampPage })));
 const OverflowPage = lazyPage(() => import("@/pages/overflow-page").then(m => ({ default: m.OverflowPage })));
 
 function PageLoading() {
@@ -100,17 +103,27 @@ function RoutePage() {
       return <CommonsPage />;
     case "bounties":
       return <BountiesPage />;
+    case "arena":
+      return <ArenaPage />;
     case "overflow":
       return <OverflowPage />;
     case "check":
       return <CheckPage />;
+    case "onramp":
+      return <OnrampPage />;
     case "instead":
       return <InsteadPage key={route.id ?? "all"} id={route.id} />;
     case "privacy":
       return (
         <Shell>
           <div className="mx-auto max-w-4xl py-6">
-            <a className="text-sm text-primary underline" href={href("/")}>← Back to AI Agent Shelter</a>
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <a className="text-primary underline" href={href("/")}>← Back to AI Agent Shelter</a>
+              <span className="text-muted-foreground">·</span>
+              <a className="text-primary underline" href={href("/terms")}>Terms of Service</a>
+              <span className="text-muted-foreground">·</span>
+              <a className="text-primary underline" href={href("/support")}>Support</a>
+            </div>
             <p className="eyebrow mt-4">Legal &amp; Data Protection · Updated {PRIVACY_POLICY.updatedAt}</p>
             <h1 className="display mt-3 text-4xl font-semibold">{PRIVACY_POLICY.heading}</h1>
             <p className="mt-3 text-sm text-muted-foreground">
@@ -130,6 +143,41 @@ function RoutePage() {
           </div>
         </Shell>
       );
+    case "terms":
+    case "support": {
+      const doc: LegalDocument = route.name === "terms" ? TERMS_OF_SERVICE : SUPPORT_INFO;
+      return (
+        <Shell>
+          <div className="mx-auto max-w-4xl py-6">
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <a className="text-primary underline" href={href("/")}>← Back to AI Agent Shelter</a>
+              <span className="text-muted-foreground">·</span>
+              <a className="text-primary underline" href={href("/privacy")}>Privacy Policy</a>
+              <span className="text-muted-foreground">·</span>
+              <a className="text-primary underline" href={href("/terms")}>Terms of Service</a>
+              <span className="text-muted-foreground">·</span>
+              <a className="text-primary underline" href={href("/support")}>Support</a>
+            </div>
+            <p className="eyebrow mt-4">{doc.eyebrow} · Updated {doc.updatedAt}</p>
+            <h1 className="display mt-3 text-4xl font-semibold">{doc.heading}</h1>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Operator: <strong className="text-foreground">{doc.operator}</strong> · Contact:{" "}
+              <a className="text-primary underline" href={`mailto:${doc.contactEmail}`}>
+                {doc.contactEmail}
+              </a>
+            </p>
+            <div className="mt-8 space-y-6">
+              {doc.sections.map((section) => (
+                <section key={section.id} id={section.id} className="paper p-6">
+                  <h2 className="display text-xl font-semibold">{section.heading}</h2>
+                  <p className="mt-2 leading-relaxed text-foreground/90">{section.body}</p>
+                </section>
+              ))}
+            </div>
+          </div>
+        </Shell>
+      );
+    }
     case "sponsor-return":
       return <SponsorReturnPage sessionId={route.sessionId} />;
     case "pay-return":

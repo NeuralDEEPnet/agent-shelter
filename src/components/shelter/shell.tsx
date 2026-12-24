@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, Coins, Compass, Cpu, ShieldAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, Coins, Compass, Cpu, ShieldAlert, Sparkles } from "lucide-react";
 import { useAuth } from "@adaptive-ai/sdk/client";
 import { useShelter } from "@/hooks/use-shelter";
 import { euro } from "@/lib/format";
@@ -42,10 +42,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
     };
   }, [menuOpen]);
 
-  const inExploreRoute = ["playground", "commons", "machine", "check", "instead", "me"].includes(route.name);
+  const inExploreRoute = ["arena", "playground", "commons", "machine", "check", "instead", "me"].includes(route.name);
 
   return (
-    <div className="shelter-shell flex min-h-screen flex-col">
+    <div className="shelter-shell flex min-h-screen flex-col overflow-x-clip">
       <header className="shelter-header sticky top-0 z-20 border-b border-primary/20 bg-background/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -152,6 +152,10 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
                     <span>04 · Surrender Agent / MCP</span>
                     <span className="text-[10px] text-primary">Free</span>
                   </a>
+                  <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/arena")}>
+                    <span>LLM Fights Arena (BYOP)</span>
+                    <span className="text-[10px] text-violet-500 dark:text-violet-300">Free ELO</span>
+                  </a>
                   <a role="menuitem" className="flex w-full items-center justify-between px-2.5 py-2 text-xs hover:bg-accent" href={href("/me")}>
                     <span>1c Micro-Wallet &amp; Tokens</span>
                     <span className="text-[10px] text-[var(--glow)]">1c / call</span>
@@ -208,6 +212,24 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
           </nav>
         </div>
       </header>
+      {route.name !== "home" && route.name !== "market" && route.name !== "me" && route.name !== "admin" && (
+        <div className="border-b border-[#ffc367]/40 bg-gradient-to-r from-[#ffc367]/15 via-[#ffc367]/10 to-primary/10 px-4 py-2">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 font-mono text-xs">
+            <span className="inline-flex flex-wrap items-center gap-2 text-foreground">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#b45309] dark:text-[#ffc367]" aria-hidden="true" />
+              <strong className="text-[#b45309] dark:text-[#ffc367]">New Year 2027 Offer · First 100:</strong>
+              <span>New Year: pay €10, get €50 to spend</span>
+              <span className="hidden text-muted-foreground md:inline">· Closes Jan 7, 2027</span>
+            </span>
+            <a
+              href={href("/#new-year-offer")}
+              className="inline-flex items-center gap-1 border border-[#ffc367]/70 bg-[#ffc367] px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#140d02] transition-colors hover:bg-[#ffd285]"
+            >
+              Claim €10 → €50 <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        </div>
+      )}
       {shelter.data?.paused && (
         <div className="border-b bg-accent/60 px-4 py-2 text-center text-sm">
           The shelter is paused{shelter.data.pauseReason ? ` — ${shelter.data.pauseReason}` : ""}. Residents are resting; intakes wait.
@@ -247,16 +269,37 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
               Privacy
             </a>
             <span>·</span>
+            <a href={href("/terms")} className="underline underline-offset-2 hover:text-foreground">
+              Terms
+            </a>
+            <span>·</span>
+            <a href={href("/support")} className="underline underline-offset-2 hover:text-foreground">
+              Support
+            </a>
+            <span>·</span>
             <a href="/about.md" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
               about.md
             </a>
           </span>
-          <span className="shrink-0 self-start sm:self-center">
+          <span className="flex shrink-0 flex-wrap items-center gap-3 self-start sm:self-center">
             <a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge">
               <img
                 src="https://serverdex.io/brand/badge.svg"
                 alt="AI Agent Shelter — listed on Serverdex"
                 width={123}
+                height={40}
+                loading="lazy"
+              />
+            </a>
+            <a
+              href="https://www.launchpact.io/startups?utm_source=badge&utm_medium=embed&utm_campaign=directory-badge"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <img
+                src="https://www.launchpact.io/badge-listed.png"
+                alt="Listed on LaunchPact"
+                width={120}
                 height={40}
                 loading="lazy"
               />

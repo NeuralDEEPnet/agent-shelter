@@ -1,3 +1,17 @@
+import {
+  verifiedBountyCheckoutPayment,
+  verifiedNewYearOfferPayment,
+  verifiedOfferCheckoutPayment,
+  verifiedPrepaidTopUpPayment,
+  verifiedWebHirePayment,
+  type AdsContext,
+  type VerifiedPayment,
+} from "./adsConversions";
+import {
+  recordConsentedCheckoutAttribution,
+  reportDedupedVerifiedPayment,
+  revokeUserAdsAttribution,
+} from "./adsWebhookAttribution";
 import { issueClaimToken, openPayoutRequests, settlePayoutRequest } from "@/api/services/payouts";
 import { funnelSummary } from "@/api/services/funnel";
 import { importPublicAiBeingsBatch, type ImportAiBeingOutcome } from "@/api/services/aibeing-bridge";
@@ -30,7 +44,7 @@ import {
 import { balances, recordPayout as recordPayoutEntry, splitCents, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { globalUnitsToday, parseAllowlist, parseSpec, runTurn, utcDay } from "@/api/services/runtime";
 import { adoptionPackFor, approveResident, audit, dailyHousekeeping, staleIntakes, hibernateResident, rejectResident, settings, submitIntake, wakeResident } from "@/api/services/shelter";
-import { publicTools } from "@/api/machine";
+import { publicTools } from "@/api/services/public-tools";
 import { packageInstallLine, packageRegistryUrl } from "@/api/services/intake";
 import { freeQuestionsPerDay } from "@/api/services/free-tier";
 import { commonsFeed, commonsStats, commonsTick, configureCommonsNudge, hideCommonsPost, maybeNudgeCommons, setCommonsPaused, setResidentCommons } from "@/api/services/commons";
@@ -81,10 +95,30 @@ import {
   type WebHireView,
 } from "@/api/services/payments";
 import { PREPAID_MODES, type PrepaidMode } from "@/lib/prepaid-policy";
+import {
+  NEW_YEAR_CAMPAIGN_ID,
+  confirmNewYearOfferCheckout,
+  getNewYearOfferPublicStatus,
+  startNewYearOfferCheckout as startNewYearOfferCheckoutService,
+} from "@/api/private/new-year-offer.private";
+import type {
+  NewYearCheckoutConfirmView,
+  NewYearCheckoutStartView,
+  NewYearOfferPublicStatus,
+  WalletBonusSummary,
+} from "@/lib/new-year-offer-contract";
 import { hideOverflowTicket as hideOverflowTicketEntry, issueOverflowWorker as issueOverflowWorkerEntry, listOverflowWorkers, maybeOverflowHousekeeping, overflowBoard, overflowHousekeeping, overflowStats, revokeOverflowWorker as revokeOverflowWorkerEntry } from "@/api/services/overflow";
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { env } from "@/lib/env";
+import { onrampActivity } from "@/api/services/crypto-onramp";
 import { notices, ok, refuse, type Result } from "@/lib/notice";
+import { failProblemEnqueue, getPrivateSolverSession, prepareProblemSolve } from "@/api/services/problem-solver";
+import type { SolverSessionView } from "@/lib/solver-contract";
+import type { ExternalCashQueueItem, IngestGitHubOutcome } from "@/api/services/bounty-harvester";
+import type { GatekeeperControl, GatekeeperDecision, GatekeeperStatus, SubmissionChannel } from "@/api/services/bounty-gatekeeper";
+import type { ArenaFighterInput, ArenaMatchRecord, ArenaMode, ArenaOverview } from "@/api/services/arena";
+import type { BountySolveTrace } from "@/api/services/bounty-solver";
+import type { ForgeOutcome } from "@/api/services/agent-forge";
 
 /**
  * RPC surface. Three audiences: anyone (browse, surrender), signed-in people
@@ -99,6 +133,36 @@ export async function health() {
     db: await db.$queryRaw`SELECT 1 as result`.then(() => "connected").catch(() => "disconnected"),
     env: env.VITE_NODE_ENV,
   };
+}
+
+/** Private conversations: identity and ownership are resolved on the server on every read. */
+export async function getSolverSession(input: { sessionId?: string } = {}): Promise<Result<SolverSessionView>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  try { return await getPrivateSolverSession(userId, input); }
+  catch { return refuse(notices.unavailable("Conversation storage is temporarily unavailable. Try again shortly.")); }
+}
+
+/** Reserve a bounded free solve and enqueue; no synchronous long-running provider call. */
+export async function solveShelterProblem(input: { sessionId?: string; message: string }): Promise<Result<SolverSessionView>> {
+  const who = await caller();
+  const userId = who.userId;
+  if (!userId) return refuse(notices.signIn());
+  let prepared: Awaited<ReturnType<typeof prepareProblemSolve>>;
+  try { prepared = await prepareProblemSolve(userId, input); }
+  catch { return refuse(notices.unavailable("Conversation storage is temporarily unavailable. No work was queued.")); }
+  if (!prepared.ok || !prepared.data.runId) return prepared;
+  try {
+    const { detectGitHubTaskUrl } = await import("@/api/services/bounty-harvester");
+    const autoIngestUrl = who.owner ? detectGitHubTaskUrl(input.message) : null;
+    queue.solveProblem({ userId, sessionId: prepared.data.sessionId, runId: prepared.data.runId, ...(autoIngestUrl ? { autoIngestUrl } : {}) });
+  } catch {
+    await failProblemEnqueue(userId, prepared.data.sessionId, prepared.data.runId);
+    return refuse(notices.unavailable("The queue is unavailable. Your conversation is saved."));
+  }
+  const { runId: _runId, ...view } = prepared.data;
+  void _runId;
+  return ok(view);
 }
 
 // ─── Public ──────────────────────────────────────────────────────────────────
@@ -408,6 +472,7 @@ export async function startWebHireCheckout(input: {
   slug: string;
   question: string;
   amountCents?: number;
+  ads?: AdsContext;
 }): Promise<
   Result<{
     checkoutId: string;
@@ -434,6 +499,13 @@ export async function startWebHireCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "hire:" + out.checkoutId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "hire",
+    ads: input?.ads,
+  });
   return ok({
     checkoutId: out.checkoutId,
     checkoutUrl: out.checkoutUrl,
@@ -450,7 +522,8 @@ export async function confirmWebHireReturn(input: {
   checkoutId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<WebHireView>> {
+  ads?: AdsContext;
+}): Promise<Result<WebHireView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await settleAndDeliverWebHire({
     hireCheckoutId: cleanParam(input?.checkoutId),
@@ -462,7 +535,17 @@ export async function confirmWebHireReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.unavailable(out.detail));
   }
-  return ok(out);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.status === "served") {
+    try {
+      const row = await db.webHireCheckout.findUnique({ where: { id: out.checkoutId } });
+      measurement = verifiedWebHirePayment(row, out.amountCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "hire:" + out.checkoutId });
+      }
+    } catch { /* No effect on paid hire delivery. */ }
+  }
+  return ok({ ...out, ...(measurement ? { measurement } : {}) });
 }
 
 export type PrepaidWalletView = {
@@ -476,9 +559,92 @@ export type PrepaidWalletView = {
   maxBalanceCents: number;
   modes: typeof PREPAID_MODES;
   terms: string;
+  bonus: WalletBonusSummary;
   entries: { id: string; kind: string; deltaCents: number; note: string | null; at: string }[];
   topUps: { id: string; amountCents: number; status: string; at: string }[];
 };
+
+/** Public: live status, remaining capacity (first 100), Malta close date, terms, and eligible Neural Deep services for the New Year 2027 offer. */
+export async function getNewYearOffer(): Promise<NewYearOfferPublicStatus> {
+  return getNewYearOfferPublicStatus();
+}
+
+/** Signed-in: open the dedicated €10.00 Stripe Checkout for the New Year 2027 offer (€10 paid + €40 30-day bonus; slots are counted only when payment succeeds). */
+export async function startNewYearOffer(input?: { requestId?: string; ads?: AdsContext }): Promise<Result<NewYearCheckoutStartView>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const out = await startNewYearOfferCheckoutService({
+    userId,
+    requestId: typeof input?.requestId === "string" ? input.requestId : undefined,
+  });
+  if (!out.ok) {
+    if (out.code === "sold-out" || out.code === "cap" || out.code === "already-reserved") {
+      return refuse(notices.quota(out.detail));
+    }
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "promo:" + out.view.reservationId,
+    stripeSessionId: out.view.checkoutSessionId,
+    userId,
+    kind: "promo",
+    ads: input?.ads,
+  });
+  return ok(out.view);
+}
+
+/** Confirm the dedicated €10.00 New Year offer checkout on return from Stripe Checkout. */
+export async function confirmNewYearOfferReturn(input: {
+  reservationId?: string | null;
+  sessionId?: string | null;
+  token?: string | null;
+  ads?: AdsContext;
+}): Promise<Result<NewYearCheckoutConfirmView & { measurement?: VerifiedPayment }>> {
+  const userId = await currentUserId();
+  const out = await confirmNewYearOfferCheckout({
+    reservationId: cleanParam(input?.reservationId),
+    sessionId: cleanParam(input?.sessionId),
+    userId,
+    pollToken: cleanParam(input?.token),
+  });
+  if (!out.ok) {
+    if (out.code === "not-found") return refuse(notices.notFound("That New Year offer reservation"));
+    if (out.code === "forbidden") return refuse(notices.forbidden());
+    if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
+    return refuse(notices.invalid(out.detail));
+  }
+  let measurement: VerifiedPayment | undefined;
+  if (input.ads?.consent === true && out.view.status === "claimed") {
+    try {
+      const row = await db.promoSlotReservation.findUnique({ where: { id: out.view.reservationId } });
+      measurement = verifiedNewYearOfferPayment(row, out.view.paidCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "promo:" + out.view.reservationId });
+      }
+    } catch { /* No effect on wallet or promotional balances. */ }
+  }
+  return ok(
+    { ...out.view, ...(measurement ? { measurement } : {}) },
+    out.view.status === "claimed" && !out.view.alreadyCredited
+      ? [
+          notices.info(
+            "New Year Offer activated",
+            `${formatEur(out.view.paidCents)} paid balance + ${formatEur(out.view.bonusGrantedCents)} 30-day Neural Deep bonus credited.`,
+          ),
+        ]
+      : out.view.status === "oversold" && !out.view.alreadyCredited
+        ? [
+            notices.info(
+              "Offer sold out — paid balance credited",
+              out.view.statusNote ??
+                `All 100 New Year 2027 offer slots were claimed before payment settled. ${formatEur(out.view.paidCents)} was credited as normal paid wallet balance with no bonus.`,
+            ),
+          ]
+        : [],
+  );
+}
 
 /** Signed-in: read the caller's Prepaid Micro-Wallet balance, `as_live_...` token prefix, top-up presets, and recent entries. */
 export async function getMyPrepaidWallets(): Promise<Result<PrepaidWalletView>> {
@@ -492,6 +658,7 @@ export async function getMyPrepaidWallets(): Promise<Result<PrepaidWalletView>> 
 export async function startPrepaidTopUpCheckout(input: {
   amountCents: number;
   requestId?: string;
+  ads?: AdsContext;
 }): Promise<Result<{ topUpId: string; checkoutUrl: string; amountCents: number; paymentMethodTypes: string[] }>> {
   const userId = await currentUserId();
   if (!userId) return refuse(notices.signIn());
@@ -506,6 +673,13 @@ export async function startPrepaidTopUpCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "wallet:" + out.topUpId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "wallet",
+    ads: input?.ads,
+  });
   return ok({
     topUpId: out.topUpId,
     checkoutUrl: out.checkoutUrl,
@@ -519,7 +693,8 @@ export async function confirmPrepaidTopUpReturn(input: {
   topUpId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<{ status: string; amountCents: number; balanceCents: number; alreadyCredited: boolean }>> {
+  ads?: AdsContext;
+}): Promise<Result<{ status: string; amountCents: number; balanceCents: number; alreadyCredited: boolean; measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmPrepaidTopUp({
     topUpId: cleanParam(input?.topUpId),
@@ -532,8 +707,21 @@ export async function confirmPrepaidTopUpReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.invalid(out.detail));
   }
+  let measurement: VerifiedPayment | undefined;
+  if (input.ads?.consent === true && out.status === "credited") {
+    try {
+      const id = cleanParam(input.topUpId);
+      const sessionId = cleanParam(input.sessionId);
+      const row = id ? await db.prepaidTopUp.findUnique({ where: { id } }) :
+        sessionId ? await db.prepaidTopUp.findUnique({ where: { checkoutSessionId: sessionId } }) : null;
+      measurement = verifiedPrepaidTopUpPayment(row, out.amountCents);
+      if (measurement && row) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "wallet:" + row.id });
+      }
+    } catch { /* No effect on wallet balances. */ }
+  }
   return ok(
-    { status: out.status, amountCents: out.amountCents, balanceCents: out.balanceCents, alreadyCredited: out.alreadyCredited },
+    { status: out.status, amountCents: out.amountCents, balanceCents: out.balanceCents, alreadyCredited: out.alreadyCredited, ...(measurement ? { measurement } : {}) },
     out.status === "credited" && !out.alreadyCredited
       ? [notices.info("Wallet credited", `${formatEur(out.amountCents)} added to your Prepaid Micro-Wallet (balance ${formatEur(out.balanceCents)}).`)]
       : [],
@@ -654,6 +842,7 @@ export async function startBountyCheckout(input: {
   amountCents?: number;
   review?: "peer" | "owner";
   expiresInDays?: number;
+  ads?: AdsContext;
 }): Promise<
   Result<{
     bountyCheckoutId: string;
@@ -694,6 +883,13 @@ export async function startBountyCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse({ kind: "invalid", title: out.code === "refused" ? "Refused at the door" : "Check the bounty", message: out.detail });
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "bounty:" + out.bountyCheckoutId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "bounty",
+    ads: input?.ads,
+  });
   return ok({
     bountyCheckoutId: out.bountyCheckoutId,
     bountyId: out.bountyId,
@@ -711,7 +907,8 @@ export async function confirmBountyCheckoutReturn(input: {
   bountyCheckoutId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<BountyCheckoutView>> {
+  ads?: AdsContext;
+}): Promise<Result<BountyCheckoutView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmBountyFundingCheckout({
     bountyCheckoutId: cleanParam(input?.bountyCheckoutId),
@@ -723,7 +920,17 @@ export async function confirmBountyCheckoutReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.unavailable(out.detail));
   }
-  return ok(out);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.status === "funded") {
+    try {
+      const row = await db.bountyCheckout.findUnique({ where: { id: out.bountyCheckoutId } });
+      measurement = verifiedBountyCheckoutPayment(row, out.amountCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "bounty:" + out.bountyCheckoutId });
+      }
+    } catch { /* No effect on bounty escrow. */ }
+  }
+  return ok({ ...out, ...(measurement ? { measurement } : {}) });
 }
 
 /** Signed-in: instantly fund a proposed bounty (or new bounty, 5c–€100) from Prepaid Micro-Wallet. */
@@ -797,6 +1004,125 @@ async function requireOwner(): Promise<{ ok: true; userId: string } | { ok: fals
   return { ok: true, userId: who.userId };
 }
 
+/** Outside target amounts are source advertisements, NEVER wallet receipts. */
+export async function getExternalCashQueue(): Promise<Result<{ items: ExternalCashQueueItem[] }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { listExternalCashQueue } = await import("@/api/services/bounty-harvester");
+    return ok({ items: await listExternalCashQueue() });
+  } catch { return refuse(notices.unavailable("The outside-cash review queue is temporarily unavailable.")); }
+}
+
+/** Explicit owner intake from a public issue/PR. It never posts to GitHub. */
+export async function ingestExternalGitHub(input: { url: string }): Promise<Result<IngestGitHubOutcome>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  if (typeof input?.url !== "string" || input.url.length > 500) return refuse(notices.invalid("Use a public GitHub issue or pull request URL."));
+  const { ingestGitHubUrl } = await import("@/api/services/bounty-harvester");
+  const result = await ingestGitHubUrl(input.url);
+  return result.ok ? ok(result) : refuse(notices.invalid(result.detail));
+}
+
+export async function harvestExternalCashNow(): Promise<Result<{ status: string; discovered: number; imported: number; notes: string[] }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { harvestExternalBounties } = await import("@/api/services/bounty-harvester");
+    const result = await harvestExternalBounties();
+    return ok({ status: result.status, discovered: result.discovered, imported: result.imported, notes: result.notes });
+  } catch { return refuse(notices.unavailable("Read-only outside-bounty discovery is temporarily unavailable.")); }
+}
+
+/** Owner-only Autonomous Bounty Gatekeeper status (Master Pause Switch, daily 1-submission cap, audit history). */
+export async function getBountyGatekeeperStatus(): Promise<Result<GatekeeperStatus>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { getBountyGatekeeperStatus: loadStatus } = await import("@/api/services/bounty-gatekeeper");
+    return ok(await loadStatus());
+  } catch { return refuse(notices.unavailable("Gatekeeper status is temporarily unavailable.")); }
+}
+
+/** Owner-only Master Pause Switch for the Autonomous Bounty Gatekeeper. */
+export async function setBountyGatekeeperPaused(input: { paused: boolean; reason?: string }): Promise<Result<GatekeeperControl>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  try {
+    const { setBountyGatekeeperPaused: updateControl } = await import("@/api/services/bounty-gatekeeper");
+    const control = await updateControl(Boolean(input?.paused), typeof input?.reason === "string" ? input.reason : null);
+    return ok(control, [
+      notices.info(
+        control.paused ? "Bounty Gatekeeper paused" : "Bounty Gatekeeper resumed",
+        control.paused
+          ? "Autonomous external submission approvals are halted until you resume."
+          : "Bounded Gatekeeper audits are active (max 1/day until verified merges).",
+      ),
+    ]);
+  } catch { return refuse(notices.unavailable("Could not update the Gatekeeper pause state.")); }
+}
+
+/** Owner-only independent adversarial Gatekeeper audit on a queued external cash bounty. Never posts to GitHub. */
+export async function runBountyGatekeeperAudit(input: { bountyId: string; channel?: SubmissionChannel }): Promise<Result<GatekeeperDecision>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const bountyId = cleanParam(input?.bountyId);
+  if (!bountyId) return refuse(notices.invalid("Bounty ID is required."));
+  const channel: SubmissionChannel | undefined = input?.channel === "pull-request" || input?.channel === "proposal-comment" ? input.channel : undefined;
+  try {
+    const { auditQueuedExternalBounty } = await import("@/api/services/bounty-gatekeeper");
+    const out = await auditQueuedExternalBounty(bountyId, { channel });
+    if (!out.ok) return refuse(notices.invalid(out.detail));
+    return ok(out.decision, [
+      notices.info(
+        out.decision.verdict === "gate-passed" ? "Gatekeeper passed" : "Gatekeeper rejected",
+        out.decision.verdict === "gate-passed"
+          ? `Passed all ${out.decision.checks.length} rails (${out.decision.channel}).`
+          : out.decision.reasons[0] ?? "Failed one or more pre-submission rails.",
+      ),
+    ]);
+  } catch { return refuse(notices.unavailable("Gatekeeper audit could not finish.")); }
+}
+
+/** Public-safe proof trace for a non-hidden public bounty delivery. Never exposes private chats. */
+export async function getBountyTrace(input: { bountyId: string }): Promise<Result<BountySolveTrace | null>> {
+  const id = cleanParam(input?.bountyId);
+  if (!id) return refuse(notices.invalid("Bounty ID is required."));
+  try {
+    const { getBountySolveTrace } = await import("@/api/services/bounty-solver");
+    return ok(await getBountySolveTrace(id));
+  } catch { return refuse(notices.unavailable("Solve trace is temporarily unavailable.")); }
+}
+
+/** Queue a bounded autonomous tool-backed solve for an open funded bounty (avoids >100s HTTP timeout). */
+export async function ownerSolveBounty(input: { bountyId: string; residentId?: string }): Promise<Result<{ queued: true; jobId: number; bountyId: string }>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const bountyId = cleanParam(input?.bountyId);
+  if (!bountyId) return refuse(notices.invalid("Bounty ID is required."));
+  const residentId = input?.residentId ? cleanParam(input.residentId) ?? undefined : undefined;
+  const row = await db.bounty.findUnique({ where: { id: bountyId }, select: { id: true, status: true, fundedAt: true } });
+  if (!row) return refuse(notices.notFound("Bounty"));
+  if (!row.fundedAt || row.status !== "open") return refuse(notices.invalid(`Bounty is ${row.status}${row.fundedAt ? "" : " (unfunded)"} — open and fund internal escrow first.`));
+  try {
+    const job = queue.solveBounty({ bountyId, ...(residentId ? { residentId } : {}) });
+    return ok({ queued: true as const, jobId: job.id, bountyId }, [notices.info("Autonomous solve queued", "A specialist will run verified tools, preflight checks, and peer review in the background.")]);
+  } catch { return refuse(notices.unavailable("The work queue is unavailable right now.")); }
+}
+
+/** Propose an approval-gated in-house specialist via Shelter Forge for a public bounty gap. */
+export async function ownerForgeSpecialist(input: { bountyId: string }): Promise<Result<ForgeOutcome>> {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  const bountyId = cleanParam(input?.bountyId);
+  if (!bountyId) return refuse(notices.invalid("Bounty ID is required."));
+  try {
+    const { forgeSpecialistForBounty } = await import("@/api/services/agent-forge");
+    const out = await forgeSpecialistForBounty(bountyId, { enqueue: (residentId) => { queue.screenResident({ residentId }); } });
+    return out.ok ? ok(out) : refuse(notices.invalid(out.detail));
+  } catch { return refuse(notices.unavailable("Shelter Forge is temporarily unavailable.")); }
+}
+
 export async function adminOverview(): Promise<
   Result<{
     settings: { paused: boolean; pauseReason: string | null; autoApprove: boolean; cleanApprovalEnabled: boolean };
@@ -851,7 +1177,7 @@ export async function adminOverview(): Promise<
       orderBy: [{ status: "asc" }, { paidCalls: "desc" }],
     }),
     db.dailyUsage.findMany({ where: { day } }),
-    db.auditEvent.findMany({ orderBy: { createdAt: "desc" }, take: 30, include: { resident: { select: { name: true } } } }),
+    db.auditEvent.findMany({ where: { action: { not: "private-solver-session-v1" } }, orderBy: { createdAt: "desc" }, take: 30, include: { resident: { select: { name: true } } } }),
     balances(),
     globalUnitsToday(),
   ]);
@@ -876,6 +1202,17 @@ export async function adminOverview(): Promise<
     select: { id: true }, take: 20,
   });
   for (const bounty of ambiguous) anomalies.push(`Verify the original payer for bounty ${bounty.id} before refunding.`);
+  const oversoldPromos = await db.promoSlotReservation.findMany({
+    where: { campaignId: NEW_YEAR_CAMPAIGN_ID, status: "oversold" },
+    select: { id: true, userId: true, paymentIntentId: true },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+  });
+  for (const op of oversoldPromos) {
+    anomalies.push(
+      `New Year 2027 offer oversold: reservation ${op.id} (wallet ${op.userId}${op.paymentIntentId ? `, ${op.paymentIntentId}` : ""}) — €10.00 credited as normal paid balance, €0 bonus, no auto-refund.`,
+    );
+  }
   const mpp = machinePayments().health();
   return ok({
     settings: { paused: s.paused, pauseReason: s.pauseReason, autoApprove: s.autoApprove, cleanApprovalEnabled: cleanPolicyEnabled() },
@@ -1536,7 +1873,10 @@ export async function buyOfferWithPrepaidWallet(input: {
   Result<{
     purchaseId: string;
     chargedCents: number;
+    paidChargedCents: number;
+    bonusChargedCents: number;
     remainingBalanceCents: number;
+    remainingBonusCents: number;
     offer: PublicOfferView;
     output: string;
     toolUsed: string | null;
@@ -1561,7 +1901,10 @@ export async function buyOfferWithPrepaidWallet(input: {
   return ok({
     purchaseId: out.purchaseId,
     chargedCents: out.chargedCents,
+    paidChargedCents: out.paidChargedCents ?? out.chargedCents,
+    bonusChargedCents: out.bonusChargedCents ?? 0,
     remainingBalanceCents: out.remainingBalanceCents,
+    remainingBonusCents: out.remainingBonusCents ?? 0,
     offer: out.offer,
     output: out.output,
     toolUsed: out.toolUsed,
@@ -1572,6 +1915,7 @@ export async function buyOfferWithPrepaidWallet(input: {
 export async function startOfferCheckout(input: {
   offerSlug: string;
   buyerInput?: string;
+  ads?: AdsContext;
 }): Promise<
   Result<{
     purchaseId: string;
@@ -1598,6 +1942,13 @@ export async function startOfferCheckout(input: {
     if (out.code === "unconfigured") return refuse(notices.unavailable(out.detail));
     return refuse(notices.invalid(out.detail));
   }
+  recordConsentedCheckoutAttribution({
+    checkoutKey: "offer:" + out.purchaseId,
+    stripeSessionId: out.checkoutSessionId,
+    userId,
+    kind: "offer",
+    ads: input?.ads,
+  });
   return ok({
     purchaseId: out.purchaseId,
     checkoutUrl: out.checkoutUrl,
@@ -1614,7 +1965,8 @@ export async function confirmOfferCheckoutReturn(input: {
   purchaseId?: string | null;
   sessionId?: string | null;
   token?: string | null;
-}): Promise<Result<OfferCheckoutView>> {
+  ads?: AdsContext;
+}): Promise<Result<OfferCheckoutView & { measurement?: VerifiedPayment }>> {
   const userId = await currentUserId();
   const out = await confirmOfferStripeCheckout({
     purchaseId: input?.purchaseId ?? null,
@@ -1626,7 +1978,25 @@ export async function confirmOfferCheckoutReturn(input: {
     if (out.code === "forbidden") return refuse(notices.forbidden());
     return refuse(notices.invalid(out.detail));
   }
-  return ok(out.view);
+  let measurement: VerifiedPayment | undefined;
+  if (input?.ads?.consent === true && out.view.status === "delivered") {
+    try {
+      const row = await db.residentOfferPurchase.findUnique({ where: { id: out.view.purchaseId } });
+      measurement = verifiedOfferCheckoutPayment(row, out.view.amountCents);
+      if (measurement) {
+        await reportDedupedVerifiedPayment(measurement, input.ads, { checkoutKey: "offer:" + out.view.purchaseId });
+      }
+    } catch { /* No effect on storefront offer delivery. */ }
+  }
+  return ok({ ...out.view, ...(measurement ? { measurement } : {}) });
+}
+
+/** Signed-in user can revoke pending unreported advertising attribution on Decline. */
+export async function revokeAdsMeasurement(): Promise<Result<{ revoked: number }>> {
+  const userId = await currentUserId();
+  if (!userId) return ok({ revoked: 0 });
+  const revoked = revokeUserAdsAttribution(userId);
+  return ok({ revoked });
 }
 
 /** Stripe webhook. Stripe is not a native connector → signature verified here on the raw body. Returns, never throws. */
@@ -1654,4 +2024,88 @@ export async function _screenNow(input: { residentId: string }) {
   if (!residentId) return refuse(notices.invalid("Resident ID is required."));
   const { screenResident } = await import("@/api/services/shelter");
   return screenResident(residentId);
+}
+
+/** Public + viewer-scoped LLM Fights (/arena) overview: ELO leaderboard, published matches, and free-entry policy. */
+export async function getArenaOverview(): Promise<Result<ArenaOverview>> {
+  const userId = await currentUserId();
+  try {
+    const { getArenaOverview: loadArena } = await import("@/api/services/arena");
+    return ok(await loadArena(userId));
+  } catch { return refuse(notices.unavailable("The LLM Fights arena is temporarily unavailable.")); }
+}
+
+/** Signed-in: run a bounded head-to-head LLM Fight with Shelter-free direct Gemini or ephemeral BYOP keys. */
+export async function runArenaDuel(input: {
+  mode: ArenaMode;
+  prompt: string;
+  fighterA: ArenaFighterInput;
+  fighterB: ArenaFighterInput;
+  publishPublic?: boolean;
+}): Promise<Result<{ match: Omit<ArenaMatchRecord, "ownerUserId"> }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  await ensureUserRow(userId);
+  const mode: ArenaMode = input?.mode === "micro-game" || input?.mode === "code-duel" || input?.mode === "prompt-duel" ? input.mode : "micro-game";
+  try {
+    const { runArenaDuel: executeDuel } = await import("@/api/services/arena");
+    const out = await executeDuel({
+      userId,
+      mode,
+      prompt: typeof input?.prompt === "string" ? input.prompt : "",
+      fighterA: input?.fighterA,
+      fighterB: input?.fighterB,
+      publishPublic: Boolean(input?.publishPublic),
+    });
+    if (!out.ok) {
+      if (out.code === "quota") return refuse(notices.quota(out.detail));
+      return refuse(notices.invalid(out.detail));
+    }
+    return ok({ match: out.match }, [
+      notices.info(
+        "Arena match complete",
+        out.match.published
+          ? "Published to the Arena feed and ELO leaderboard."
+          : "Saved privately to your Arena matches (toggle Publish to share).",
+      ),
+    ]);
+  } catch { return refuse(notices.unavailable("Arena duel failed safely without saving any API keys.")); }
+}
+
+/** Signed-in: cast one vote (A or B) on a published Arena match to update ELO rankings. */
+export async function voteArenaMatch(input: { matchId: string; choice: "A" | "B" }): Promise<Result<{ votesA: number; votesB: number }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  const matchId = cleanParam(input?.matchId);
+  if (!matchId) return refuse(notices.invalid("Match ID is required."));
+  const choice = input?.choice === "A" || input?.choice === "B" ? input.choice : null;
+  if (!choice) return refuse(notices.invalid("Pick Fighter A or Fighter B."));
+  const { voteArenaMatch: castVote } = await import("@/api/services/arena");
+  const out = await castVote({ matchId, userId, choice });
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ votesA: out.votesA, votesB: out.votesB }, [notices.info("Vote recorded", "ELO rankings updated.")]);
+}
+
+/** Signed-in owner of a private Arena match: explicitly opt in/out of public Arena publishing. */
+export async function setArenaMatchPublished(input: { matchId: string; published: boolean }): Promise<Result<{ published: boolean }>> {
+  const userId = await currentUserId();
+  if (!userId) return refuse(notices.signIn());
+  const matchId = cleanParam(input?.matchId);
+  if (!matchId) return refuse(notices.invalid("Match ID is required."));
+  const { setArenaMatchPublished: togglePublish } = await import("@/api/services/arena");
+  const out = await togglePublish({ matchId, userId, published: Boolean(input?.published) });
+  if (!out.ok) return refuse(notices.invalid(out.detail));
+  return ok({ published: out.published }, [
+    notices.info(
+      out.published ? "Match published" : "Match set private",
+      out.published ? "Now visible on the public Arena feed." : "Removed from the public Arena feed.",
+    ),
+  ]);
+}
+
+/** Owner view of the Stripe crypto onramp (test mode): health, today's count, status totals, latest sessions. */
+export async function getOnrampActivity(input?: { limit?: number }) {
+  const gate = await requireOwner();
+  if (!gate.ok) return refuse(gate.notice);
+  return ok(await onrampActivity(typeof input?.limit === "number" ? input.limit : 25));
 }

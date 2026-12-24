@@ -1,8 +1,21 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { SilentFallbackBoundary } from "@/components/error-boundary";
 import type { CyberHeroVariant } from "@/components/shelter/cyber-subpage-webgl";
+import { lazyWithChunkRecovery } from "@/lib/chunk-load";
+import { canAttemptWebGL2 } from "@/lib/webgl";
 import { cn } from "@/lib/utils";
 
-const CyberSubpageWebGL = lazy(() => import("@/components/shelter/cyber-subpage-webgl"));
+function CyberSubpageWebGLChunkFallback({ onUnavailable }: { onUnavailable?: () => void }) {
+  useEffect(() => {
+    onUnavailable?.();
+  }, [onUnavailable]);
+  return null;
+}
+
+const CyberSubpageWebGL = lazyWithChunkRecovery(
+  () => import("@/components/shelter/cyber-subpage-webgl"),
+  CyberSubpageWebGLChunkFallback,
+);
 
 function BlueprintFallbackSvg({ accentHex, label }: { accentHex: string; label: string }) {
   return (
@@ -88,12 +101,7 @@ export function CyberSubpageHero3D({
 
   useEffect(() => {
     setMounted(true);
-    try {
-      const c = document.createElement("canvas");
-      if (!(c.getContext("webgl2") || c.getContext("webgl"))) {
-        setWebglOk(false);
-      }
-    } catch {
+    if (!canAttemptWebGL2()) {
       setWebglOk(false);
     }
   }, []);
@@ -157,15 +165,20 @@ export function CyberSubpageHero3D({
         {/* Right Interactive 3D Cyberpunk Hologram Viewport */}
         <div className="relative h-44 border-t border-[#183446] bg-[#020610] sm:h-48 lg:h-auto lg:min-h-[220px] lg:border-l lg:border-t-0">
           {showWebGL ? (
-            <Suspense fallback={<BlueprintFallbackSvg accentHex={accentHex} label={turretLabel} />}>
-              <CyberSubpageWebGL
-                variant={variant}
-                accentHex={accentHex}
-                secondaryHex={secondaryHex}
-                intensity={intensity}
-                onUnavailable={() => setWebglOk(false)}
-              />
-            </Suspense>
+            <SilentFallbackBoundary
+              fallback={<BlueprintFallbackSvg accentHex={accentHex} label={turretLabel} />}
+              onError={() => setWebglOk(false)}
+            >
+              <Suspense fallback={<BlueprintFallbackSvg accentHex={accentHex} label={turretLabel} />}>
+                <CyberSubpageWebGL
+                  variant={variant}
+                  accentHex={accentHex}
+                  secondaryHex={secondaryHex}
+                  intensity={intensity}
+                  onUnavailable={() => setWebglOk(false)}
+                />
+              </Suspense>
+            </SilentFallbackBoundary>
           ) : (
             <BlueprintFallbackSvg accentHex={accentHex} label={turretLabel} />
           )}

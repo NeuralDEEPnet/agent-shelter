@@ -14,7 +14,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const scratch = join(root, "node_modules", ".cache", "agent-shelter-test");
+// Different verifier processes must never delete one another's live test DB.
+const scratch = join(root, "node_modules", ".cache", `agent-shelter-test-${process.pid}`);
 rmSync(scratch, { recursive: true, force: true });
 mkdirSync(scratch, { recursive: true });
 // Pre-create only our fresh SQLite file. Some Prisma engines cannot initialize an absent file.
@@ -71,4 +72,5 @@ const report = process.argv.includes("--junit")
      "--test-reporter=junit", "--test-reporter-destination=test-results.xml"]
   : [];
 const status = run(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", ...report, ...suites]);
+if (status === 0) rmSync(scratch, { recursive: true, force: true });
 process.exit(status);

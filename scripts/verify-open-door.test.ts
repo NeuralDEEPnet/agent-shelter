@@ -152,7 +152,7 @@ test("ask: one free question over HTTP and MCP, per-caller quota, refusals befor
   freeTier.resetFreeQuotas();
   const failing = machineRoutes({ runtime: { complete: (async () => { throw new (await import("../src/api/services/model")).ModelCallError("down", "stub"); }) as never, modelAvailable: () => true }, enqueueScreen: () => undefined });
   const failed = await failing.fetch(new Request(`${ORIGIN}/api/mpp/ask/${live.slug}`, { method: "POST", body: JSON.stringify({ question: "?" }), headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.7" } }));
-  assert.equal(failed.status, 502);
+  assert.equal(failed.status, 503);
   assert.equal(freeTier.freeQuotaPeek("203.0.113.7").ok && freeTier.freeQuotaPeek("203.0.113.7").remaining, 2);
 
   // Discovery documents advertise the free tier.

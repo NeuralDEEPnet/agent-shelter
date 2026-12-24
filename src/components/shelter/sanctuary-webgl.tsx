@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { Lantern } from "@/components/shelter/lantern";
 import { matchesDistrictFilter, type DistrictFilter, type DistrictNode } from "@/lib/agentic-network";
 import { euro } from "@/lib/format";
+import { acquireWebGL2Context, markWebGL2Unavailable, releaseCanvasMemory } from "@/lib/webgl";
 
 export type SanctuaryWebGLProps = {
   nodes: readonly DistrictNode[];
@@ -49,8 +50,9 @@ type TowerRecord = {
   topY: number;
 };
 
-function canCreateWebGL(): boolean {
-  return typeof document !== "undefined" && typeof WebGLRenderingContext !== "undefined";
+function safeNum(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 function sameAnchor(a: ProjectedAnchor | null, b: ProjectedAnchor | null): boolean {
@@ -228,13 +230,14 @@ export default function SanctuaryWebGL({
   nodesRef.current = nodes;
   const nodesGeometryKey = useMemo(
     () =>
-      nodes
+      (Array.isArray(nodes) ? nodes : [])
+        .filter((n): n is DistrictNode => Boolean(n && typeof n === "object"))
         .map((n) => {
           const extra =
             n.nodeType === "resident"
               ? `${n.walletCents ?? ""}:${n.linkedMcpSlug ?? ""}`
               : "";
-          return `${n.id}:${n.nodeType}:${Number(n.x ?? 0).toFixed(3)}:${Number(n.z ?? 0).toFixed(3)}:${Number(n.w ?? 0).toFixed(3)}:${Number(n.d ?? 0).toFixed(3)}:${Number(n.h ?? 0).toFixed(3)}:${n.color}:${extra}`;
+          return `${n.id ?? ""}:${n.nodeType ?? ""}:${safeNum(n.x).toFixed(3)}:${safeNum(n.z).toFixed(3)}:${safeNum(n.w, 0.7).toFixed(3)}:${safeNum(n.d, 0.7).toFixed(3)}:${safeNum(n.h, 1.8).toFixed(3)}:${n.color ?? ""}:${extra}`;
         })
         .join("|"),
     [nodes],
@@ -255,22 +258,31 @@ export default function SanctuaryWebGL({
   });
 
   useEffect(() => {
-    const sel = nodes.find((n) => n.id === selectedId);
+    const sel = (Array.isArray(nodes) ? nodes : []).find((n) => n?.id === selectedId);
     if (!sel || sel.nodeType === "sanctuary") {
       orbitRef.current.lookX = 0;
       orbitRef.current.lookZ = 0;
       return;
     }
-    orbitRef.current.lookX = sel.x * 0.2;
-    orbitRef.current.lookZ = sel.z * 0.2;
+    orbitRef.current.lookX = safeNum(sel.x) * 0.2;
+    orbitRef.current.lookZ = safeNum(sel.z) * 0.2;
   }, [selectedId, nodes]);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const nodes = nodesRef.current;
+    const nodes = (Array.isArray(nodesRef.current) ? nodesRef.current : []).filter(
+      (n): n is DistrictNode => Boolean(n && typeof n === "object"),
+    );
 
-    if (!canCreateWebGL()) {
+    const canvas = document.createElement("canvas");
+    const glAttrs: WebGLContextAttributes = {
+      antialias: true,
+      alpha: false,
+      powerPreference: "high-performance",
+    };
+    const gl = acquireWebGL2Context(canvas, glAttrs);
+    if (!gl) {
       callbacksRef.current.onWebGLUnavailable?.();
       return;
     }
@@ -278,14 +290,23 @@ export default function SanctuaryWebGL({
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
+        canvas,
+        context: gl,
         antialias: true,
         alpha: false,
         powerPreference: "high-performance",
       });
     } catch {
+      markWebGL2Unavailable();
       callbacksRef.current.onWebGLUnavailable?.();
       return;
     }
+
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      callbacksRef.current.onWebGLUnavailable?.();
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
 
     const reduceMotion =
       typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1188,6 +1209,7 @@ export default function SanctuaryWebGL({
       document.removeEventListener("visibilitychange", syncLoop);
       io?.disconnect();
       ro.disconnect();
+      canvasEl.removeEventListener("webglcontextlost", onContextLost);
       canvasEl.removeEventListener("pointerenter", onPointerEnter);
       canvasEl.removeEventListener("pointerdown", onPointerDown);
       canvasEl.removeEventListener("pointermove", onPointerMove);
@@ -1195,6 +1217,7 @@ export default function SanctuaryWebGL({
       canvasEl.removeEventListener("pointerleave", onPointerLeave);
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
+      releaseCanvasMemory(canvasEl);
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
       }

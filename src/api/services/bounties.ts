@@ -19,6 +19,7 @@ import { moderatePlaygroundText } from "@/api/services/playground";
 import { utcDay } from "@/api/services/runtime";
 import { runStaticChecks } from "@/api/services/security";
 import { audit } from "@/api/services/shelter";
+import { taskPolicy } from "@/api/services/task-policy";
 import { env } from "@/lib/env";
 
 /**
@@ -108,6 +109,7 @@ async function settings() {
  * refused at the door, not discovered in a transcript.
  */
 export function moderateBountyText(texts: string[], urls: string[] = []): string | null {
+  if (!taskPolicy(texts.join("\n")).ok) return "unsupported-task-policy";
   const gate = runStaticChecks({ texts, urls, toolNames: [] });
   if (!gate.passed) return gate.checks.filter((c) => !c.ok).map((c) => c.id).join(",");
   for (const t of texts) {

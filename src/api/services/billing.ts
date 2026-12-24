@@ -190,24 +190,30 @@ export type CreateCheckoutArgs = {
   customer?: string;
   payment_method_types?: string[];
   allow_promotion_codes?: boolean;
+  expires_at?: number;
   metadata?: Record<string, string>;
   subscription_data?: { metadata?: Record<string, string> };
 };
 type CreateCheckoutSessionArgs = StripeTool<"STRIPE_CREATE_CHECKOUT_SESSION", CreateCheckoutArgs>;
 type RetrieveCheckoutSessionArgs = StripeTool<"STRIPE_RETRIEVE_CHECKOUT_SESSION", { session: string; expand?: string[] }>;
+type ExpireCheckoutSessionArgs = StripeTool<"STRIPE_EXPIRE_CHECKOUT_SESSION", { session_id: string }>;
 type GetSubscriptionArgs = StripeTool<"STRIPE_GET_SUBSCRIPTION", { subscription_id: string }>;
 
 export type StripePrice = { id: string; lookup_key?: string | null; unit_amount?: number | null; active?: boolean; recurring?: { interval?: string } | null };
 export type StripeCheckoutSession = {
   id: string;
+  livemode?: boolean;
   status?: string;
   mode?: string;
   payment_status?: string;
   amount_total?: number | null;
   currency?: string | null;
   url?: string | null;
+  expires_at?: number | null;
   client_reference_id?: string | null;
   customer?: string | { id: string } | null;
+  customer_email?: string | null;
+  customer_details?: { email?: string | null; name?: string | null } | null;
   subscription?: string | { id: string } | StripeSubscription | null;
   payment_intent?: string | { id: string } | null;
   payment_method_types?: string[];
@@ -247,6 +253,7 @@ export type StripeGateway = {
   createPrice(args: CreatePriceArgs["arguments"]): Promise<StripePrice>;
   createCheckout(args: CreateCheckoutArgs): Promise<StripeCheckoutSession>;
   retrieveCheckout(sessionId: string): Promise<StripeCheckoutSession>;
+  expireCheckout?(sessionId: string): Promise<StripeCheckoutSession>;
   retrieveSubscription(id: string): Promise<StripeSubscription>;
 };
 
@@ -287,6 +294,15 @@ const realGateway: StripeGateway = {
     });
     return unwrapStripeObject<StripeCheckoutSession>(r, "cs_");
   },
+  async expireCheckout(sessionId) {
+    const r = await executeIsolatedComposioTool<ExpireCheckoutSessionArgs>({
+      toolSlug: "STRIPE_EXPIRE_CHECKOUT_SESSION",
+      version: STRIPE_TOOL_VERSION,
+      connectedAccountId: accountId(),
+      arguments: { session_id: sessionId },
+    });
+    return unwrapStripeObject<StripeCheckoutSession>(r, "cs_");
+  },
   async retrieveSubscription(id) {
     const r = await executeIsolatedComposioTool<GetSubscriptionArgs>({
       toolSlug: "STRIPE_GET_SUBSCRIPTION",
@@ -315,26 +331,56 @@ export function currentStripeGateway(): StripeGateway {
  */
 export async function createCascadingCheckout(
   baseArgs: Omit<CreateCheckoutArgs, "payment_method_types">,
-): Promise<{ id: string; url: string; paymentMethodTypes: string[] }> {
+): Promise<{ id: string; url: string; paymentMethodTypes: string[]; expiresAt?: number | null }> {
   const cascade = baseArgs.mode === "payment" ? ONE_TIME_PAYMENT_METHOD_CASCADE : SUBSCRIPTION_PAYMENT_METHOD_CASCADE;
-  let lastErr: unknown = null;
-  for (const methods of cascade) {
-    try {
-      const session = await gateway.createCheckout({
-        ...baseArgs,
-        payment_method_types: [...methods],
-        // Off unless a caller asks: a code on the shared Stripe account would otherwise buy shelter money for nothing.
-        allow_promotion_codes: baseArgs.allow_promotion_codes ?? false,
-      });
-      if (!session?.id || !session.url) {
-        throw new Error("The billing provider returned a checkout without a URL.");
+  const attemptCascade = async (args: Omit<CreateCheckoutArgs, "payment_method_types">) => {
+    let lastErr: unknown = null;
+    for (const methods of cascade) {
+      try {
+        const session = await gateway.createCheckout({
+          ...args,
+          payment_method_types: [...methods],
+          // Off unless a caller asks: a code on the shared Stripe account would otherwise buy shelter money for nothing.
+          allow_promotion_codes: args.allow_promotion_codes ?? false,
+        });
+        if (!session?.id || !session.url) {
+          throw new Error("The billing provider returned a checkout without a URL.");
+        }
+        return {
+          ok: true as const,
+          result: {
+            id: session.id,
+            url: session.url,
+            paymentMethodTypes: [...methods],
+            expiresAt: typeof session.expires_at === "number" ? session.expires_at : null,
+          },
+        };
+      } catch (error) {
+        lastErr = error;
       }
-      return { id: session.id, url: session.url, paymentMethodTypes: [...methods] };
-    } catch (error) {
-      lastErr = error;
     }
+    return { ok: false as const, error: lastErr };
+  };
+
+  const first = await attemptCascade(baseArgs);
+  if (first.ok) return first.result;
+
+  // If Stripe rejected `expires_at` due to slight clock skew below the 30-minute floor,
+  // retry with a +60s buffer; if the Composio tool schema rejects `expires_at` altogether,
+  // fall back without `expires_at` so checkout creation stays available while reconciliation enforces the hold.
+  if (typeof baseArgs.expires_at === "number") {
+    const errMsg = describe(first.error);
+    if (/expires_at|30\s*min/i.test(errMsg)) {
+      const buffered = await attemptCascade({ ...baseArgs, expires_at: baseArgs.expires_at + 60 });
+      if (buffered.ok) return buffered.result;
+    }
+    const withoutExpiry: Omit<CreateCheckoutArgs, "payment_method_types"> = { ...baseArgs };
+    delete withoutExpiry.expires_at;
+    const fallback = await attemptCascade(withoutExpiry);
+    if (fallback.ok) return fallback.result;
   }
-  throw new BillingUnavailable(`Could not open a checkout: ${describe(lastErr)}`);
+
+  throw new BillingUnavailable(`Could not open a checkout: ${describe(first.error)}`);
 }
 
 // ─── Prices (resolved by lookup_key; created once if missing) ────────────────
@@ -494,7 +540,7 @@ export function signForTest(rawBody: string, secret: string, nowSec = Math.floor
   return `t=${nowSec},v1=${createHmac("sha256", secret).update(`${nowSec}.${rawBody}`, "utf8").digest("hex")}`;
 }
 
-export type StripeEvent = { id: string; type: string; data: { object: Record<string, unknown> } };
+export type StripeEvent = { id: string; type: string; livemode?: boolean; data: { object: Record<string, unknown> } };
 export type WebhookOutcome = { ok: boolean; eventId: string | null; outcome: "applied" | "ignored" | "rejected" | "duplicate"; detail: string };
 
 /** Hook registered by `payments.ts` for one-off checkout & reversal events (`web-hire`, `prepaid-topup`, `bounty-fund`, `charge.refunded`, `charge.dispute.created`). */

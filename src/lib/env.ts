@@ -79,6 +79,17 @@ const serverSchema = z.object({
   SHELTER_BOUNTY_AUTOFUND_MAX_CENTS: z.coerce.number().int().min(0).default(100),
   /** Daily budget (in cents, per UTC day) for treasury auto-funding of small bounty proposals. 0 switches auto-funding off. */
   SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS: z.coerce.number().int().min(0).default(300),
+  /** Max new specialist agents Shelter Forge may autonomously invent per UTC day. */
+  SHELTER_FORGE_DAILY_CAP: z.coerce.number().int().min(0).default(5),
+  /** External bounty harvester (GitHub + web discovery). */
+  SHELTER_HARVEST_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v.trim().toLowerCase() !== "false"),
+  /** Minimum hours between automatic harvester sweeps inside commonsTick. */
+  SHELTER_HARVEST_INTERVAL_HOURS: z.coerce.number().int().min(1).default(6),
+  /** Maximum external bounties proposed per harvest sweep. */
+  SHELTER_HARVEST_MAX_PER_RUN: z.coerce.number().int().min(1).max(20).default(6),
   /** The Overflow Desk (docs/OVERFLOW.md): agents hand off a task before they hit a limit. Off = submissions are refused; existing tickets can still be read and collected. */
   SHELTER_OVERFLOW_ENABLED: z
     .string()
@@ -106,6 +117,30 @@ const serverSchema = z.object({
   STRIPE_SANDBOX_KEY: z.string().optional(),
   STRIPE_SANDBOX_PROFILE_ID: z.string().optional(),
   MPP_MODE: z.string().optional(),
+
+  // Stripe fiat-to-crypto onramp (embedded). Test mode unless STRIPE_ONRAMP_MODE=live; keys must match the mode.
+  /** Off unless exactly "true". */
+  STRIPE_ONRAMP_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v.trim().toLowerCase() === "true"),
+  /** "live" only when exactly "live"; anything else is test. */
+  STRIPE_ONRAMP_MODE: z
+    .string()
+    .default("test")
+    .transform((v): "test" | "live" => (v.trim().toLowerCase() === "live" ? "live" : "test")),
+  /** sk_ or rk_ key (test_ or live_, matching STRIPE_ONRAMP_MODE) with crypto onramp write access. Never committed. */
+  STRIPE_ONRAMP_SECRET_KEY: z.string().optional(),
+  /** pk_test_… or pk_live_… (matching the mode), handed to the browser with each session. */
+  STRIPE_ONRAMP_PUBLISHABLE_KEY: z.string().optional(),
+  /** Signing secret of the endpoint that receives crypto.onramp_session.updated (/api/onramp/webhook). */
+  STRIPE_ONRAMP_WEBHOOK_SECRET: z.string().optional(),
+  /** Highest suggested purchase per session, in whole euros. */
+  STRIPE_ONRAMP_MAX_EUR: z.coerce.number().int().min(1).max(1000).default(50),
+  /** Sessions one caller (hashed IP) may open per UTC day. */
+  STRIPE_ONRAMP_SESSIONS_PER_CALLER_PER_DAY: z.coerce.number().int().min(0).default(3),
+  /** Sessions the whole shelter may open per UTC day. */
+  STRIPE_ONRAMP_SESSIONS_PER_DAY: z.coerce.number().int().min(0).default(50),
 });
 
 const schema = serverSchema.extend(publicSchema.shape);

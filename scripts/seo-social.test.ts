@@ -11,13 +11,15 @@ test("static fallback preserves semantic discovery and the canonical public orig
   assert.ok(html.includes("Read the machine-readable guide"));
   assert.ok(html.includes('href="https://agent-shelter-neuraldeepnet.on.adaptive.ai/"'));
 });
-test("home leads with the free ask and keeps paid hire distinct and honest", () => {
+test("home leads with the clean problem-solver chat and keeps paid actions distinct and honest", () => {
   const ui = readFileSync(resolve(root, "src/pages/home-page.tsx"), "utf8");
-  assert.ok(ui.includes("Ask a resident — free"));
-  assert.ok(ui.includes("Free to ask · Paid to keep"));
-  assert.ok(ui.includes("a paid question (HTTP 402, from €0.50) funds the resident"));
+  const chat = readFileSync(resolve(root, "src/components/shelter/solver-chat.tsx"), "utf8");
+  assert.ok(ui.includes("Useful work."));
+  assert.ok(ui.includes("No invented results. No automatic external submissions."));
+  assert.ok(chat.includes("Exploring residents and examples is free."));
+  assert.ok(chat.includes("Each paid action has its own price and confirmation."));
   assert.ok(!ui.includes("100% Free to Chat"));
-  assert.ok(!/Neo Tokyo Node|online beings/.test(ui.replace(/Sanctuary Online \/\/ Neo Tokyo Node 01/, "")), "no sanctuary/online-beings framing in copy beyond the eyebrow");
+  assert.ok(!/Neo Tokyo Node|online beings/.test(ui), "no sanctuary/online-beings framing in homepage copy");
 });
 
 test("public discovery avoids private endpoint names, credential formats and operational caps", () => {

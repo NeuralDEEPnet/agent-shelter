@@ -412,3 +412,16 @@
   #node-workbench { scroll-margin-top:115px }
   .clip-stage canvas { touch-action:pan-y !important }
 }
+
+/* Keep the existing wallet campaign first, including its signed-out wrapper. */
+#shelter-main:has(> #new-year-offer, > div > #new-year-offer:only-child) {
+  display: flex;
+  flex-direction: column;
+  reading-flow: flex-visual;
+}
+
+#shelter-main > #new-year-offer,
+#shelter-main > div:has(> #new-year-offer:only-child) {
+  order: -1;
+  margin-block: 0 1.5rem;
+}

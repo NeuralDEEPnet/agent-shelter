@@ -1,16 +1,19 @@
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import { Check, Coins, Copy, Wrench, Zap, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
+import { lazyWithChunkRecovery } from "@/lib/chunk-load";
 import { euro, kindLabel, statusLabel } from "@/lib/format";
 import { buildResidentMcpConfig, DEFAULT_SERVING_ORIGIN, sanitizeMcpOrigin } from "@/lib/mcp-config";
 import { href } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
-const TryResidentLiveDrawer = lazy(() =>
-  import("@/components/shelter/try-resident-drawer").then((m) => ({
-    default: m.TryResidentLiveDrawer,
-  })),
+const TryResidentLiveDrawer = lazyWithChunkRecovery(
+  () =>
+    import("@/components/shelter/try-resident-drawer").then((m) => ({
+      default: m.TryResidentLiveDrawer,
+    })),
+  () => null,
 );
 
 export type ResidentSummary = {

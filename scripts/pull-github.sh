@@ -58,9 +58,9 @@ chmod 600 "$BACKUP"
 echo "Private recovery archive: $BACKUP"
 
 for path in "${CHANGED[@]}"; do
-  # Package vendoring and environment/database files require explicit reconciliation.
+  # Package vendoring, proprietary Adaptive-only modules, and environment/database files require explicit reconciliation.
   case "$path" in
-    /*|../*|*/../*|.git/*|.env*|*/.env*|*.env|*.db*|*.sqlite*|*.key|*.pem|node_modules/*|dist/*|dist-ssr/*|generated/*|packages/*|package.json|package-lock.json|*.log|logs/*)
+    /*|../*|*/../*|.git/*|.env*|*/.env*|*.env|*.db*|*.sqlite*|*.key|*.pem|node_modules/*|dist/*|dist-ssr/*|generated/*|packages/*|package.json|package-lock.json|*.log|logs/*|src/api/private/*|scripts/verify-new-year-offer.private.test.ts)
       echo "Refusing automatic import of protected path: $path" >&2; exit 1 ;;
   esac
   parent=$(dirname "$SRC/$path")

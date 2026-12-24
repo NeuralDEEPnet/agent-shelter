@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
+import { acquireWebGL2Context, markWebGL2Unavailable, releaseCanvasMemory } from "@/lib/webgl";
 
 export type CyberHeroVariant =
   | "resident"
@@ -33,7 +34,13 @@ export default function CyberSubpageWebGL({
     const host = hostRef.current;
     if (!host || typeof document === "undefined") return;
 
-    if (typeof WebGLRenderingContext === "undefined") {
+    const canvas = document.createElement("canvas");
+    const gl = acquireWebGL2Context(canvas, {
+      antialias: true,
+      alpha: false,
+      powerPreference: "high-performance",
+    });
+    if (!gl) {
       cbRef.current?.();
       return;
     }
@@ -41,14 +48,23 @@ export default function CyberSubpageWebGL({
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
+        canvas,
+        context: gl,
         antialias: true,
         alpha: false,
         powerPreference: "high-performance",
       });
     } catch {
+      markWebGL2Unavailable();
       cbRef.current?.();
       return;
     }
+
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      cbRef.current?.();
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
 
     const reduceMotion =
       typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -529,12 +545,14 @@ export default function CyberSubpageWebGL({
       document.removeEventListener("visibilitychange", syncLoop);
       ro.disconnect();
       io?.disconnect();
+      el.removeEventListener("webglcontextlost", onContextLost);
       el.removeEventListener("pointerdown", onDown);
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerup", onUp);
       el.removeEventListener("pointerleave", onUp);
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
+      releaseCanvasMemory(el);
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
       }
