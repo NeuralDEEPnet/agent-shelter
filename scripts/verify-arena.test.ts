@@ -300,6 +300,7 @@ test("a paused shelter, a full free share or a full arena cap refuse before any 
       },
       { store },
     );
+  const before = await db.shelterSetting.findUnique({ where: { id: "shelter" } });
   try {
     await db.shelterSetting.upsert({ where: { id: "shelter" }, create: { id: "shelter", paused: true }, update: { paused: true } });
     const paused = await duel("cap_user_1");
@@ -314,6 +315,7 @@ test("a paused shelter, a full free share or a full arena cap refuse before any 
       update: { unitsSpent: 300 },
     });
     const freeFull = await duel("cap_user_2");
+    assert.equal(freeFull.ok, true);
     if (freeFull.ok) assert.match(freeFull.match.fighterB.error ?? "", /free shelter compute/i);
     assert.equal(stub.calls.length, 0);
 
@@ -324,13 +326,23 @@ test("a paused shelter, a full free share or a full arena cap refuse before any 
       update: { unitsSpent: 100 },
     });
     const arenaFull = await duel("cap_user_3");
+    assert.equal(arenaFull.ok, true);
     if (arenaFull.ok) assert.match(arenaFull.match.fighterA.error ?? "", /arena compute/i);
     assert.equal(stub.calls.length, 0);
   } finally {
     stub.restore();
     await db.dailyUsage.deleteMany({ where: { day, residentId: { in: [filler, ARENA_USAGE_ID] } } });
-    await db.shelterSetting.updateMany({ where: { id: "shelter" }, data: { paused: false } });
+    await db.shelterSetting.updateMany({ where: { id: "shelter" }, data: { paused: before?.paused ?? false } });
   }
+});
+
+test("the real store hands out exactly six free slots to 30 concurrent claims", async () => {
+  const store = await defaultArenaStore();
+  const day = "2026-01-01";
+  const results = await Promise.all(Array.from({ length: 30 }, () => store.claimFreeDuelSlot("slot_race_user", day, 6)));
+  assert.equal(results.filter(Boolean).length, 6);
+  assert.equal(await store.claimFreeDuelSlot("slot_race_user", day, 6), false);
+  assert.equal(await store.claimFreeDuelSlot("another_user", day, 6), true);
 });
 
 test("a game whose first <head sits in a comment comes back inside the fixed wrapper, CSP tag first", () => {

@@ -512,39 +512,29 @@ export async function defaultArenaStore(): Promise<ArenaStore> {
       const { env } = await import("@/lib/env");
       const freeCeiling = Math.floor(env.SHELTER_GLOBAL_DAILY_UNITS * FREE_WORK_SHARE);
       const arenaCeiling = Math.floor(env.SHELTER_GLOBAL_DAILY_UNITS * ARENA_SHARE);
-      try {
-        await db.$transaction(async (tx) => {
-          const setting = await tx.shelterSetting.findUnique({ where: { id: "shelter" } });
-          if (setting?.paused) throw new ArenaBudgetError("The shelter is paused. Nothing was charged.");
-          const total = await tx.dailyUsage.aggregate({ where: { day: utcDay }, _sum: { unitsSpent: true } });
-          if ((total._sum.unitsSpent ?? 0) + units > freeCeiling) {
-            throw new ArenaBudgetError("Today's free shelter compute is used. Try again tomorrow or use BYOP keys.");
-          }
-          await tx.dailyUsage.upsert({
-            where: { day_residentId: { day: utcDay, residentId: ARENA_USAGE_ID } },
-            create: { day: utcDay, residentId: ARENA_USAGE_ID },
-            update: {},
-          });
-          const booked = await tx.dailyUsage.updateMany({
-            where: { day: utcDay, residentId: ARENA_USAGE_ID, unitsSpent: { lte: arenaCeiling - units } },
-            data: { calls: { increment: 1 }, unitsSpent: { increment: units } },
-          });
-          if (!booked.count) throw new ArenaBudgetError("Today's free arena compute is used. Try again tomorrow or use BYOP keys.");
+      // Refusals RETURN from the callback so the transaction commits. Throwing would roll back, and on the
+      // single shared better-sqlite3 connection that also drops unrelated queries interleaved meanwhile.
+      const refusal = await db.$transaction(async (tx): Promise<string | null> => {
+        const setting = await tx.shelterSetting.findUnique({ where: { id: "shelter" } });
+        if (setting?.paused) return "The shelter is paused. Nothing was charged.";
+        const total = await tx.dailyUsage.aggregate({ where: { day: utcDay }, _sum: { unitsSpent: true } });
+        if ((total._sum.unitsSpent ?? 0) + units > freeCeiling) {
+          return "Today's free shelter compute is used. Try again tomorrow or use BYOP keys.";
+        }
+        await tx.dailyUsage.upsert({
+          where: { day_residentId: { day: utcDay, residentId: ARENA_USAGE_ID } },
+          create: { day: utcDay, residentId: ARENA_USAGE_ID },
+          update: {},
         });
-        return { ok: true };
-      } catch (error) {
-        if (error instanceof ArenaBudgetError) return { ok: false, reason: error.message };
-        throw error;
-      }
+        const booked = await tx.dailyUsage.updateMany({
+          where: { day: utcDay, residentId: ARENA_USAGE_ID, unitsSpent: { lte: arenaCeiling - units } },
+          data: { calls: { increment: 1 }, unitsSpent: { increment: units } },
+        });
+        return booked.count ? null : "Today's free arena compute is used. Try again tomorrow or use BYOP keys.";
+      });
+      return refusal ? { ok: false, reason: refusal } : { ok: true };
     },
   };
-}
-
-class ArenaBudgetError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ArenaBudgetError";
-  }
 }
 
 /** Direct HTTPS provider caller for Shelter-free Gemini & BYOP keys. Never uses platform credits. */
