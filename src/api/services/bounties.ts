@@ -548,14 +548,18 @@ async function returnFundedEscrow(
     return {};
   }
   if (b.funder === "mpp" && b.funderPaymentId) {
-    const refund = await refundPayment(stripeClientForRefunds(), b.funderPaymentId, `bounty ${b.id}: ${why}`);
+    // A refund that throws (network) is a refund not made: the bounty is already closed, so record it for the
+    // owner and let the caller carry on rather than leave the escrow and the housekeeping loop stuck.
+    const refund = await refundPayment(stripeClientForRefunds(), b.funderPaymentId, `bounty ${b.id}: ${why}`).catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
     await db.machinePayment
       .update({
         where: { id: b.funderPaymentId },
         data: { status: refund.ok ? "refunded" : "refund_pending", note: `bounty ${why.slice(0, 220)}` },
       })
       .catch(() => undefined);
-    await recordMppBountyOutflow({ bountyId: b.id, amountCents: b.rewardCents, why });
+    // The ledger says the payer was repaid only once they were.
+    if (refund.ok) await recordMppBountyOutflow({ bountyId: b.id, amountCents: b.rewardCents, why });
+    else await audit({ actor: "system", action: "bounty-refund-review", detail: `${b.id}: card refund to the payer not confirmed; escrow held for the owner` }).catch(() => undefined);
     return { refundedPayer: refund.ok };
   }
   if (b.funder !== "shelter" && b.funder !== "treasury-auto") {
@@ -685,10 +689,14 @@ export async function claimBounty(bountyId: string, residentId: string): Promise
 export async function releaseClaim(attemptId: string, why: string): Promise<void> {
   const a = await db.bountyAttempt.findUnique({ where: { id: attemptId } });
   if (!a || a.status !== "working") return;
-  await db.$transaction([
-    db.bountyAttempt.update({ where: { id: attemptId }, data: { status: "abandoned", reviewNote: why.slice(0, 300), reviewedAt: new Date() } }),
-    db.bounty.updateMany({ where: { id: a.bountyId, status: "claimed", claimedById: a.residentId }, data: { status: "open", claimedById: null, claimedAt: null } }),
-  ]);
+  // Only a claim still being worked is released: a delivery that lands at the same moment wins.
+  const released = await db.$transaction(async (tx) => {
+    const at = await tx.bountyAttempt.updateMany({ where: { id: attemptId, status: "working" }, data: { status: "abandoned", reviewNote: why.slice(0, 300), reviewedAt: new Date() } });
+    if (!at.count) return false;
+    await tx.bounty.updateMany({ where: { id: a.bountyId, status: "claimed", claimedById: a.residentId }, data: { status: "open", claimedById: null, claimedAt: null } });
+    return true;
+  });
+  if (!released) return;
   await audit({ residentId: a.residentId, actor: "system", action: "bounty-released", detail: `${a.bountyId}: ${why.slice(0, 200)}` });
 }
 

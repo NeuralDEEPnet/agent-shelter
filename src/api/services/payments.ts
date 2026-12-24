@@ -1,3 +1,4 @@
+import { sessionBelongsToRow } from "@/api/services/checkout-binding";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { formatEur, refundPayment } from "@neuraldeep/mpp-kit";
 import {
@@ -42,7 +43,7 @@ import {
   reviewFeeFor,
 } from "@/api/services/bounties";
 import { confirmCheckoutRefund, queueCheckoutRefund, requestCheckoutRefund } from "@/api/services/bounty-refunds";
-import { settle, UNIT_PRICE_CENTS } from "@/api/services/ledger";
+import { settle, settleInTransaction, splitCents, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { confirmOfferStripeCheckout, extractDynamicOfferSlug } from "@/api/services/offers";
 import { globalUnitsToday, inProbation, MAX_QUESTION_CHARS, runTurn, type RuntimeDeps } from "@/api/services/runtime";
 import { audit, wakeResident } from "@/api/services/shelter";
@@ -336,9 +337,14 @@ export async function settleAndDeliverWebHire(input: {
     return toView(row);
   }
 
-  // Re-read Stripe session unless an authentic webhook snapshot already says paid
+  // Re-read Stripe session unless an authentic webhook snapshot already says paid.
+  // Only this row's own checkout can pay for it: a session id from the caller (or a snapshot) that is not the
+  // one stored when the checkout was created is someone else's payment, and must not unlock this row.
+  if (!sessionBelongsToRow(row.checkoutSessionId, input.sessionId, input.sessionSnapshot)) {
+    return { ok: false, code: "not-found", detail: "That checkout session does not belong to this hire." };
+  }
   let session = input.sessionSnapshot ?? null;
-  const sessionId = input.sessionId ?? row.checkoutSessionId;
+  const sessionId = row.checkoutSessionId;
   if (!session) {
     if (!sessionId) return toView(row);
     try {
@@ -755,8 +761,11 @@ export async function confirmPrepaidTopUp(input: {
     return { ok: true, status: row.status, amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false, walletId: row.userId };
   }
 
+  if (!sessionBelongsToRow(row.checkoutSessionId, input.sessionId, input.sessionSnapshot)) {
+    return { ok: false, code: "not-found", detail: "That checkout session does not belong to this top-up." };
+  }
   let session = input.sessionSnapshot ?? null;
-  const sessionId = input.sessionId ?? row.checkoutSessionId;
+  const sessionId = row.checkoutSessionId;
   if (!session) {
     if (!sessionId) return { ok: true, status: "open", amountCents: row.amountCents, balanceCents: acctNow.balanceCents, alreadyCredited: false, walletId: row.userId };
     try {
@@ -800,7 +809,6 @@ export async function confirmPrepaidTopUp(input: {
         status: "credited",
         amountCents: creditedAmount,
         creditedAt: new Date(),
-        ...(session.id && !fresh.checkoutSessionId ? { checkoutSessionId: session.id } : {}),
         ...(piId ? { paymentIntentId: piId } : {}),
       },
     });
@@ -1375,10 +1383,12 @@ export async function runPrepaidMicroHire(input: {
 
   if (!turn.ok) {
     const restored = await db.$transaction(async (tx) => {
-      await tx.prepaidQuestion.update({
-        where: { id: qRow.id },
+      // Only a reservation still held is restored: the expiry sweep may have restored it already while the turn ran.
+      const won = await tx.prepaidQuestion.updateMany({
+        where: { id: qRow.id, status: "reserved" },
         data: { status: "refunded", notice: turn.detail, finishedAt: new Date() },
       });
+      if (!won.count) return null;
       return restorePromoRedemptionInTx(tx, {
         purchaseKind: "question",
         targetId: qRow.id,
@@ -1392,29 +1402,25 @@ export async function runPrepaidMicroHire(input: {
       ok: false,
       code: turn.reason === "paused" ? "paused" : turn.reason === "budget" || turn.reason === "global" || turn.reason === "rate" ? "capacity" : "failed",
       detail: `${turn.detail} Your ${formatEur(priceCents)} wallet credit was restored.`,
-      balanceCents: restored.paidBalanceCents,
-      availableBonusCents: restored.availableBonusCents,
+      balanceCents: restored?.paidBalanceCents ?? (await ensurePrepaidAccount(input.userId)).balanceCents,
+      availableBonusCents: restored?.availableBonusCents ?? (await getWalletBonusSummary(input.userId)).availableBonusCents,
     };
   }
 
   const finalAnswer = turn.answer.slice(0, policy.answerChars);
   const sampled = inProbation(resident);
 
-  // Promotional bonus never generates royalties, ledger settlements, resident wallet credits, or creator payouts.
-  if (paidChargedCents > 0) {
-    await accrueHundredthCentRoyalties({
-      questionId: qRow.id,
-      residentId: resident.id,
-      priceCents: paidChargedCents,
-      creatorSharePct: resident.creatorSharePct,
-    });
-  }
-
   const finalState = await db.$transaction(async (tx) => {
-    await tx.prepaidQuestion.update({
-      where: { id: qRow.id },
+    // The charge stands only if the reservation is still held. If the expiry sweep already gave the credit back
+    // while the turn ran, the answer is delivered and nothing is charged or paid out a second time.
+    const won = await tx.prepaidQuestion.updateMany({
+      where: { id: qRow.id, status: "reserved" },
       data: { status: "served", answer: finalAnswer, toolUsed: turn.toolUsed, finishedAt: new Date() },
     });
+    if (!won.count) {
+      await tx.prepaidQuestion.update({ where: { id: qRow.id }, data: { answer: finalAnswer, toolUsed: turn.toolUsed } });
+      return null;
+    }
     const u =
       paidChargedCents > 0
         ? await tx.prepaidAccount.update({
@@ -1453,6 +1459,30 @@ export async function runPrepaidMicroHire(input: {
     });
     return { acct: u, remainingBonusCents: promoSettled.remainingBonusCents };
   });
+  if (!finalState) {
+    return {
+      ok: true,
+      questionId: qRow.id,
+      answer: finalAnswer,
+      toolUsed: turn.toolUsed,
+      chargedCents: 0,
+      paidChargedCents: 0,
+      bonusChargedCents: 0,
+      remainingBalanceCents: (await ensurePrepaidAccount(input.userId)).balanceCents,
+      remainingBonusCents: (await getWalletBonusSummary(input.userId)).availableBonusCents,
+      resident: { slug: resident.slug, name: resident.name, kind: resident.kind },
+      replayed: false,
+    };
+  }
+  // Promotional bonus never generates royalties, ledger settlements, resident wallet credits, or creator payouts.
+  if (paidChargedCents > 0) {
+    await accrueHundredthCentRoyalties({
+      questionId: qRow.id,
+      residentId: resident.id,
+      priceCents: paidChargedCents,
+      creatorSharePct: resident.creatorSharePct,
+    });
+  }
 
   return {
     ok: true,
@@ -2165,20 +2195,21 @@ export async function transferPrepaidFunds(input: TransferPrepaidFundsInput): Pr
           note: `A2A transfer to resident "${resident.name}" (${formatEur(amountCents)})${input.note ? ` — ${input.note.slice(0, 80)}` : ""}`,
         },
       });
+      // The resident is credited in the same transaction as the sender is debited: one cannot happen without the other.
+      await settleInTransaction(tx, {
+        residentId: resident.id,
+        reference: outRef,
+        kind: "tool-call",
+        amountCents,
+        creatorSharePct: resident.creatorSharePct,
+        note: `A2A wallet transfer (${formatEur(amountCents)})${input.note ? ` — ${input.note.slice(0, 80)}` : ""}`,
+      });
       const after = await tx.prepaidAccount.findUnique({ where: { userId: input.fromUserId } });
-      return { ok: true as const, entryId: entry.id, senderBalanceCents: after?.balanceCents ?? 0 };
+      return { ok: true as const, entryId: entry.id, senderBalanceCents: after?.balanceCents ?? 0, split: splitCents(amountCents, resident.creatorSharePct) };
     });
 
     if (!debited.ok) return debited;
-
-    const settled = await settle({
-      residentId: resident.id,
-      reference: outRef,
-      kind: "tool-call",
-      amountCents,
-      creatorSharePct: resident.creatorSharePct,
-      note: `A2A wallet transfer (${formatEur(amountCents)})${input.note ? ` — ${input.note.slice(0, 80)}` : ""}`,
-    });
+    const settled = { outcome: "settled" as const, split: debited.split };
 
     if (resident.status === "hibernated" && amountCents >= 10) {
       await wakeResident(resident.id, "system", `Woken by an A2A wallet transfer (${formatEur(amountCents)}).`);

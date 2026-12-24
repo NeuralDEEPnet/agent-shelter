@@ -197,7 +197,7 @@ test("X-Gemini-Api-Key runs at 0 Shelter stipend / 0 platform credits, scrubs se
 
   assert.equal(failOut.ok, false);
   if (!failOut.ok) {
-    assert.equal(failOut.status, 502);
+    assert.equal(failOut.status, 503);
     assert.ok(!failOut.detail.includes(CANARY_KEY), "canary key scrubbed from error detail");
     assert.match(failOut.detail, /Nothing fell back to Shelter stipend or platform credits/);
   }

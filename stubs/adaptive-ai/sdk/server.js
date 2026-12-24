@@ -7,7 +7,7 @@ export const mcp = {
 export async function executeComposioTool() { throw new Error("Composio unavailable in local stub"); }
 export function runWithContext(_context, fn) { return fn(); }
 export function getQueue() {
-  return new Proxy({}, { get: () => () => undefined });
+  return new Proxy({}, { get: () => () => ({ id: 0 }) });
 }
 export function honoMiddleware() { return async (_c, next) => next(); }
 export function initializeServerEnvironment() {}

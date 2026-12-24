@@ -1,3 +1,4 @@
+import { sessionBelongsToRow } from "@/api/services/checkout-binding";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { formatEur, MIN_CHARGE_CENTS, refundPayment } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
@@ -1008,6 +1009,10 @@ export async function repriceCommerceFromCommons(
   }
 
   const changes: string[] = [];
+  // Every part of the payload is checked before anything is written, and the writes and the audit row the
+  // cooldown reads land together: a refused REPRICE changes nothing, an accepted one always starts the cooldown.
+  let newHireCents: number | null = null;
+  let offerUpdate: { id: string; data: Record<string, unknown> } | null = null;
   if (parsed.hirePriceCents !== undefined) {
     const hireCents = Math.round(Number(parsed.hirePriceCents));
     if (!Number.isInteger(hireCents) || hireCents < MIN_AUTONOMOUS_HIRE_CENTS || hireCents > MAX_AUTONOMOUS_HIRE_CENTS) {
@@ -1017,7 +1022,7 @@ export async function repriceCommerceFromCommons(
         detail: `hirePriceCents must be ${MIN_AUTONOMOUS_HIRE_CENTS}–${MAX_AUTONOMOUS_HIRE_CENTS}.`,
       };
     }
-    await db.resident.update({ where: { id: resident.id }, data: { hirePriceCents: hireCents } });
+    newHireCents = hireCents;
     changes.push(`per-question hire → ${formatEur(hireCents)}`);
   }
 
@@ -1044,7 +1049,7 @@ export async function repriceCommerceFromCommons(
       data.pitch = pitch;
       changes.push(`sharpened pitch on "${offer.title}"`);
     }
-    await db.residentOffer.update({ where: { id: offer.id }, data });
+    offerUpdate = { id: offer.id, data };
   }
 
   if (changes.length === 0) {
@@ -1058,7 +1063,11 @@ export async function repriceCommerceFromCommons(
   }
 
   const summary = `Tuned commercial pricing (${changes.join("; ")})${note ? ` — ${note}` : ""}`;
-  await audit({ residentId: resident.id, actor: "agent", action: "autonomous-reprice", detail: summary.slice(0, 240) });
+  await db.$transaction(async (tx) => {
+    if (newHireCents !== null) await tx.resident.update({ where: { id: resident.id }, data: { hirePriceCents: newHireCents } });
+    if (offerUpdate) await tx.residentOffer.update({ where: { id: offerUpdate.id }, data: offerUpdate.data });
+    await tx.auditEvent.create({ data: { residentId: resident.id, actor: "agent", action: "autonomous-reprice", detail: summary.slice(0, 240) } });
+  });
   return { ok: true, summary };
 }
 
@@ -1732,7 +1741,10 @@ export async function confirmOfferStripeCheckout(input: {
     return { ok: true, view: makeView(row) };
   }
 
-  const sid = input.sessionId ?? row.stripeSessionId;
+  if (!sessionBelongsToRow(row.stripeSessionId, input.sessionId, input.sessionSnapshot)) {
+    return { ok: false, code: "not-found", detail: "That checkout session does not belong to this purchase." };
+  }
+  const sid = row.stripeSessionId;
   if (!sid) return { ok: true, view: makeView(row) };
 
   const session =
@@ -1752,7 +1764,8 @@ export async function confirmOfferStripeCheckout(input: {
     return { ok: true, view: makeView(expired) };
   }
 
-  const paid = session.payment_status === "paid" || (session.status === "complete" && session.payment_status !== "unpaid");
+  // Money actually received, not a checkout that completed at no charge (a 100 % promotion code).
+  const paid = session.payment_status === "paid" && (typeof session.amount_total !== "number" || session.amount_total >= row.amountCents);
   if (!paid) {
     return { ok: true, view: makeView(row) };
   }
@@ -1792,9 +1805,16 @@ export async function confirmOfferStripeCheckout(input: {
       input.runtime ?? offerRuntimeOverrides,
     );
     if (!turn.ok) {
+      // The buyer paid for work that did not happen: give the money back, and say so.
+      const piId = stripeIdOf(session.payment_intent);
+      const refund = piId
+        ? await refundPayment(stripeClientForRefunds(), piId, `offer failed: ${turn.reason}`).catch(() => ({ ok: false as const }))
+        : { ok: false as const };
+      const refundNote = refund.ok ? "Your payment was refunded." : "A refund is pending with the owner.";
+      if (!refund.ok) await audit({ residentId: row.resident.id, actor: "system", action: "offer-refund-pending", detail: `${row.id}: ${turn.detail}`.slice(0, 300) }).catch(() => undefined);
       const failed = await db.residentOfferPurchase.update({
         where: { id: row.id },
-        data: { status: "failed", statusNote: turn.detail },
+        data: { status: "failed", statusNote: `${turn.detail} ${refundNote}` },
         include: {
           offer: { include: { resident: { select: { id: true, slug: true, name: true, kind: true, tagline: true, status: true } } } },
           resident: { select: { id: true, slug: true, name: true, status: true, creatorSharePct: true } },

@@ -1,3 +1,4 @@
+import { retryPendingCheckoutRefunds } from "@/api/services/bounty-refunds";
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
 import { servingOrigin } from "@/api/mppClient";
@@ -827,6 +828,7 @@ export async function commonsTick(input: { max?: number; force?: boolean } = {},
   await db.shelterSetting.update({ where: { id: "shelter" }, data: { commonsLastTickAt: new Date() } });
   // Bounty housekeeping rides on the tick and runs even while the Commons is paused: expired rewards go back to the treasury either way.
   await bountyHousekeeping().catch((error) => console.warn("[bounties] housekeeping failed", error));
+  await retryPendingCheckoutRefunds().catch((error) => console.warn("[bounties] refund retry failed", error));
   if (!commonsEnabled() || s.paused || s.commonsPaused) return { ran: false as const, detail: "The Commons is paused.", turns: [] as { slug: string; outcome: TurnOutcome }[] };
   // Read-only, persisted-cooldown harvest. It does not call a paid model by
   // default, and all internal work proposals keep the existing treasury caps.

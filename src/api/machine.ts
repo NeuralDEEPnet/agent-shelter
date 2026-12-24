@@ -1028,7 +1028,8 @@ export async function askResident(input: {
   );
   if (!turn.ok) {
     if (!byoKey) freeQuotaRefund(input.caller);
-    const status = turn.reason === "budget" || turn.reason === "global" || turn.reason === "rate" ? 429 : turn.reason === "no-model" ? 502 : 503;
+    // 503, never 502: the CDN in front swaps a 502 for its own page, and the caller loses the reason and the way to pay.
+    const status = turn.reason === "budget" || turn.reason === "global" || turn.reason === "rate" ? 429 : 503;
     return {
       ok: false,
       status,

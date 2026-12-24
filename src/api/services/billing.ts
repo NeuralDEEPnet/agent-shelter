@@ -340,7 +340,8 @@ export async function createCascadingCheckout(
         const session = await gateway.createCheckout({
           ...args,
           payment_method_types: [...methods],
-          allow_promotion_codes: args.allow_promotion_codes ?? true,
+          // Off unless a caller asks: a code on the shared Stripe account would otherwise buy shelter money for nothing.
+          allow_promotion_codes: args.allow_promotion_codes ?? false,
         });
         if (!session?.id || !session.url) {
           throw new Error("The billing provider returned a checkout without a URL.");
@@ -609,7 +610,8 @@ export async function handleStripeEvent(event: StripeEvent): Promise<WebhookOutc
       creatorSharePct: row.resident.creatorSharePct,
       note: `Sponsorship ${row.id} — invoice ${obj.id as string}`,
     });
-    await db.sponsorship.update({ where: { id: row.id }, data: { status: "active" } });
+    // A late or retried invoice does not bring back a sponsorship that has since been cancelled.
+    await db.sponsorship.updateMany({ where: { id: row.id, status: { not: "canceled" } }, data: { status: "active" } });
     await refreshSponsoredStipend(row.residentId);
     return record(event, "applied", `invoice ${obj.id as string} → ${out.outcome}`);
   }
