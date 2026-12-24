@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ARENA_MODEL_CATALOG,
   computeArenaLeaderboard,
+  defaultArenaCaller,
+  defaultArenaStore,
   getArenaOverview,
   runArenaDuel,
   sanitizeArenaMicroGameHtml,
@@ -12,10 +15,13 @@ import {
   type ArenaStore,
 } from "../src/api/services/arena";
 
-function makeMemoryArenaStore(): ArenaStore {
+function makeMemoryArenaStore(opts: { arenaCap?: number } = {}): ArenaStore & { booked: number[] } {
   const matches = new Map<string, ArenaMatchRecord>();
   const votes = new Map<string, { userId: string; choice: "A" | "B" }[]>();
+  const slots = new Map<string, number>();
+  const booked: number[] = [];
   return {
+    booked,
     async listMatches(limit) {
       return [...matches.values()].reverse().slice(0, limit);
     },
@@ -39,8 +45,18 @@ function makeMemoryArenaStore(): ArenaStore {
       votes.set(matchId, list);
       return { ok: true };
     },
-    async countUserRunsToday(userId) {
-      return [...matches.values()].filter((m) => m.ownerUserId === userId).length;
+    async claimFreeDuelSlot(userId, utcDay, maxSlots) {
+      const key = `${utcDay}:${userId}`;
+      const used = slots.get(key) ?? 0;
+      if (used >= maxSlots) return false;
+      slots.set(key, used + 1);
+      return true;
+    },
+    async reserveArenaUnits(_utcDay, units) {
+      const spent = booked.reduce((a, b) => a + b, 0);
+      if (opts.arenaCap !== undefined && spent + units > opts.arenaCap) return { ok: false, reason: "arena cap" };
+      booked.push(units);
+      return { ok: true };
     },
   };
 }
@@ -171,4 +187,194 @@ test("Arena duel never persists BYOP keys, stays private unless opted-in, and up
   assert.equal(board.length, 2);
   assert.ok(board[0]!.elo > 1200);
   assert.ok(board[1]!.elo < 1200);
+});
+
+// Local copies, so each test below fails on its own assertion against the unfixed code.
+const ARENA_USAGE_ID = "arena";
+const arenaUnitsFor = (modelId: string) => (/pro|neon|argon/i.test(modelId) ? 3 : 1);
+const NEON = ARENA_MODEL_CATALOG.find((m) => m.provider === "shelter-free" && m.modelId === "gemini-4-neon")!;
+const ARGS = { system: "s", prompt: "Build a crisp neon arcade micro game.", maxOutputTokens: 64, timeoutMs: 5_000 };
+
+/** Fake Gemini HTTP: Neon answers 503 (rate-limited), Flash answers with a game. Counts every request. */
+function stubGeminiFetch(): { calls: string[]; restore: () => void } {
+  const calls: string[] = [];
+  const realFetch = globalThis.fetch;
+  const realKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-gemini-key-not-real";
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.includes("gemini-4-neon")) return new Response("{}", { status: 503 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: SAFE_GAME }] } }] }), { status: 200 });
+  }) as typeof fetch;
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = realFetch;
+      if (realKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = realKey;
+    },
+  };
+}
+
+test("30 free duels sent at once by one user make at most 12 fighter runs", async () => {
+  const store = makeMemoryArenaStore();
+  let runs = 0;
+  const caller: ArenaProviderCaller = async ({ spec, beforeAttempt }) => {
+    runs += 1;
+    // Mirror the real caller: book before each server-key attempt (Neon, then its Flash retry).
+    const attempts = spec.modelId === "gemini-4-neon" ? ["gemini-4-neon", "gemini-3.8-flash"] : [spec.modelId];
+    for (const modelId of attempts) {
+      const booked = await beforeAttempt!(modelId);
+      if (!booked.ok) return { ok: false, error: booked.reason };
+    }
+    await new Promise((r) => setTimeout(r, 5));
+    return { ok: true, text: SAFE_GAME, modelUsed: attempts[attempts.length - 1]! };
+  };
+  const results = await Promise.all(
+    Array.from({ length: 30 }, () =>
+      runArenaDuel(
+        {
+          userId: "burst_user",
+          mode: "micro-game",
+          prompt: "Build a crisp neon arcade micro game with score.",
+          fighterA: { provider: "shelter-free", modelId: "gemini-4-neon" },
+          fighterB: { provider: "shelter-free", modelId: "gemini-3.8-flash" },
+        },
+        { store, caller },
+      ),
+    ),
+  );
+  assert.equal(results.filter((r) => r.ok).length, 6);
+  assert.equal(results.filter((r) => !r.ok && r.code === "quota").length, 24);
+  assert.equal(runs, 12, "six duels, two fighters each");
+  // Each Neon run books 3 + 1 (its Flash retry), each Flash run books 1.
+  assert.deepEqual([...store.booked].sort(), Array(6).fill([1, 1, 3]).flat().sort());
+});
+
+test("the real caller books before every server-key attempt: Neon failure + Flash retry = 4 units", async () => {
+  const stub = stubGeminiFetch();
+  try {
+    const booked: string[] = [];
+    const res = await defaultArenaCaller({
+      spec: NEON,
+      apiKey: null,
+      ...ARGS,
+      beforeAttempt: async (modelId) => {
+        booked.push(modelId);
+        return { ok: true };
+      },
+    });
+    assert.equal(res.ok, true);
+    if (res.ok) assert.equal(res.modelUsed, "gemini-3.8-flash");
+    assert.deepEqual(booked, ["gemini-4-neon", "gemini-3.8-flash"]);
+    assert.equal(booked.map(arenaUnitsFor).reduce((a, b) => a + b, 0), 4);
+    assert.equal(stub.calls.length, 2);
+
+    // No booking hook, or a refused booking: no request on the server key at all.
+    stub.calls.length = 0;
+    const unbooked = await defaultArenaCaller({ spec: NEON, apiKey: null, ...ARGS });
+    assert.equal(unbooked.ok, false);
+    const refused = await defaultArenaCaller({ spec: NEON, apiKey: null, ...ARGS, beforeAttempt: async () => ({ ok: false, reason: "full" }) });
+    assert.equal(refused.ok, false);
+    assert.equal(stub.calls.length, 0);
+  } finally {
+    stub.restore();
+  }
+});
+
+test("a paused shelter, a full free share or a full arena cap refuse before any Gemini request", async () => {
+  const { db } = await import("../src/api/db");
+  const store = await defaultArenaStore();
+  const day = new Date().toISOString().slice(0, 10);
+  const filler = "arena-test-filler";
+  const stub = stubGeminiFetch();
+  const duel = (userId: string) =>
+    runArenaDuel(
+      {
+        userId,
+        mode: "micro-game",
+        prompt: "Build a crisp neon arcade micro game with score.",
+        fighterA: { provider: "shelter-free", modelId: "gemini-4-neon" },
+        fighterB: { provider: "shelter-free", modelId: "gemini-3.8-flash" },
+      },
+      { store },
+    );
+  try {
+    await db.shelterSetting.upsert({ where: { id: "shelter" }, create: { id: "shelter", paused: true }, update: { paused: true } });
+    const paused = await duel("cap_user_1");
+    assert.equal(paused.ok, true);
+    if (paused.ok) assert.match(paused.match.fighterA.error ?? "", /paused/i);
+    assert.equal(stub.calls.length, 0);
+
+    await db.shelterSetting.update({ where: { id: "shelter" }, data: { paused: false } });
+    await db.dailyUsage.upsert({
+      where: { day_residentId: { day, residentId: filler } },
+      create: { day, residentId: filler, unitsSpent: 300 },
+      update: { unitsSpent: 300 },
+    });
+    const freeFull = await duel("cap_user_2");
+    if (freeFull.ok) assert.match(freeFull.match.fighterB.error ?? "", /free shelter compute/i);
+    assert.equal(stub.calls.length, 0);
+
+    await db.dailyUsage.update({ where: { day_residentId: { day, residentId: filler } }, data: { unitsSpent: 0 } });
+    await db.dailyUsage.upsert({
+      where: { day_residentId: { day, residentId: ARENA_USAGE_ID } },
+      create: { day, residentId: ARENA_USAGE_ID, unitsSpent: 100 },
+      update: { unitsSpent: 100 },
+    });
+    const arenaFull = await duel("cap_user_3");
+    if (arenaFull.ok) assert.match(arenaFull.match.fighterA.error ?? "", /arena compute/i);
+    assert.equal(stub.calls.length, 0);
+  } finally {
+    stub.restore();
+    await db.dailyUsage.deleteMany({ where: { day, residentId: { in: [filler, ARENA_USAGE_ID] } } });
+    await db.shelterSetting.updateMany({ where: { id: "shelter" }, data: { paused: false } });
+  }
+});
+
+test("a game whose first <head sits in a comment comes back inside the fixed wrapper, CSP tag first", () => {
+  const tricky = `<!-- <head> --><!doctype html><html><head><title>t</title></head><body><canvas></canvas><script>requestAnimationFrame(()=>{})</script></body></html>`;
+  const res = sanitizeArenaMicroGameHtml(tricky);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.ok(res.html.startsWith(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy"`));
+  assert.match(res.html, /frame-src 'none'/);
+  assert.match(res.html, /<iframe sandbox="allow-scripts"[^>]* srcdoc="/);
+  assert.equal(/<canvas/.test(res.html), false, "the game is only inside the escaped srcdoc");
+  assert.equal(sanitizeArenaMicroGameHtml(`<canvas></canvas><link rel=prerender href=//evil.example/>`).ok, false);
+});
+
+test("stored games are rebuilt on the way out, never sent in their stored form", async () => {
+  const store = makeMemoryArenaStore();
+  const oldForm = SAFE_GAME.replace("<head>", `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'">`);
+  const base = {
+    createdAt: new Date().toISOString(), ownerUserId: "o", mode: "micro-game" as const, prompt: "p", published: true,
+    autoWinner: "A" as const, votesA: 0, votesB: 0, costDisclosure: "",
+  };
+  const fighter = (slot: "A" | "B", output: string) => ({
+    slot, fighterKey: `shelter-free:gemini-3.8-flash`, provider: "shelter-free" as const, modelId: "gemini-3.8-flash", label: slot,
+    ok: true, output, sandboxHtml: oldForm, sandboxSafe: true, sandboxReason: null, rubricScore: 50, latencyMs: 1, worstCaseUsdEstimate: 0, error: null,
+  });
+  await store.saveMatch({ ...base, id: "old1", fighterA: fighter("A", SAFE_GAME), fighterB: fighter("B", `${SAFE_GAME}<link rel=prefetch href=//x.example>`) });
+  const view = await getArenaOverview(null, { store });
+  const m = view.matches.find((x) => x.id === "old1")!;
+  assert.ok(m.fighterA.sandboxHtml?.startsWith(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy"`));
+  assert.equal(m.fighterB.sandboxSafe, false);
+  assert.equal(m.fighterB.sandboxHtml, null);
+  // Nothing is written back.
+  assert.equal((await store.listMatches(5))[0]!.fighterA.sandboxHtml, oldForm);
+});
+
+test("private and one-sided matches leave the public leaderboard unchanged", () => {
+  const f = (slot: "A" | "B", key: string, ok: boolean) => ({
+    slot, fighterKey: key, provider: "shelter-free" as const, modelId: key, label: key, ok, output: ok ? "x" : "",
+    sandboxHtml: null, sandboxSafe: false, sandboxReason: null, rubricScore: ok ? 50 : 0, latencyMs: 1, worstCaseUsdEstimate: 0, error: ok ? null : "bad key",
+  });
+  const m = (id: string, published: boolean, bOk: boolean): ArenaMatchRecord => ({
+    id, createdAt: new Date().toISOString(), ownerUserId: "o", mode: "prompt-duel", prompt: "p", published,
+    fighterA: f("A", "a", true), fighterB: f("B", "b", bOk), autoWinner: "A", votesA: 0, votesB: 0, costDisclosure: "",
+  });
+  assert.deepEqual(computeArenaLeaderboard([m("p1", false, true), m("p2", true, false)]), []);
+  assert.equal(computeArenaLeaderboard([m("p3", true, true)]).length, 2);
 });
