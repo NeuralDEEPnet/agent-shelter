@@ -1,10 +1,27 @@
 import crypto from "node:crypto";
 import { Receipt } from "mppx";
+import { assets as evmAssets, evm } from "mppx/evm/server";
 import { Mppx, stripe } from "mppx/server";
+import type { Facilitator as X402Facilitator } from "mppx/x402";
 import Stripe from "stripe";
 import { maskKey, type MppConfig } from "./config.ts";
 import { centsToAmount, CURRENCY, type MachineProduct } from "./prices.ts";
 import { problems } from "./problem.ts";
+import {
+  DEFAULT_TESTNET_FACILITATOR_URL,
+  eurUsdRate,
+  isEvmAddress,
+  quoteMetaOf,
+  quoteUsdc,
+  recordStripeCryptoPayment,
+  resolveStripeDepositAddress,
+  stablecoinConfig,
+  type EurUsdRate,
+  type StablecoinConfig,
+  type StablecoinFacilitator,
+  type StablecoinNetwork,
+  type UsdcQuote,
+} from "./stablecoin.ts";
 
 /**
  * The one Stripe surface refunds need. Duck-typed (like `StripeLikeClient`) so
@@ -21,9 +38,11 @@ export type RefundClient = {
 };
 
 /**
- * The one Stripe surface mppx needs: create a PaymentIntent with a shared
- * payment token. Duck-typed so tests can inject a fake and the apps can share a
- * single real client. Matches mppx's own `StripeClient` shape.
+ * The Stripe surface mppx needs: create a PaymentIntent (SPT card charges or
+ * crypto transaction_verification), plus optional `rawRequest` (Stripe SDK v15+)
+ * for resolving `/v1/crypto/deposit_addresses` when the stablecoin rail uses
+ * Stripe settlement. Duck-typed so tests can inject a fake and apps can share a
+ * single real client.
  */
 export type StripeLikeClient = {
   paymentIntents: {
@@ -36,6 +55,35 @@ export type StripeLikeClient = {
       lastResponse?: { headers?: Record<string, string> } | undefined;
     }>;
   };
+  rawRequest?: (
+    method: "GET" | "POST",
+    path: string,
+    params?: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ) => Promise<unknown>;
+};
+
+export type StablecoinOptions = {
+  /** Env object read by `stablecoinConfig(...)`. Defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
+  /** Explicit config override (skips reading `env`). */
+  config?: StablecoinConfig;
+  /** EUR/USD rate supplier. Defaults to `eurUsdRate()`. */
+  getEurUsdRate?: () => Promise<EurUsdRate | null>;
+  /** Clock seam for quote staleness and expiry. Defaults to `() => new Date()`. */
+  now?: () => Date;
+  /** x402 facilitator client or URL. Defaults to `STABLECOIN_FACILITATOR_URL` or the Base Sepolia testnet facilitator. */
+  facilitator?: StablecoinFacilitator;
+  /** Optional static Stripe deposit address (`0x…`) to skip `/v1/crypto/deposit_addresses` on the request path. */
+  depositAddress?: `0x${string}`;
+};
+
+export type MachineStablecoinHealth = {
+  state: "on" | "off";
+  settlement: "stripe" | "wallet" | null;
+  network: StablecoinNetwork | null;
+  livemode: boolean;
+  detail: string;
 };
 
 /**
@@ -72,6 +120,7 @@ export type MachinePaymentsHealth = {
   profileId: string | null;
   realm: string;
   detail: string;
+  stablecoin?: MachineStablecoinHealth;
 };
 
 export type PaidOutcome =
@@ -132,6 +181,8 @@ export function createMachinePayments(input: {
   stripeClient?: StripeLikeClient;
   /** Observability hook. Never throws into the request path. */
   onEvent?: (event: MachineEvent) => void;
+  /** Optional USDC stablecoin rail config / test seams. Off unless STABLECOIN_RAIL=on. */
+  stablecoin?: StablecoinOptions;
 }): MachinePayments {
   const { config, realm, store } = input;
   const emit = (event: MachineEvent) => {
@@ -140,6 +191,52 @@ export function createMachinePayments(input: {
     } catch {
       /* observers must not affect payment control flow */
     }
+  };
+
+  const stablecoinEnv = input.stablecoin?.env ?? process.env;
+  const stablecoinCfg =
+    input.stablecoin?.config ?? stablecoinConfig(stablecoinEnv);
+
+  const resolvedFacilitator: StablecoinFacilitator | null = (() => {
+    if (stablecoinCfg.state !== "on") return null;
+    if (input.stablecoin?.facilitator) return input.stablecoin.facilitator;
+    const envUrl = stablecoinEnv.STABLECOIN_FACILITATOR_URL?.trim();
+    if (envUrl) return envUrl;
+    if (stablecoinCfg.network === "base-sepolia") {
+      return DEFAULT_TESTNET_FACILITATOR_URL;
+    }
+    return null;
+  })();
+
+  const stablecoinHealth = (): MachineStablecoinHealth => {
+    if (stablecoinCfg.state === "off") {
+      return {
+        state: "off",
+        settlement: null,
+        network: null,
+        livemode: false,
+        detail: stablecoinCfg.reason,
+      };
+    }
+    if (!resolvedFacilitator) {
+      return {
+        state: "off",
+        settlement: stablecoinCfg.settlement,
+        network: stablecoinCfg.network,
+        livemode: stablecoinCfg.livemode,
+        detail: `Stablecoin rail on ${stablecoinCfg.network} needs STABLECOIN_FACILITATOR_URL or a facilitator client.`,
+      };
+    }
+    return {
+      state: "on",
+      settlement: stablecoinCfg.settlement,
+      network: stablecoinCfg.network,
+      livemode: stablecoinCfg.livemode,
+      detail:
+        stablecoinCfg.settlement === "stripe"
+          ? `USDC on ${stablecoinCfg.network} settling via Stripe deposit address.`
+          : `USDC on ${stablecoinCfg.network} settling to wallet ${stablecoinCfg.recipient}.`,
+    };
   };
 
   if (!config.configured) {
@@ -157,6 +254,7 @@ export function createMachinePayments(input: {
         profileId: null,
         realm,
         detail: config.reason,
+        stablecoin: stablecoinHealth(),
       }),
       charge: async () => ({
         kind: "unconfigured",
@@ -176,6 +274,8 @@ export function createMachinePayments(input: {
   const client: StripeLikeClient =
     input.stripeClient ?? (realStripe as unknown as StripeLikeClient);
 
+  const secretKey = challengeSecretFrom(config.key);
+
   const method = stripe.charge({
     client,
     networkId: config.profileId,
@@ -187,9 +287,70 @@ export function createMachinePayments(input: {
 
   const mppx = Mppx.create({
     methods: [method],
-    secretKey: challengeSecretFrom(config.key),
+    secretKey,
     realm,
   });
+
+  const getRate = input.stablecoin?.getEurUsdRate ?? (() => eurUsdRate());
+  const getNow = input.stablecoin?.now ?? (() => new Date());
+
+  const envDeposit = stablecoinEnv.STABLECOIN_DEPOSIT_ADDRESS?.trim();
+  const staticDepositAddress: `0x${string}` | null =
+    input.stablecoin?.depositAddress &&
+    isEvmAddress(input.stablecoin.depositAddress)
+      ? input.stablecoin.depositAddress
+      : isEvmAddress(envDeposit)
+        ? envDeposit
+        : null;
+
+  const buildDualMppx = (recipient: `0x${string}`) => {
+    if (stablecoinCfg.state !== "on" || !resolvedFacilitator) return null;
+    const evmMethod = evm.charge({
+      currency:
+        stablecoinCfg.network === "base"
+          ? evmAssets.base.USDC
+          : evmAssets.baseSepolia.USDC,
+      recipient,
+      x402: {
+        facilitator: resolvedFacilitator as string | X402Facilitator,
+      },
+    });
+    return Mppx.create({
+      methods: [method, evmMethod],
+      secretKey,
+      realm,
+    });
+  };
+
+  type DualMppx = NonNullable<ReturnType<typeof buildDualMppx>>;
+  let cachedDualMppx: DualMppx | null = null;
+  let pendingDepositResolution: Promise<DualMppx | null> | null = null;
+
+  if (stablecoinCfg.state === "on" && resolvedFacilitator) {
+    if (stablecoinCfg.settlement === "wallet" && stablecoinCfg.recipient) {
+      cachedDualMppx = buildDualMppx(stablecoinCfg.recipient);
+    } else if (stablecoinCfg.settlement === "stripe" && staticDepositAddress) {
+      cachedDualMppx = buildDualMppx(staticDepositAddress);
+    }
+  }
+
+  async function resolveDualMppx(): Promise<DualMppx | null> {
+    if (stablecoinCfg.state !== "on" || !resolvedFacilitator) return null;
+    if (cachedDualMppx) return cachedDualMppx;
+    if (stablecoinCfg.settlement !== "stripe") return null;
+    if (!pendingDepositResolution) {
+      pendingDepositResolution = resolveStripeDepositAddress(client, "base")
+        .then((address) => {
+          if (!address) return null;
+          cachedDualMppx = buildDualMppx(address);
+          return cachedDualMppx;
+        })
+        .finally(() => {
+          pendingDepositResolution = null;
+        });
+    }
+    return pendingDepositResolution;
+  }
 
   // Narrowed once: `config` cannot change after construction.
   const livemode = config.livemode;
@@ -201,14 +362,61 @@ export function createMachinePayments(input: {
     options: ChargeOptions,
     request: Request,
   ): Promise<PaidOutcome> {
-    const handler = mppx.charge({
+    const cardOptions = {
       amount: centsToAmount(options.product.amountCents),
       description: options.product.description,
       scope: options.scope,
       meta: { product: options.product.id, ...(options.meta ?? {}) },
-    });
+    };
 
-    const result = await handler(request);
+    let activeQuote: UsdcQuote | null = null;
+    let quoteMeta: Record<string, string> | null = null;
+    let result: Awaited<ReturnType<ReturnType<typeof mppx.charge>>>;
+
+    if (stablecoinCfg.state === "on" && resolvedFacilitator) {
+      let rate: EurUsdRate | null = null;
+      try {
+        rate = await getRate();
+      } catch {
+        rate = null;
+      }
+      const quote = rate
+        ? quoteUsdc({
+            eurCents: options.product.amountCents,
+            rate,
+            now: getNow(),
+            spreadBps: stablecoinCfg.spreadBps,
+          })
+        : null;
+      const dual = quote && quote.ok ? await resolveDualMppx() : null;
+
+      if (quote && quote.ok && dual) {
+        activeQuote = quote;
+        quoteMeta = quoteMetaOf(quote, stablecoinCfg.network);
+        const handler = dual.compose(
+          ["stripe/charge", cardOptions],
+          [
+            "evm/charge",
+            {
+              amount: quote.amount,
+              description: options.product.description,
+              scope: options.scope,
+              expires: quote.expiresAt,
+              meta: {
+                product: options.product.id,
+                ...(options.meta ?? {}),
+                ...quoteMeta,
+              },
+            },
+          ],
+        );
+        result = await handler(request);
+      } else {
+        result = await mppx.charge(cardOptions)(request);
+      }
+    } else {
+      result = await mppx.charge(cardOptions)(request);
+    }
 
     if (result.status === 402) {
       emit({
@@ -225,14 +433,52 @@ export function createMachinePayments(input: {
     const receipt = Receipt.fromResponse(
       result.withReceipt(new Response(null, { status: 204 })),
     );
+    const evmSettlement =
+      receipt.method === "evm" &&
+      stablecoinCfg.state === "on" &&
+      activeQuote !== null &&
+      quoteMeta !== null
+        ? { cfg: stablecoinCfg, quote: activeQuote, meta: quoteMeta }
+        : null;
+    const effectiveLivemode = evmSettlement
+      ? evmSettlement.cfg.livemode
+      : livemode;
+
+    let stripePaymentIntentId: string | undefined;
+    if (evmSettlement && evmSettlement.cfg.settlement === "stripe") {
+      const usdcCents = Number(evmSettlement.quote.atomic / 10_000n);
+      const recorded = await recordStripeCryptoPayment(client, {
+        usdcCents,
+        transactionHash: receipt.reference,
+        metadata: {
+          realm,
+          product: options.product.id,
+          eur_cents: String(options.product.amountCents),
+          fx_rate: evmSettlement.quote.rate,
+          fx_rate_as_of: evmSettlement.quote.rateAsOf,
+          spread_bps: String(evmSettlement.quote.spreadBps),
+          network: evmSettlement.cfg.network,
+        },
+      });
+      if (recorded.ok) {
+        stripePaymentIntentId = recorded.paymentIntentId;
+      }
+    }
+
     const record: PaymentRecord = {
       reference: receipt.reference,
       product: options.product.id,
       amountCents: options.product.amountCents,
       currency: CURRENCY,
       scope: options.scope,
-      livemode,
-      meta: options.meta ?? {},
+      livemode: effectiveLivemode,
+      meta: evmSettlement
+        ? {
+            ...(options.meta ?? {}),
+            ...evmSettlement.meta,
+            ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+          }
+        : (options.meta ?? {}),
     };
 
     const stored = await store.record(record);
@@ -251,7 +497,7 @@ export function createMachinePayments(input: {
       scope: options.scope,
       product: options.product.id,
       amountCents: options.product.amountCents,
-      livemode,
+      livemode: effectiveLivemode,
     });
 
     return {
@@ -278,6 +524,7 @@ export function createMachinePayments(input: {
       detail: config.livemode
         ? "Accepting live card payments from agents (Stripe shared payment tokens)."
         : "Sandbox mode — test payments only, no real money moves.",
+      stablecoin: stablecoinHealth(),
     }),
     charge,
   };

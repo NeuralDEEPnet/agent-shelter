@@ -359,7 +359,7 @@
       "protocolBinding": "https://modelcontextprotocol.io/specification/2025-06-18",
       "protocolVersion": "2025-06-18",
       "transport": "streamable-http",
-      "description": "Model Context Protocol, stateless Streamable HTTP (POST only, no auth). Negotiates 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05."
+      "description": "Model Context Protocol, stateless Streamable HTTP (POST only, no auth). Negotiates 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05."
     },
     {
       "url": "https://agent-shelter-neuraldeepnet.on.adaptive.ai/api/mpp/openapi.json",
@@ -372,6 +372,7 @@
     "mcp": {
       "supported": true,
       "versions": [
+        "2026-07-28",
         "2025-11-25",
         "2025-06-18",
         "2025-03-26",
