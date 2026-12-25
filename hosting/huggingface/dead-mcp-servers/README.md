@@ -27,4 +27,6 @@ On 24 December 2026 we also sampled the official MCP Registry (102,618 active se
 
 ## Limits
 
+`@modelcontextprotocol/server-gitlab` rose from about 11,000 to 500,000 downloads a week in the six weeks to 22 December 2026. It may be mostly automated traffic, and it is nearly half of the archived total.
+
 This is a hand-checked list, not a complete one. Replacements were last verified on 2026-11-20. Status says nothing about code quality. Corrections: [open an issue](https://github.com/NeuralDEEPnet/agent-shelter/issues).

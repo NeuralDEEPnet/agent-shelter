@@ -1,6 +1,6 @@
 {
  "checkedAt": "2026-11-20",
- "period": "2026-12-16 to 2026-12-22",
+ "period": "2026-12-18 to 2026-12-24",
  "servers": [
   {
    "server": "GitHub",
@@ -11,7 +11,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-github",
-     "weekly": 101488
+     "weekly": 101441
     },
     {
      "registry": "docker",
@@ -37,7 +37,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-gitlab",
-     "weekly": 502535
+     "weekly": 520676
     },
     {
      "registry": "docker",
@@ -69,7 +69,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-slack",
-     "weekly": 167352
+     "weekly": 180647
     },
     {
      "registry": "docker",
@@ -95,7 +95,7 @@
     {
      "registry": "pypi",
      "name": "mcp-server-sentry",
-     "weekly": 192
+     "weekly": 215
     },
     {
      "registry": "docker",
@@ -121,7 +121,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-brave-search",
-     "weekly": 21958
+     "weekly": 21328
     }
    ],
    "replacements": [
@@ -142,7 +142,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-postgres",
-     "weekly": 126363
+     "weekly": 114864
     },
     {
      "registry": "docker",
@@ -180,7 +180,7 @@
     {
      "registry": "pypi",
      "name": "mcp-server-sqlite",
-     "weekly": 9150
+     "weekly": 8958
     },
     {
      "registry": "docker",
@@ -212,7 +212,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-redis",
-     "weekly": 1495
+     "weekly": 1491
     },
     {
      "registry": "docker",
@@ -238,7 +238,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-aws-kb-retrieval",
-     "weekly": 126
+     "weekly": 125
     },
     {
      "registry": "docker",
@@ -270,7 +270,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-puppeteer",
-     "weekly": 26659
+     "weekly": 26759
     },
     {
      "registry": "docker",
@@ -302,7 +302,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-gdrive",
-     "weekly": 6210
+     "weekly": 6404
     },
     {
      "registry": "docker",
@@ -334,7 +334,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-google-maps",
-     "weekly": 59669
+     "weekly": 58357
     },
     {
      "registry": "docker",
@@ -366,7 +366,7 @@
     {
      "registry": "npm",
      "name": "@modelcontextprotocol/server-everart",
-     "weekly": 142
+     "weekly": 491
     },
     {
      "registry": "docker",
@@ -385,17 +385,17 @@
     {
      "registry": "npm",
      "name": "@gongrzhe/server-gmail-autoauth-mcp",
-     "weekly": 17433
+     "weekly": 17295
     },
     {
      "registry": "npm",
      "name": "@gongrzhe/server-gmail-mcp",
-     "weekly": 44
+     "weekly": 49
     },
     {
      "registry": "npm",
      "name": "@gongrzhe/server-gmail-mcp-cloud",
-     "weekly": 28
+     "weekly": 27
     }
    ],
    "replacements": [
@@ -428,7 +428,7 @@
     {
      "registry": "pypi",
      "name": "office-word-mcp-server",
-     "weekly": 10317
+     "weekly": 10692
     }
    ],
    "replacements": [
@@ -461,7 +461,7 @@
     {
      "registry": "pypi",
      "name": "office-powerpoint-mcp-server",
-     "weekly": 9791
+     "weekly": 10167
     }
    ],
    "replacements": [
@@ -488,7 +488,7 @@
     {
      "registry": "npm",
      "name": "@negokaz/excel-mcp-server",
-     "weekly": 6312
+     "weekly": 6594
     }
    ],
    "replacements": [
@@ -515,7 +515,7 @@
     {
      "registry": "npm",
      "name": "mcp-shrimp-task-manager",
-     "weekly": 288
+     "weekly": 260
     }
    ],
    "replacements": [
@@ -536,7 +536,7 @@
     {
      "registry": "npm",
      "name": "@anaisbetts/mcp-installer",
-     "weekly": 281
+     "weekly": 258
     }
    ],
    "replacements": [
@@ -563,7 +563,7 @@
     {
      "registry": "npm",
      "name": "mcp-chrome-bridge",
-     "weekly": 721
+     "weekly": 653
     }
    ],
    "replacements": [
@@ -624,6 +624,10 @@
     "text": "downloads in the past year for just seven servers the MCP maintainers archived in May 2025: GitHub, Slack, Postgres, GitLab, Puppeteer, Brave Search and Google Maps"
    }
   ],
-  "method": "Each sampled endpoint got one standard MCP “initialize” request per try, all within a few minutes, from one location. An endpoint that asks for a login counts as working. The margin on 6.6% is roughly 5.2% to 8.3%. A server that was only down that day counts as failed."
+  "method": "Each sampled endpoint got one standard MCP “initialize” request per try, all within a few minutes, from one location. An endpoint that asks for a login counts as working. The margin on 6.6% is roughly 5.2% to 8.3%. A server that was only down that day counts as failed.",
+  "spike": {
+   "package": "@modelcontextprotocol/server-gitlab",
+   "text": "whose weekly count jumped from about 11,000 to 500,000 in six weeks and may be mostly automated"
+  }
  }
 }

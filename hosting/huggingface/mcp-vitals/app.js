@@ -85,6 +85,8 @@ const dead = data.servers.filter((s) => s.status === "archived");
 const counted = dead.flatMap((s) => s.packages.filter((p) => p.weekly != null).map((p) => ({ ...p, s }))).sort((a, b) => b.weekly - a.weekly);
 const total = counted.reduce((a, p) => a + p.weekly, 0);
 $("lede").textContent = `MCP packages that their own maintainers have archived were downloaded ${(total / 1e6).toFixed(2)} million times in one week. They get no security fixes, and many hold your access tokens.`;
+const spike = counted.find((p) => p.name === data.census?.spike?.package);
+if (spike && spike.weekly > total * 0.25) $("lede").after(el("p", { className: "fine", textContent: `${n(spike.weekly)} of those are one package, ${spike.name}, ${data.census.spike.text}. Without it the week is still ${n(total - spike.weekly)}.` }));
 $("tablenote").textContent = `Counted ${data.period}. A download isn't a person: automated builds count too, so read these as how often the package is still being installed.`;
 $("table").querySelector("tbody").append(...counted.slice(0, 12).map((p) => el("tr", {}, el("td", { className: "name", textContent: p.name }), el("td", { className: "num", textContent: n(p.weekly) }), el("td", {}, p.s.replacements[0] ? link(p.s.replacements[0].url, p.s.replacements[0].name) : "No replacement found"))));
 $("method").textContent = `“Dead” means deprecated, unpublished or archived by its own maintainers. “Fading” means no release in over a year, or a repository gone quiet. This says nothing about code quality. Replacements were checked against the vendor's own pages on ${data.checkedAt}.`;
