@@ -18,7 +18,7 @@ Try it on your own config: [Is your MCP server dead?](https://huggingface.co/spa
 | Column | Meaning |
 |---|---|
 | `status` | `archived`: deprecated or archived by its maintainers. `stale`: no recent release or commits, not formally abandoned |
-| `weekly_downloads` | npm or PyPI downloads, 2026-12-16 to 2026-12-22. Empty for Docker images. Automated builds count too: a download is not a person |
+| `weekly_downloads` | npm or PyPI downloads, 2026-12-18 to 2026-12-24. Empty for Docker images. Automated builds count too: a download is not a person |
 | `replacement_kind` | `official`: run by the vendor. `declared`: named by the old maintainers. `fork`: a maintained continuation. `alternative`: a different project that does the same job |
 
 ## What we found in the wider registry
@@ -27,6 +27,6 @@ On 24 December 2026 we also sampled the official MCP Registry (102,618 active se
 
 ## Limits
 
-`@modelcontextprotocol/server-gitlab` rose from about 11,000 to 500,000 downloads a week in the six weeks to 22 December 2026. It may be mostly automated traffic, and it is nearly half of the archived total.
+`@modelcontextprotocol/server-gitlab` rose from about 11,000 to 500,000 downloads a week in the six weeks to late December 2026. It may be mostly automated traffic, and it is nearly half of the archived total.
 
 This is a hand-checked list, not a complete one. Replacements were last verified on 2026-11-20. Status says nothing about code quality. Corrections: [open an issue](https://github.com/NeuralDEEPnet/agent-shelter/issues).
