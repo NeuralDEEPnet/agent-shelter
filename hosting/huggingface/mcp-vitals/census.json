@@ -1,0 +1,27 @@
+{
+ "title": "We expected the registry to be a graveyard. It isn't.",
+ "intro": "On 24 December 2026 we took a random sample from the official MCP Registry, which lists 102,618 active servers, and tried to reach each one. The dead packages in the table below aren't in it. They live on in older tutorials, copied configs and automated builds.",
+ "facts": [
+  {
+   "value": "0",
+   "text": "of 1,000 sampled npm and PyPI packages were missing"
+  },
+  {
+   "value": "1.6%",
+   "text": "of those packages were marked deprecated on npm"
+  },
+  {
+   "value": "6.6%",
+   "text": "of 1,000 sampled web endpoints failed three tries in a row: no connection, “not found” or a server error. Across the registry that would be about 5,000 endpoints"
+  },
+  {
+   "value": "20.7M",
+   "text": "downloads in the past year for just seven servers the MCP maintainers archived in May 2025: GitHub, Slack, Postgres, GitLab, Puppeteer, Brave Search and Google Maps"
+  }
+ ],
+ "method": "Each sampled endpoint got one standard MCP “initialize” request per try, all within a few minutes, from one location. An endpoint that asks for a login counts as working. The margin on 6.6% is roughly 5.2% to 8.3%. A server that was only down that day counts as failed.",
+ "spike": {
+  "package": "@modelcontextprotocol/server-gitlab",
+  "text": "whose weekly count jumped from about 11,000 to 500,000 in six weeks and may be mostly automated"
+ }
+}

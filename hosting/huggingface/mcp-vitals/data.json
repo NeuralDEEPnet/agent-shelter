@@ -1,0 +1,633 @@
+{
+ "checkedAt": "2026-11-20",
+ "period": "2026-12-18 to 2026-12-24",
+ "servers": [
+  {
+   "server": "GitHub",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; every npm version is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-github",
+     "weekly": 101441
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/github",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "GitHub MCP Server (github/github-mcp-server)",
+     "kind": "official",
+     "how": "Remote: add https://api.githubcopilot.com/mcp/ as an HTTP server and sign in with OAuth (the host must support it) or send 'Authorization: Bearer <GitHub PAT>'. Local: claude mcp add github -e GITHUB_PERSONAL_ACCESS_TOKEN=$GITHUB_PAT -- docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server",
+     "url": "https://raw.githubusercontent.com/modelcontextprotocol/servers-archived/main/src/github/README.md"
+    }
+   ]
+  },
+  {
+   "server": "GitLab",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; every npm version is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-gitlab",
+     "weekly": 520676
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/gitlab",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "GitLab MCP server (built into GitLab)",
+     "kind": "official",
+     "how": "claude mcp add -s user --transport http GitLab https://gitlab.com/api/v4/mcp (on Self-Managed or Dedicated, use https://<your-instance>/api/v4/mcp). Then run /mcp and approve OAuth in the browser. stdio clients can use mcp-remote (Node 20+).",
+     "url": "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/"
+    },
+    {
+     "name": "GitLab MCP Server by zereight (zereight/gitlab-mcp)",
+     "kind": "alternative",
+     "how": "claude mcp add gitlab --transport stdio --scope local --env GITLAB_PERSONAL_ACCESS_TOKEN=\"$GITLAB_PERSONAL_ACCESS_TOKEN\" --env GITLAB_API_URL=https://gitlab.com/api/v4 -- npx -y @zereight/mcp-gitlab@latest",
+     "url": "https://raw.githubusercontent.com/zereight/gitlab-mcp/main/README.md"
+    }
+   ]
+  },
+  {
+   "server": "Slack",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; every npm version is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-slack",
+     "weekly": 180647
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/slack",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Slack MCP server (hosted by Slack)",
+     "kind": "official",
+     "how": "Connect an MCP client that is a Slack partner app (Claude, ChatGPT, Cursor and others) to https://mcp.slack.com/mcp over Streamable HTTP. In Claude Code, run /plugin marketplace add slackapi/slack-skills-plugin and then /plugin install slack@slack, which configures the server with Slack's own OAuth client. Neither SSE nor Dynamic Client Registration is supported.",
+     "url": "https://docs.slack.dev/ai/slack-mcp-server/"
+    }
+   ]
+  },
+  {
+   "server": "Sentry",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "pypi",
+     "name": "mcp-server-sentry",
+     "weekly": 215
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/sentry",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Sentry MCP (getsentry/sentry-mcp, now shown as getsentry/toolkit)",
+     "kind": "official",
+     "how": "Remote: add https://mcp.sentry.dev/mcp and sign in with OAuth, or send the header 'Authorization: Sentry-Bearer <token>'. Local stdio (also for self-hosted Sentry): claude mcp add sentry -- sentry mcp (Sentry CLI), or npx @sentry/mcp-server@latest with SENTRY_AUTH_TOKEN, plus SENTRY_URL or SENTRY_HOST for self-hosted. The npm package needs Node 22.15 or later.",
+     "url": "https://raw.githubusercontent.com/getsentry/sentry-mcp/main/README.md"
+    }
+   ]
+  },
+  {
+   "server": "Brave Search",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers; their README says it \"has been replaced by the official server\".",
+   "evidence": "https://github.com/modelcontextprotocol/servers",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-brave-search",
+     "weekly": 21328
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Brave Search MCP Server (brave/brave-search-mcp-server)",
+     "kind": "official",
+     "how": "npx -y @brave/brave-search-mcp-server with BRAVE_API_KEY set. Uses stdio by default; an HTTP transport is also available. (The mcp/brave-search Docker image lags the npm release.)",
+     "url": "https://raw.githubusercontent.com/modelcontextprotocol/servers/main/README.md"
+    }
+   ]
+  },
+  {
+   "server": "PostgreSQL",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; every npm version is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-postgres",
+     "weekly": 114864
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/postgres",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "DBHub (bytebase/dbhub)",
+     "kind": "alternative",
+     "how": "npx -y @bytebase/dbhub@latest --dsn \"postgresql://user:pass@host:5432/db\". Your existing postgresql:// URL works unchanged. DBHub can write by default. To keep the old read-only behaviour, pass --config with a TOML file that sets readonly = true on execute_sql. Needs Node >= 22.5.",
+     "url": "https://github.com/bytebase/dbhub"
+    },
+    {
+     "name": "MCP Toolbox for Databases (googleapis/mcp-toolbox)",
+     "kind": "alternative",
+     "how": "npx -y @toolbox-sdk/server --prebuilt=postgres --stdio, with env POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DATABASE, POSTGRES_USER, POSTGRES_PASSWORD. The prebuilt execute_sql runs any single statement (not read-only), so connect with a read-only role.",
+     "url": "https://github.com/googleapis/mcp-toolbox"
+    },
+    {
+     "name": "pgEdge Postgres MCP Server (pgEdge/pgedge-postgres-mcp)",
+     "kind": "alternative",
+     "how": "Download the v1.1.0 binary from GitHub Releases, or docker pull ghcr.io/pgedge/postgres-mcp:latest. Run it as a stdio command with env PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD (or pass -config with a YAML file). Read-only by default. Supports PostgreSQL 14 and later.",
+     "url": "https://github.com/pgEdge/pgedge-postgres-mcp"
+    }
+   ]
+  },
+  {
+   "server": "SQLite",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; PyPI marks the project archived.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "pypi",
+     "name": "mcp-server-sqlite",
+     "weekly": 8958
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/sqlite",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "DBHub (bytebase/dbhub)",
+     "kind": "alternative",
+     "how": "npx -y @bytebase/dbhub@latest --dsn \"sqlite:///absolute/path/to/file.db\" (use sqlite:///./file.db for a relative path). It can write by default; set readonly = true on execute_sql through --config TOML if you need read-only. Needs Node >= 22.5.",
+     "url": "https://github.com/bytebase/dbhub"
+    },
+    {
+     "name": "MCP Toolbox for Databases (googleapis/mcp-toolbox)",
+     "kind": "alternative",
+     "how": "npx -y @toolbox-sdk/server --prebuilt=sqlite --stdio with env SQLITE_DATABASE=/path/to/file.db. The prebuilt config provides execute_sql and list_tables.",
+     "url": "https://github.com/googleapis/mcp-toolbox"
+    }
+   ]
+  },
+  {
+   "server": "Redis",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; npm deprecates both versions.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-redis",
+     "weekly": 1491
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/redis",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Redis MCP Server (redis/mcp-redis)",
+     "kind": "official",
+     "how": "uvx --from redis-mcp-server@latest redis-mcp-server --url redis://localhost:6379/0 (use rediss:// for TLS). Docker alternative: the mcp/redis image.",
+     "url": "https://github.com/redis/mcp-redis"
+    }
+   ]
+  },
+  {
+   "server": "AWS Knowledge Base Retrieval",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; the npm package is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-aws-kb-retrieval",
+     "weekly": 125
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/aws-kb-retrieval-server",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Amazon Bedrock Knowledge Base Retrieval MCP Server (awslabs/mcp)",
+     "kind": "official",
+     "how": "uvx awslabs.bedrock-kb-retrieval-mcp-server@latest with env AWS_PROFILE and AWS_REGION (optional: KB_INCLUSION_TAG_KEY, BEDROCK_KB_RERANKING_ENABLED). The server only sees knowledge bases tagged mcp-multirag-kb=true, unless you change the tag key.",
+     "url": "https://github.com/awslabs/mcp/tree/main/src/bedrock-kb-retrieval-mcp-server"
+    },
+    {
+     "name": "AWS MCP Server, managed remote (aws/agent-toolkit-for-aws)",
+     "kind": "official",
+     "how": "Add the remote URL with OAuth, e.g. claude mcp add aws-mcp https://aws-mcp.us-east-1.api.aws/mcp --transport http. Or use SigV4 through uvx mcp-proxy-for-aws-cli@latest https://aws-mcp.us-east-1.api.aws/mcp --metadata AWS_REGION=<region>. There is no dedicated KB tool: the agent calls the bedrock-agent-runtime Retrieve API through aws___run_script (sandboxed Python with AWS API access).",
+     "url": "https://github.com/aws/agent-toolkit-for-aws"
+    }
+   ]
+  },
+  {
+   "server": "Puppeteer",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; every npm version is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-puppeteer",
+     "weekly": 26759
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/puppeteer",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Chrome DevTools MCP (ChromeDevTools/chrome-devtools-mcp)",
+     "kind": "official",
+     "how": "npx -y chrome-devtools-mcp@latest (stdio; needs Node and Google Chrome or Chrome for Testing)",
+     "url": "https://raw.githubusercontent.com/puppeteer/puppeteer/main/README.md"
+    },
+    {
+     "name": "Playwright MCP (microsoft/playwright-mcp)",
+     "kind": "alternative",
+     "how": "npx @playwright/mcp@latest (stdio; drives Chromium, Firefox or WebKit through Playwright)",
+     "url": "https://github.com/microsoft/playwright-mcp"
+    }
+   ]
+  },
+  {
+   "server": "Google Drive",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; the npm package is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-gdrive",
+     "weekly": 6404
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/gdrive",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Google Drive MCP server (Google Workspace remote MCP, drivemcp.googleapis.com)",
+     "kind": "official",
+     "how": "Remote MCP at https://drivemcp.googleapis.com/mcp/v1. Enable drive.googleapis.com and drivemcp.googleapis.com in a Google Cloud project, create an OAuth 2.0 Web client marked 'Use this client for an AI-powered agent', and add the server to your MCP host.",
+     "url": "https://developers.google.com/workspace/guides/configure-mcp-servers"
+    },
+    {
+     "name": "Google Workspace MCP (taylorwilsdon/google_workspace_mcp)",
+     "kind": "alternative",
+     "how": "export GOOGLE_OAUTH_CLIENT_ID=... GOOGLE_OAUTH_CLIENT_SECRET=...; uvx workspace-mcp --tools drive (stdio, or streamable HTTP with OAuth 2.1)",
+     "url": "https://github.com/taylorwilsdon/google_workspace_mcp"
+    }
+   ]
+  },
+  {
+   "server": "Google Maps",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; the npm package is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-google-maps",
+     "weekly": 58357
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/google-maps",
+     "weekly": null
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Maps Experience agent tools (formerly Maps Grounding Lite), Google Maps Platform",
+     "kind": "official",
+     "how": "Remote MCP (Streamable HTTP) at https://mapstools.googleapis.com/mcp. Enable the service in a Google Cloud project, then send an API key in the X-Goog-Api-Key header or use OAuth with the maps-platform.mapstools scope.",
+     "url": "https://developers.google.com/maps/ai/grounding-lite"
+    },
+    {
+     "name": "Google Maps MCP (cablate/mcp-google-map)",
+     "kind": "alternative",
+     "how": "npx -y @cablate/mcp-google-map --stdio with GOOGLE_MAPS_API_KEY in env (without --stdio it starts an HTTP server).",
+     "url": "https://github.com/cablate/mcp-google-map"
+    }
+   ]
+  },
+  {
+   "server": "EverArt",
+   "status": "archived",
+   "summary": "Archived by the MCP maintainers on 2025-05-29; the npm package is deprecated.",
+   "evidence": "https://github.com/modelcontextprotocol/servers-archived",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@modelcontextprotocol/server-everart",
+     "weekly": 491
+    },
+    {
+     "registry": "docker",
+     "name": "mcp/everart",
+     "weekly": null
+    }
+   ],
+   "replacements": []
+  },
+  {
+   "server": "Gmail MCP (GongRzhe)",
+   "status": "archived",
+   "summary": "The repository was archived by its owner on 2026-03-03. npm shows no deprecation, so npx users get no warning.",
+   "evidence": "https://github.com/GongRzhe/Gmail-MCP-Server",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@gongrzhe/server-gmail-autoauth-mcp",
+     "weekly": 17295
+    },
+    {
+     "registry": "npm",
+     "name": "@gongrzhe/server-gmail-mcp",
+     "weekly": 49
+    },
+    {
+     "registry": "npm",
+     "name": "@gongrzhe/server-gmail-mcp-cloud",
+     "weekly": 27
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Gmail MCP server (Google Workspace remote MCP, gmailmcp.googleapis.com)",
+     "kind": "official",
+     "how": "Remote MCP at https://gmailmcp.googleapis.com/mcp/v1. Enable gmail.googleapis.com and gmailmcp.googleapis.com in a Google Cloud project and use an OAuth 2.0 Web client. It can draft but not send.",
+     "url": "https://developers.google.com/workspace/guides/configure-mcp-servers"
+    },
+    {
+     "name": "Gmail MCP Server, maintained fork (ArtyMcLabin/Gmail-MCP-Server)",
+     "kind": "fork",
+     "how": "Put gcp-oauth.keys.json in place, run npx @artymclabin/gmail-mcp auth, then use npx @artymclabin/gmail-mcp as the stdio server (drop-in for @gongrzhe/server-gmail-autoauth-mcp)",
+     "url": "https://github.com/ArtyMcLabin/Gmail-MCP-Server"
+    },
+    {
+     "name": "gmail-mcp, hardened fork (klodr/gmail-mcp)",
+     "kind": "fork",
+     "how": "Put gcp-oauth.keys.json at ~/.gmail-mcp/, run npx -y @klodr/gmail-mcp auth --scopes=gmail.readonly (add scopes as needed), then use npx -y @klodr/gmail-mcp as the stdio server",
+     "url": "https://github.com/klodr/gmail-mcp"
+    }
+   ]
+  },
+  {
+   "server": "Office Word MCP (GongRzhe)",
+   "status": "archived",
+   "summary": "The repository was archived by its owner on 2026-03-03; PyPI shows no deprecation.",
+   "evidence": "https://github.com/GongRzhe/Office-Word-MCP-Server",
+   "packages": [
+    {
+     "registry": "pypi",
+     "name": "office-word-mcp-server",
+     "weekly": 10692
+    }
+   ],
+   "replacements": [
+    {
+     "name": "KitchenSink4Word (KitchenSink4AI/KitchenSink4Word)",
+     "kind": "alternative",
+     "how": "claude mcp add word -s user -- uvx kitchensink4word. Windows only, Python 3.12+. Editing .docx files works without Word installed; live editing, PDF and compare need Microsoft Word.",
+     "url": "https://github.com/KitchenSink4AI/KitchenSink4Word"
+    },
+    {
+     "name": "Safe Docx (UseJunior/safe-docx)",
+     "kind": "alternative",
+     "how": "npm install --global @usejunior/safe-docx, then claude mcp add safe-docx -- /absolute/path/to/safe-docx. Cross-platform, Node 18+. Its tools read, search, edit, format, comment and compare existing .docx files, with tracked-changes output. Its tool reference lists no create-document tool.",
+     "url": "https://github.com/UseJunior/safe-docx"
+    },
+    {
+     "name": "docx4j-mcp (plutext/docx4j-mcp)",
+     "kind": "alternative",
+     "how": "docker run -i --rm -v /path/to/documents:/data ghcr.io/plutext/docx4j-mcp, or java -jar docx4j-mcp.jar --root /path/to/documents (JDK 17+). Cross-platform. It reads, converts and fills .docx, and builds styled .docx from Markdown (markdown_to_docx).",
+     "url": "https://github.com/plutext/docx4j-mcp"
+    }
+   ]
+  },
+  {
+   "server": "Office PowerPoint MCP (GongRzhe)",
+   "status": "archived",
+   "summary": "The repository was archived by its owner on 2026-03-03; PyPI shows no deprecation.",
+   "evidence": "https://github.com/GongRzhe/Office-PowerPoint-MCP-Server",
+   "packages": [
+    {
+     "registry": "pypi",
+     "name": "office-powerpoint-mcp-server",
+     "weekly": 10167
+    }
+   ],
+   "replacements": [
+    {
+     "name": "PowerPoint MCP Server (sbroenne/mcp-server-powerpoint)",
+     "kind": "alternative",
+     "how": "npx -y @sbroenne/mcp-server-powerpoint@latest, or the VS Code extension sbroenne.powerpoint-mcp. Windows only, and Microsoft PowerPoint 2016+ must be installed (COM).",
+     "url": "https://raw.githubusercontent.com/sbroenne/mcp-server-powerpoint/main/README.md"
+    },
+    {
+     "name": "MCP Office pptmcp (dosev-ai/mcp-office)",
+     "kind": "alternative",
+     "how": "pip install mcp-office, then run python -m pptmcp.server as the MCP command. Windows 10/11, Python 3.11+. Office is needed for COM tools; the read-only pptx tools work without it. Do NOT pip install the unrelated 'excelmcp' package.",
+     "url": "https://github.com/dosev-ai/mcp-office"
+    }
+   ]
+  },
+  {
+   "server": "Excel MCP Server (negokaz)",
+   "status": "stale",
+   "summary": "Not archived, but no commit or release since 2025-07-19.",
+   "evidence": "https://github.com/negokaz/excel-mcp-server",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@negokaz/excel-mcp-server",
+     "weekly": 6594
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Excel MCP Server (haris-musa/excel-mcp-server)",
+     "kind": "alternative",
+     "how": "claude mcp add excel --scope user -- uvx excel-mcp-server stdio --allow-dir /path/to/workbooks. Remote alternative: uvx excel-mcp-server streamable-http --allow-dir /srv/workbooks. Cross-platform, no Microsoft Excel needed.",
+     "url": "https://raw.githubusercontent.com/haris-musa/excel-mcp-server/main/README.md"
+    },
+    {
+     "name": "Excel MCP Server (sbroenne/mcp-server-excel)",
+     "kind": "alternative",
+     "how": "npx -y @sbroenne/mcp-server-excel (bin mcp-excel), the NuGet package Sbroenne.ExcelMcp.McpServer, or the VS Code extension sbroenne.excel-mcp. Requires Windows, Microsoft Excel 2016+ and an interactive session. Drives real Excel over COM.",
+     "url": "https://raw.githubusercontent.com/sbroenne/mcp-server-excel/main/README.md"
+    }
+   ]
+  },
+  {
+   "server": "Shrimp Task Manager",
+   "status": "stale",
+   "summary": "Not archived; last npm release 2025-07-06, last commit 2025-08-21.",
+   "evidence": "https://github.com/cjo4m06/mcp-shrimp-task-manager",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "mcp-shrimp-task-manager",
+     "weekly": 260
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Backlog.md (MrLesk/Backlog.md)",
+     "kind": "alternative",
+     "how": "npm i -g backlog.md (or brew install backlog-md), then claude mcp add backlog --scope user -- backlog mcp start. Tasks live as Markdown files in the repo. The CLI is the default agent path and MCP is optional.",
+     "url": "https://raw.githubusercontent.com/MrLesk/Backlog.md/main/README.md"
+    }
+   ]
+  },
+  {
+   "server": "MCP Installer (anaisbetts)",
+   "status": "stale",
+   "summary": "Not archived, but no commit or npm release since 2024-11-26.",
+   "evidence": "https://github.com/anaisbetts/mcp-installer",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "@anaisbetts/mcp-installer",
+     "weekly": 258
+    }
+   ],
+   "replacements": [
+    {
+     "name": "add-mcp (neon-solutions/add-mcp)",
+     "kind": "alternative",
+     "how": "npx add-mcp <npm-package-or-remote-URL> [-g] to write the server into Claude Desktop, Claude Code, Cursor, VS Code and others; npx add-mcp find <name> searches its registry. It is a CLI, not an MCP server.",
+     "url": "https://github.com/neon-solutions/add-mcp"
+    },
+    {
+     "name": "Docker MCP Toolkit: Dynamic MCP (docker/mcp-gateway)",
+     "kind": "alternative",
+     "how": "Docker Desktop 4.50+ with MCP Toolkit on, and your client connected to the Docker MCP Gateway. The agent then calls mcp-find and mcp-add to search for and add servers mid-conversation (docker mcp feature enable dynamic-tools if it is off).",
+     "url": "https://docs.docker.com/ai/mcp-catalog-and-toolkit/dynamic-mcp/"
+    }
+   ]
+  },
+  {
+   "server": "Chrome MCP Server (hangwin)",
+   "status": "stale",
+   "summary": "Not archived; no commit on master since 2026-01-06.",
+   "evidence": "https://github.com/hangwin/mcp-chrome",
+   "packages": [
+    {
+     "registry": "npm",
+     "name": "mcp-chrome-bridge",
+     "weekly": 653
+    }
+   ],
+   "replacements": [
+    {
+     "name": "Chrome DevTools MCP (ChromeDevTools/chrome-devtools-mcp)",
+     "kind": "official",
+     "how": "npx -y chrome-devtools-mcp@latest --autoConnect. This attaches to your running Chrome (M144+) after you enable remote debugging at chrome://inspect/#remote-debugging. It uses the default profile and all its open windows. Alternatively use --browser-url=http://127.0.0.1:9222, or omit both flags to launch a fresh Chrome.",
+     "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp"
+    },
+    {
+     "name": "Playwright MCP with browser extension (microsoft/playwright-mcp)",
+     "kind": "alternative",
+     "how": "npx @playwright/mcp@latest --extension, with the Playwright extension installed in Chrome or Edge. It connects to existing tabs and your logged-in sessions; --profile-dir-name picks the profile.",
+     "url": "https://raw.githubusercontent.com/microsoft/playwright-mcp/main/README.md"
+    }
+   ]
+  },
+  {
+   "server": "WhatsApp MCP (lharries)",
+   "status": "stale",
+   "summary": "Not archived; no code change since 2025-04-06 and no releases.",
+   "evidence": "https://github.com/lharries/whatsapp-mcp",
+   "packages": [],
+   "replacements": [
+    {
+     "name": "mcp-whatsapp-web (mario-andreschak/mcp-whatsapp-web)",
+     "kind": "alternative",
+     "how": "npx mcp-whatsapp-web (Node 22+). The default whatsapp-web.js backend drives Chrome or Edge via Puppeteer; an optional Baileys backend runs without a browser. Link your personal account by QR or pairing code. Supports stdio and streamable HTTP.",
+     "url": "https://github.com/mario-andreschak/mcp-whatsapp-web"
+    },
+    {
+     "name": "WhatsApp Business Tools MCP (Meta)",
+     "kind": "official",
+     "how": "Add the remote MCP URL https://mcp.facebook.com/whatsapp_business_tools and sign in with a Meta developer account (OAuth). Beta with gradual rollout. It sets up the WhatsApp Business Platform (accounts, phone numbers, templates, webhooks) and can send_message from a registered business number. It does NOT read personal chats, so it is not a drop-in replacement.",
+     "url": "https://developers.facebook.com/documentation/mcp/whatsapp-business-tools-mcp"
+    }
+   ]
+  }
+ ],
+ "census": {
+  "title": "We expected the registry to be a graveyard. It isn't.",
+  "intro": "On 24 December 2026 we took a random sample from the official MCP Registry, which lists 102,618 active servers, and tried to reach each one. The dead packages in the table below aren't in it. They live on in older tutorials, copied configs and automated builds.",
+  "facts": [
+   {
+    "value": "0",
+    "text": "of 1,000 sampled npm and PyPI packages were missing"
+   },
+   {
+    "value": "1.6%",
+    "text": "of those packages were marked deprecated on npm"
+   },
+   {
+    "value": "6.6%",
+    "text": "of 1,000 sampled web endpoints failed three tries in a row: no connection, “not found” or a server error. Across the registry that would be about 5,000 endpoints"
+   },
+   {
+    "value": "20.7M",
+    "text": "downloads in the past year for just seven servers the MCP maintainers archived in May 2025: GitHub, Slack, Postgres, GitLab, Puppeteer, Brave Search and Google Maps"
+   }
+  ],
+  "method": "Each sampled endpoint got one standard MCP “initialize” request per try, all within a few minutes, from one location. An endpoint that asks for a login counts as working. The margin on 6.6% is roughly 5.2% to 8.3%. A server that was only down that day counts as failed.",
+  "spike": {
+   "package": "@modelcontextprotocol/server-gitlab",
+   "text": "whose weekly count jumped from about 11,000 to 500,000 in six weeks and may be mostly automated"
+  }
+ }
+}
