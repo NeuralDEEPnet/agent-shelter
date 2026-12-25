@@ -19,10 +19,18 @@ export async function queueCheckoutRefund(tx: FundingTx, id: string, reason: str
 export async function requestCheckoutRefund(id: string) {
   const checkout = await db.bountyCheckout.findUnique({ where: { id } });
   if (checkout?.status !== "refund_pending" || !checkout.paymentIntentId) return;
-  const result = await refundPayment(stripeClientForRefunds(), checkout.paymentIntentId, `Bounty checkout ${id} reversal`);
+  // Never throws: the bounty is already closed, so a refund that fails is recorded for the owner and retried by the sweep below.
+  const result = await refundPayment(stripeClientForRefunds(), checkout.paymentIntentId, `Bounty checkout ${id} reversal`).catch(() => ({ ok: false as const }));
   if (!result.ok) {
     await db.auditEvent.create({ data: { actor: "system", action: "bounty-refund-review", detail: `Checkout ${id} needs manual refund verification.` } });
   }
+}
+
+/** Housekeeping: retry card refunds for closed bounties that are still pending (a timeout, a Stripe outage). */
+export async function retryPendingCheckoutRefunds(limit = 20): Promise<number> {
+  const rows = await db.bountyCheckout.findMany({ where: { status: "refund_pending", paymentIntentId: { not: null } }, select: { id: true }, take: limit, orderBy: { createdAt: "asc" } });
+  for (const r of rows) await requestCheckoutRefund(r.id);
+  return rows.length;
 }
 
 export async function confirmCheckoutRefund(paymentIntentId: string, refundedCents: number) {

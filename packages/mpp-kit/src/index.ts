@@ -44,6 +44,7 @@ export {
 export type {
   MachinePayments,
   MachinePaymentsHealth,
+  MachineStablecoinHealth,
   MachineEvent,
   PaidOutcome,
   PaymentRecord,
@@ -51,7 +52,38 @@ export type {
   StripeLikeClient,
   RefundClient,
   ChargeOptions,
+  StablecoinOptions,
 } from "./machine.ts";
+
+export {
+  stablecoinConfig,
+  quoteUsdc,
+  atomicToAmount,
+  quoteMetaOf,
+  eurUsdRate,
+  parseEcbDaily,
+  clearFxRateCache,
+  resolveStripeDepositAddress,
+  recordStripeCryptoPayment,
+  isEvmAddress,
+  USDC_DECIMALS,
+  DEFAULT_SPREAD_BPS,
+  DEFAULT_MAX_RATE_AGE_MS,
+  QUOTE_TTL_MS,
+  ECB_DAILY_URL,
+  ECB_SOURCE,
+  STRIPE_CRYPTO_PREVIEW_VERSION,
+  DEFAULT_TESTNET_FACILITATOR_URL,
+} from "./stablecoin.ts";
+export type {
+  EurUsdRate,
+  UsdcQuote,
+  QuoteRefusal,
+  StablecoinConfig,
+  StablecoinNetwork,
+  StablecoinFacilitator,
+  StripeCryptoClient,
+} from "./stablecoin.ts";
 
 export { discoveryDocument } from "./discovery.ts";
 export type { DiscoveryOperation } from "./discovery.ts";

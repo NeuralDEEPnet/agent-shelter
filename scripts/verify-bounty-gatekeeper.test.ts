@@ -79,6 +79,7 @@ test("Gatekeeper passes clean proposal-first Expensify submission and rejects un
     rewardLabel: "$250 · Expensify/Upwork (external target)",
     submissionPack: VALID_PACK,
     verification: ["Jest regression test: 2/2 passed (412ms)"],
+    ready: true,
   };
 
   // Unsolicited PR channel must fail closed on proposal-first repo
@@ -114,6 +115,7 @@ test("Master Pause Switch, daily 1/day cap, secret scanner, and anti-slop rails 
       rewardLabel: "$250",
       submissionPack: VALID_PACK,
       verification: ["Jest passed"],
+      ready: true,
     },
     { store },
   );
@@ -134,6 +136,7 @@ test("Master Pause Switch, daily 1/day cap, secret scanner, and anti-slop rails 
       rewardLabel: "$250",
       submissionPack: VALID_PACK,
       verification: ["Jest passed"],
+      ready: true,
     },
     { store: cappedStore },
   );
@@ -155,6 +158,7 @@ test("Master Pause Switch, daily 1/day cap, secret scanner, and anti-slop rails 
       rewardLabel: "$250",
       submissionPack: `${VALID_PACK}\nAuthorization: ghp_1234567890abcdefghij123456`,
       verification: ["Jest passed"],
+      ready: true,
     },
     { store: leakedStore },
   );

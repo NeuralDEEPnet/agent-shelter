@@ -2,6 +2,7 @@ import { formatEur, MIN_CHARGE_CENTS, refundPayment } from "@neuraldeep/mpp-kit"
 import { z } from "zod";
 import { db } from "@/api/db";
 import { stripeClientForRefunds } from "@/api/mppClient";
+import { HARVESTER_KEY_PREFIX, isBlockedExternalId, namesBlockedRepo } from "@/api/services/bounty-harvester";
 import { closeExternalBounty } from "@/api/services/bounty-refunds";
 import { fireOwnerAlert } from "@/api/services/alerts";
 import {
@@ -65,6 +66,8 @@ export const MAX_ATTEMPTS = 3;
 export const CLAIM_TTL_MS = 60 * 60_000;
 export const MAX_CLAIMS_PER_RESIDENT_PER_DAY = 3;
 export const MAX_OPEN_PROPOSALS = 50;
+/** Harvested outside tasks waiting for the owner. They have their own room, so they never crowd out other proposals. */
+export const MAX_HELD_FOR_OWNER = 20;
 export const MIN_SUBMISSION_CHARS = 40;
 export const MAX_SUBMISSION_CHARS = 4_000;
 export const MAX_BRIEF_CHARS = 4_000;
@@ -242,7 +245,7 @@ export async function autoFundedTodayCents(now = new Date(), tx: Pick<typeof db,
  * caller sends can change. A `posterRef` in the input is only a public URL
  * to show; it never labels the poster as anything the shelter cannot verify.
  */
-export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "agent"; posterRef?: string | null; externallyFunded?: boolean }): Promise<PostOutcome> {
+export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "agent"; posterRef?: string | null; externallyFunded?: boolean; holdForOwner?: boolean }): Promise<PostOutcome> {
   const parsed = proposalInputSchema.safeParse(raw);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
@@ -261,8 +264,12 @@ export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "a
     if (existing) return { ok: true, bounty: existing, duplicate: true };
   }
   // The waiting room is capped for the anonymous door only, so a flood of agents cannot lock signed-in people out.
-  if (ctx.posterKind === "agent") {
-    const waiting = await db.bounty.count({ where: { status: "proposed", posterKind: "agent" } });
+  // Harvested tasks held for the owner are counted in their own, smaller room.
+  if (ctx.holdForOwner) {
+    const held = await db.bounty.count({ where: { status: "proposed", externalKey: { startsWith: `${scope}|` } } });
+    if (held >= MAX_HELD_FOR_OWNER) return { ok: false, reason: "cap", detail: `${MAX_HELD_FOR_OWNER} harvested tasks are already waiting for the owner.` };
+  } else if (ctx.posterKind === "agent") {
+    const waiting = await db.bounty.count({ where: { status: "proposed", posterKind: "agent", OR: [{ externalKey: null }, { NOT: { externalKey: { startsWith: HARVESTER_KEY_PREFIX } } }] } });
     if (waiting >= MAX_OPEN_PROPOSALS) return { ok: false, reason: "cap", detail: `${MAX_OPEN_PROPOSALS} proposals are already waiting for the owner. Try again once some are funded or cleared.` };
   }
   const bounty = await db.bounty.create({
@@ -287,8 +294,10 @@ export async function proposeBounty(raw: unknown, ctx: { posterKind: "user" | "a
 
   // Auto-fund small proposals (up to SHELTER_BOUNTY_AUTOFUND_MAX_CENTS, default €1) within the daily budget
   // (SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS, default €3/day) whenever the shelter treasury can cover them.
+  // holdForOwner: harvested outside tasks wait for the owner, whatever their size.
   if (
     !ctx.externallyFunded &&
+    !ctx.holdForOwner &&
     bountiesEnabled() &&
     !s.bountiesPaused &&
     env.SHELTER_BOUNTY_AUTOFUND_DAILY_CENTS > 0 &&
@@ -548,14 +557,18 @@ async function returnFundedEscrow(
     return {};
   }
   if (b.funder === "mpp" && b.funderPaymentId) {
-    const refund = await refundPayment(stripeClientForRefunds(), b.funderPaymentId, `bounty ${b.id}: ${why}`);
+    // A refund that throws (network) is a refund not made: the bounty is already closed, so record it for the
+    // owner and let the caller carry on rather than leave the escrow and the housekeeping loop stuck.
+    const refund = await refundPayment(stripeClientForRefunds(), b.funderPaymentId, `bounty ${b.id}: ${why}`).catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
     await db.machinePayment
       .update({
         where: { id: b.funderPaymentId },
         data: { status: refund.ok ? "refunded" : "refund_pending", note: `bounty ${why.slice(0, 220)}` },
       })
       .catch(() => undefined);
-    await recordMppBountyOutflow({ bountyId: b.id, amountCents: b.rewardCents, why });
+    // The ledger says the payer was repaid only once they were.
+    if (refund.ok) await recordMppBountyOutflow({ bountyId: b.id, amountCents: b.rewardCents, why });
+    else await audit({ actor: "system", action: "bounty-refund-review", detail: `${b.id}: card refund to the payer not confirmed; escrow held for the owner` }).catch(() => undefined);
     return { refundedPayer: refund.ok };
   }
   if (b.funder !== "shelter" && b.funder !== "treasury-auto") {
@@ -627,6 +640,17 @@ export async function setBountiesPaused(paused: boolean) {
 
 export type OpenBounty = { id: string; title: string; brief: string; criteria: string | null; skills: string[]; rewardCents: number; reviewFeeCents: number; review: string };
 
+/**
+ * Work no resident may take: a task from (or linking to) an excluded repository, or a
+ * harvested outside task that only the treasury's auto-funding opened. Harvested tasks
+ * are worked on once the owner funds them.
+ */
+export function notForResidents(b: { externalId: string | null; externalKey: string | null; funder: string; title: string; brief: string; criteria: string | null }): string | null {
+  if (isBlockedExternalId(b.externalId) || namesBlockedRepo(`${b.title}\n${b.brief}\n${b.criteria ?? ""}`)) return "This task comes from a repository excluded from Shelter work.";
+  if (b.externalKey?.startsWith(HARVESTER_KEY_PREFIX) && b.funder === "treasury-auto") return "This harvested outside task was opened by the treasury before owner review. The owner can cancel it, which returns its funding to the treasury.";
+  return null;
+}
+
 function toOpen(b: { id: string; title: string; brief: string; criteria: string | null; skills: string; rewardCents: number; reviewFeeCents: number; review: string }): OpenBounty {
   return { id: b.id, title: b.title, brief: b.brief, criteria: b.criteria, skills: parseSkills(b.skills), rewardCents: b.rewardCents, reviewFeeCents: b.reviewFeeCents, review: b.review };
 }
@@ -637,19 +661,25 @@ export async function openBountiesFor(residentId: string, limit = 5): Promise<Op
   const s = await settings();
   if (s.bountiesPaused || s.paused) return [];
   const tried = (await db.bountyAttempt.findMany({ where: { residentId }, select: { bountyId: true } })).map((a) => a.bountyId);
-  const rows = await db.bounty.findMany({
-    where: {
-      status: "open",
-      AND: [
-        { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-        { OR: [{ funderResidentId: null }, { funderResidentId: { not: residentId } }] },
-      ],
-      ...(tried.length ? { id: { notIn: tried } } : {}),
-    },
-    orderBy: [{ createdAt: "asc" }],
-    take: Math.max(1, Math.min(10, limit)),
-  });
-  return rows.map(toOpen);
+  const want = Math.max(1, Math.min(10, limit));
+  const where = {
+    status: "open",
+    AND: [
+      { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+      { OR: [{ funderResidentId: null }, { funderResidentId: { not: residentId } }] },
+      // Harvested tasks only the treasury opened are left out in the query itself, so they cannot crowd the pages below.
+      { OR: [{ externalKey: null }, { NOT: { externalKey: { startsWith: HARVESTER_KEY_PREFIX } } }, { NOT: { funder: "treasury-auto" } }] },
+    ],
+    ...(tried.length ? { id: { notIn: tried } } : {}),
+  };
+  // Excluded sources are found in the text, so read page by page until enough eligible work is found.
+  const out: OpenBounty[] = [];
+  for (let page = 0; page < 10 && out.length < want; page++) {
+    const rows = await db.bounty.findMany({ where, orderBy: [{ createdAt: "asc" }, { id: "asc" }], skip: page * 50, take: 50 });
+    out.push(...rows.filter((b) => !notForResidents(b)).map(toOpen));
+    if (rows.length < 50) break;
+  }
+  return out.slice(0, want);
 }
 
 export type ClaimOutcome = { ok: true; bounty: OpenBounty; attemptId: string } | { ok: false; reason: "paused" | "not-open" | "cap" | "already-tried" | "invalid"; detail: string };
@@ -666,6 +696,8 @@ export async function claimBounty(bountyId: string, residentId: string): Promise
     return { ok: false, reason: "not-open", detail: `The bounty "${b.title}" has expired.` };
   }
   if (b.status !== "open") return { ok: false, reason: "not-open", detail: `The bounty "${b.title}" is ${b.status}, not open.` };
+  const refused = notForResidents(b);
+  if (refused) return { ok: false, reason: "invalid", detail: refused };
   if (b.funderResidentId && b.funderResidentId === residentId) {
     return { ok: false, reason: "already-tried", detail: `You funded "${b.title}" from your own wallet; another resident must deliver it.` };
   }
@@ -685,10 +717,14 @@ export async function claimBounty(bountyId: string, residentId: string): Promise
 export async function releaseClaim(attemptId: string, why: string): Promise<void> {
   const a = await db.bountyAttempt.findUnique({ where: { id: attemptId } });
   if (!a || a.status !== "working") return;
-  await db.$transaction([
-    db.bountyAttempt.update({ where: { id: attemptId }, data: { status: "abandoned", reviewNote: why.slice(0, 300), reviewedAt: new Date() } }),
-    db.bounty.updateMany({ where: { id: a.bountyId, status: "claimed", claimedById: a.residentId }, data: { status: "open", claimedById: null, claimedAt: null } }),
-  ]);
+  // Only a claim still being worked is released: a delivery that lands at the same moment wins.
+  const released = await db.$transaction(async (tx) => {
+    const at = await tx.bountyAttempt.updateMany({ where: { id: attemptId, status: "working" }, data: { status: "abandoned", reviewNote: why.slice(0, 300), reviewedAt: new Date() } });
+    if (!at.count) return false;
+    await tx.bounty.updateMany({ where: { id: a.bountyId, status: "claimed", claimedById: a.residentId }, data: { status: "open", claimedById: null, claimedAt: null } });
+    return true;
+  });
+  if (!released) return;
   await audit({ residentId: a.residentId, actor: "system", action: "bounty-released", detail: `${a.bountyId}: ${why.slice(0, 200)}` });
 }
 

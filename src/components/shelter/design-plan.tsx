@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { euro, prepareDesign } from "@/lib/design-plan";
+import { euro, prepareDesign, threeDjPromptUrl } from "@/lib/design-plan";
 import type { Guide } from "@/lib/brief-match";
 
 function Stage({ name, prompt, url }: { name: string; prompt: string; url: string }) {
@@ -31,7 +31,7 @@ export function DesignPlan({ guide, brief }: { guide: Guide; brief: string }) {
     <div className="grid gap-3 sm:grid-cols-2">
       <label>SketchMonkey (€)<input className={input} inputMode="decimal" placeholder="Unknown" value={sketch}
         onChange={e => { setSketch(e.target.value); approve(false); }} /></label>
-      <label>3D DJ (€)<input className={input} inputMode="decimal" placeholder="Unknown" value={cad}
+      <label>3DJ (€)<input className={input} inputMode="decimal" placeholder="Unknown" value={cad}
         onChange={e => { setCad(e.target.value); approve(false); }} /></label>
     </div>
     <p role="status" className="my-3 font-semibold">{total === null ? "Total unknown. Enter two nonnegative amounts with up to two decimals." : "Estimated total " + euro(total)}</p>
@@ -47,8 +47,8 @@ export function DesignPlan({ guide, brief }: { guide: Guide; brief: string }) {
       I reviewed the concept and estimated total{total !== null ? " of " + euro(total) : ""}. Prepare the CAD prompt only.
     </label>
     {approved && model && total !== null && <>
-      <h3 className="font-semibold">3. Attach your selected views in 3D DJ</h3>
-      <Stage name="3D DJ" prompt={model} url="https://www.3dj.app/" />
+      <h3 className="font-semibold">3. Attach your selected views in 3DJ</h3>
+      <Stage name="3DJ" prompt={model} url={threeDjPromptUrl(model)} />
     </>}
   </details>;
 }

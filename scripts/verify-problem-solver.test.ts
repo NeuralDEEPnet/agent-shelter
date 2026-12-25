@@ -75,3 +75,36 @@ test("queued solves are idempotent, private, and reserve each model call before 
   const denied = await getPrivateSolverSession(stranger, { sessionId });
   assert.equal(denied.ok, false);
 });
+
+test("a message without a conversation id starts a new chat, and only the person's own sources are read", async () => {
+  const first = await getPrivateSolverSession(owner);
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  const prepared = await prepareProblemSolve(owner, { message: "Summarize https://docs.example.org/guide for our team." });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  if (!prepared.ok || !prepared.data.runId) return;
+  assert.notEqual(prepared.data.sessionId, first.data.sessionId, "New chat must not reopen the latest conversation");
+  assert.equal(prepared.data.messages.length, 1);
+  claimIds.push(`solver-run:${prepared.data.runId}`);
+  let seen: { sourceUrls?: string[]; fetchableUrls?: string[] } = {};
+  await processProblemSolve({ userId: owner, sessionId: prepared.data.sessionId, runId: prepared.data.runId }, { loop: async (input) => {
+    seen = { sourceUrls: input.sourceUrls, fetchableUrls: input.fetchableUrls };
+    return { answer: "The guide covers setup, limits and support.", steps: [], citations: [], model: "offline-proof", totalDurationMs: 1, verification: { ok: true, unmet: [] } };
+  } });
+  assert.deepEqual(seen.sourceUrls, ["https://docs.example.org/guide"]);
+  assert.deepEqual(seen.fetchableUrls, ["https://docs.example.org/guide"]);
+});
+
+test("a refused new chat leaves no empty conversation behind", async () => {
+  const prepared = await prepareProblemSolve(owner, { message: "Draft a short agenda for Friday's review." });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  if (!prepared.ok || !prepared.data.runId) return;
+  claimIds.push(`solver-run:${prepared.data.runId}`);
+  const before = await db.auditEvent.count({ where: { actor: actor(owner) } });
+  // While that solve is queued, every further new chat is refused, and none may write a row.
+  for (let i = 0; i < 3; i++) {
+    const refused = await prepareProblemSolve(owner, { message: `Another question ${i}` });
+    assert.equal(refused.ok, false);
+  }
+  assert.equal(await db.auditEvent.count({ where: { actor: actor(owner) } }), before);
+});

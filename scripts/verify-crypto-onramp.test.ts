@@ -264,12 +264,26 @@ test("webhook order: a late earlier status never undoes a terminal one; outcomes
   assert.equal(row.status, "fulfillment_complete");
   assert.ok(row.finishedAt);
 
-  // Opened outside both daily (24h) and Monday weekly (7d) windows, finished now: counts as delivered, not as opened.
-  await db.onrampSession.update({ where: { id: created.sessionId }, data: { createdAt: new Date(Date.now() - 8 * 86_400_000) } });
+  // Opened two days before the digest, finished an hour before it. A daily digest counts it as
+  // delivered, not as opened; Monday's weekly digest looks back seven days and counts both.
+  // Fixed instants (noon UTC, the same weekday in Malta) keep the result the same whatever
+  // day the suite runs on.
   const alerts = await import("../src/api/services/alerts");
-  const preview = await alerts.previewOwnerSummaryDigest();
-  assert.equal(preview.counts.onrampOpened, 0);
-  assert.equal(preview.counts.onrampCompleted, 1);
+  const digestAt = async (now: Date) => {
+    await db.onrampSession.update({
+      where: { id: created.sessionId },
+      data: { createdAt: new Date(now.getTime() - 2 * 86_400_000), finishedAt: new Date(now.getTime() - 3_600_000) },
+    });
+    return alerts.previewOwnerSummaryDigest(now);
+  };
+  const daily = await digestAt(new Date("2026-12-16T12:00:00Z")); // a Wednesday
+  assert.equal(daily.mode, "daily");
+  assert.equal(daily.counts.onrampOpened, 0);
+  assert.equal(daily.counts.onrampCompleted, 1);
+  const weekly = await digestAt(new Date("2026-12-21T12:00:00Z")); // a Monday
+  assert.equal(weekly.mode, "weekly");
+  assert.equal(weekly.counts.onrampOpened, 1, "the weekly digest counts an opening from two days back");
+  assert.equal(weekly.counts.onrampCompleted, 1);
 });
 
 test("parallel requests can't beat the caps; a failed Stripe call releases its reserved slot", async () => {

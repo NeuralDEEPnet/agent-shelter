@@ -1,3 +1,4 @@
+import { canonicalOrigin } from "../../lib/canonical-origin";
 import { industries, industryBySlug } from "@/lib/industries";
 import { PRIVACY_POLICY, renderPrivacyFragmentHtml } from "@/lib/privacy";
 import { SUPPORT_INFO, TERMS_OF_SERVICE, renderLegalFragmentHtml, type LegalDocument } from "@/lib/legal";
@@ -895,7 +896,7 @@ export async function prerender(inputPath: string): Promise<Prerender> {
   const hit = cache.get(path);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
 
-  const origin = servingOrigin();
+  const origin = canonicalOrigin(servingOrigin());
   const parts = path.split("/").filter(Boolean);
   let out: Prerender;
   if (parts.length === 0) out = await renderHome(origin);

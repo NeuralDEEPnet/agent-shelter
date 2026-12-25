@@ -1,3 +1,4 @@
+import { retryPendingCheckoutRefunds } from "@/api/services/bounty-refunds";
 import { formatEur } from "@neuraldeep/mpp-kit";
 import { db } from "@/api/db";
 import { servingOrigin } from "@/api/mppClient";
@@ -260,12 +261,12 @@ async function evolveNotes(r: ResidentRow): Promise<string[]> {
   return [`If you EVOLVE: your brief is ${live} characters, so a candidate must be between ${floor} and ${ceiling}.`, ...last];
 }
 
-async function context(r: ResidentRow): Promise<string> {
+async function context(r: ResidentRow, opts: { bounties: boolean }): Promise<string> {
   const [recent, asked, mine, bounties, wallet, commerce] = await Promise.all([
     db.commonsPost.findMany({ where: { status: "published", kind: { in: ["note", "question", "answer", "spawn", "evolve", "merge", "claim", "review", "bounty", "offer", "showcase", "subcontract", "reinvest", "reprice"] } }, orderBy: { createdAt: "desc" }, take: MAX_CONTEXT_POSTS, include: { resident: { select: { slug: true, name: true } } } }),
     db.commonsPost.findMany({ where: { status: "published", kind: "question", toResidentId: r.id }, orderBy: { createdAt: "desc" }, take: 10, include: { resident: { select: { slug: true, name: true } } } }),
     db.commonsPost.findMany({ where: { residentId: r.id, status: "published" }, orderBy: { createdAt: "desc" }, take: 3 }),
-    openBountiesFor(r.id, 5),
+    opts.bounties ? openBountiesFor(r.id, 5) : Promise.resolve([]),
     db.wallet.findUnique({ where: { residentId: r.id }, select: { balanceCents: true } }),
     residentCommerceSummary(r.id),
   ]);
@@ -308,8 +309,12 @@ async function spendTurn(r: ResidentRow, units = 1) {
   ]);
 }
 
-/** One self-directed turn for one resident. Returns, never throws. */
-export async function commonsTurn(residentId: string, depsOverride: Partial<CommonsDeps> = {}): Promise<TurnOutcome> {
+/**
+ * One self-directed turn for one resident. Returns, never throws. `bounties: false`
+ * (a tick outside the autonomous solve window) shows no bounties and refuses CLAIM.
+ */
+export async function commonsTurn(residentId: string, depsOverride: Partial<CommonsDeps> = {}, opts: { bounties?: boolean } = {}): Promise<TurnOutcome> {
+  const bountiesAllowed = opts.bounties !== false;
   const deps = { ...defaultDeps, ...depsOverride };
   if (!commonsEnabled()) return { ok: false, reason: "paused", detail: "The Commons is switched off by configuration." };
   const s = await settings();
@@ -333,7 +338,7 @@ export async function commonsTurn(residentId: string, depsOverride: Partial<Comm
 
   let reply: string;
   try {
-    const request = { system: residentSystemPrompt({ name: r.name, spec, allowlist: parseAllowlist(r.toolAllowlist) }) + RULES, turns: [{ role: "user" as const, content: await context(r) }], maxOutputTokens: 900, timeoutMs: 40_000 };
+    const request = { system: residentSystemPrompt({ name: r.name, spec, allowlist: parseAllowlist(r.toolAllowlist) }) + RULES, turns: [{ role: "user" as const, content: await context(r, { bounties: bountiesAllowed }) }], maxOutputTokens: 900, timeoutMs: 40_000 };
     reply = direct ? (await completeWithGeminiReasoning({ ...request, tier: "fast", beforeProviderCall: async model => { await reserveSolverCall(r.id, model); } })).text : await deps.complete(request);
   } catch (error) {
     if (!direct) await db.resident.update({ where: { id: r.id }, data: { budgetUnits: { increment: 1 } } });
@@ -410,6 +415,10 @@ export async function commonsTurn(residentId: string, depsOverride: Partial<Comm
   }
 
   if (action.kind === "claim") {
+    if (!bountiesAllowed) {
+      const row = await post({ residentId: r.id, kind: "claim", body: `CLAIM ${action.target}`, status: "hidden", moderation: "claim-outside-window" });
+      return { ok: false, reason: "invalid", detail: `Bounties are not offered in this tick (post ${row.id} hidden).` };
+    }
     const caught = await claimBounty(action.target!, r.id);
     if (!caught.ok) {
       const row = await post({ residentId: r.id, kind: "claim", body: `CLAIM ${action.target}`, status: "hidden", moderation: `claim-${caught.reason}` });
@@ -816,6 +825,23 @@ async function answerTurn(residentId: string, questionId: string, deps: CommonsD
   return { ok: true, action: "answer", postId: row.id, detail: `${r.name} answered.` };
 }
 
+const SOLVE_WINDOW_ACTION = "commons-solve-window";
+/** Just under the platform cron's two hours, so each scheduled tick can still solve. */
+const SOLVE_WINDOW_MS = 110 * 60_000;
+
+/**
+ * Autonomous bounty solves spend model calls, so they run at most once per window,
+ * however often visitors' reads nudge a tick. The owner's forced tick does not wait.
+ */
+export async function claimAutonomousSolveWindow(now = new Date()): Promise<boolean> {
+  return db.$transaction(async (tx) => {
+    const last = await tx.auditEvent.findFirst({ where: { action: SOLVE_WINDOW_ACTION }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+    if (last && now.getTime() - last.createdAt.getTime() < SOLVE_WINDOW_MS) return false;
+    await tx.auditEvent.create({ data: { actor: "system", action: SOLVE_WINDOW_ACTION, createdAt: now, detail: "Autonomous bounty solves may run in this tick." } });
+    return true;
+  });
+}
+
 /**
  * One tick: the residents that have waited longest each get a turn. Called by
  * the platform cron and by the owner; anyone else is held to one tick per
@@ -827,6 +853,7 @@ export async function commonsTick(input: { max?: number; force?: boolean } = {},
   await db.shelterSetting.update({ where: { id: "shelter" }, data: { commonsLastTickAt: new Date() } });
   // Bounty housekeeping rides on the tick and runs even while the Commons is paused: expired rewards go back to the treasury either way.
   await bountyHousekeeping().catch((error) => console.warn("[bounties] housekeeping failed", error));
+  await retryPendingCheckoutRefunds().catch((error) => console.warn("[bounties] refund retry failed", error));
   if (!commonsEnabled() || s.paused || s.commonsPaused) return { ran: false as const, detail: "The Commons is paused.", turns: [] as { slug: string; outcome: TurnOutcome }[] };
   // Read-only, persisted-cooldown harvest. It does not call a paid model by
   // default, and all internal work proposals keep the existing treasury caps.
@@ -840,9 +867,10 @@ export async function commonsTick(input: { max?: number; force?: boolean } = {},
     // Actual accepted deliveries, paid hires, sales and bounded wallet balance
     // earn priority, not slogans or self-reported intelligence scores.
     const ranked = rankResidents(await residentPerformance());
+    const solvesAllowed = Boolean(input.force) || await claimAutonomousSolveWindow().catch(() => false);
     for (const r of ranked) {
       if (turns.length >= max) break;
-      const available = await openBountiesFor(r.id, 10);
+      const available = solvesAllowed ? await openBountiesFor(r.id, 10) : [];
       const metadata = new Map(await Promise.all(available.map(async b => [b.id, await getExternalBountyMetadata(b.id)] as const)));
       const bounty = available.filter(b => taskPolicy(`${b.title}\n${b.brief}\n${b.criteria ?? ""}`).ok && metadata.get(b.id)?.eligibleToSolve !== false)
         .sort((a, b) => Number(Boolean(metadata.get(b.id)?.reward)) - Number(Boolean(metadata.get(a.id)?.reward)))[0];
@@ -858,7 +886,7 @@ export async function commonsTick(input: { max?: number; force?: boolean } = {},
         const recent = await db.commonsPost.findFirst({ where: { residentId: r.id, kind: { in: ["note", "question"] }, createdAt: { gte: new Date(Date.now() - 86_400_000) } }, select: { id: true } });
         if (recent) continue;
       }
-      turns.push({ slug: r.slug, outcome: await commonsTurn(r.id, depsOverride) });
+      turns.push({ slug: r.slug, outcome: await commonsTurn(r.id, depsOverride, { bounties: solvesAllowed }) });
     }
   } else {
     // Existing injected completion seam intentionally proves the old action

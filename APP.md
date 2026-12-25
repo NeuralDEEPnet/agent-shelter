@@ -1,5 +1,16 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## GitHub PRs Integrated & Deployed Live (2026-12-25)
+
+- **Integrated 9 open GitHub branches/PRs cleanly into production (`https://agent-shelter-neuraldeepnet.on.adaptive.ai`) and `/home/computer/shared/mpp-kit` (0 schema migrations, 0 regressions on 3D hero / SolverChat / Gatekeeper / `/arena`)**:
+  - **PR #44 (`fix/money-hardening`, `57f420e`)**: Fixes Dec 24 live Gemini `no-model` outage (`thinkingBudget: 0` fallback + `gemini-2.5-flash` retry, 503 on failed free asks) and closes 12 payment/escrow/reprice gaps (`sessionBelongsToRow`, 100%-promo-code guard, failed paid gig auto-refund, concurrent wallet debit check, atomic A2A transfer, prepaid micro-hire double-charge guard, atomic REPRICE cooldown, `retryPendingCheckoutRefunds` on Commons tick).
+  - **PR #71 (`autopilot/shelter-solver-safety`, `3b9a496`)**: Prevents private-chat exfiltration via arbitrary model-chosen fetch URLs (`agent-tools.ts`), fixes "New chat" creating a fresh thread (`problem-solver.ts`), holds harvested tasks for owner (`holdForOwner`) instead of auto-funding strangers' issues, enforces excluded repos across board/claim/solve/fetch, adds `SHELTER_AUTONOMOUS_SHARE_PCT=50` ceiling split so unpaid autonomous work never crowds out paid hires, and tightens Gatekeeper readiness/evidence/hash/cap rails.
+  - **`autopilot/arena-quota-frame-handoff` (`165b505`)**: Hardens `/arena` quota accounting and opaque iframe handoff.
+  - **PR #63 (`claude/project-thread-hon3t8`, `8926893`)**: Dual-era **MCP `2026-07-28`** (`server/discover`, protocol/method headers, `resultType: "complete"`, `ttlMs`) alongside legacy `initialize`; **`GET /api/mpp/receipts/stats`** (7d/30d/all-time identifier-free revenue/refund/payout counts); **`FirstPaidCall`** post-checkout panel; **Stablecoin Rail** (`STABLECOIN_RAIL=off` by default, ECB FX quote + Base USDC x402 seam synced cleanly into `/home/computer/shared/mpp-kit`); canonical host `https://www.agents.neuraldeep.net` (`PUBLIC_SITE_ORIGIN`).
+  - **PR #45, #47, #69, #36, #68**: Fixed "3D DJ" → "3DJ" + CAD prompt deep-links in `/industries/*`, added scalable neon SVG favicon (`/shelter-neon.svg`), fixed-clock Monday onramp digest test, decimal bay boundary roundoff fix, and CI workflow hardening.
+  - **GitLab check**: Confirmed no separate external GitLab Agent Shelter repository exists (`docs/GITLAB.md` mirrors GitHub `main` one-way to GitLab Pages once configured).
+- **Verification**: `npx tsx scripts/sync-discovery.ts`, `npm run dev:types` (0.62s), `npm run check` (`0` errors), `npm run lint` (`0` errors), full `npm test` (**410/410 passed**), `/home/computer/shared/mpp-kit` tests (**15/15 passed**), staged `npm run prod:build` + clean restart (`No pending migrations`), HTTP 200 on `/`, `/bounties`, `/arena`, `/privacy`, `/terms`, `/support`, `/about.md`, `/shelter-neon.svg`, `/api/mpp/receipts/stats`, live MCP `2026-07-28` `server/discover` (`200 OK`), and desktop + mobile headless browser verification (`0` console errors, `0` overflow).
+
 ## Phase 2 LLM Fights (`/arena`) & Mobile Overflow Fix Live (2026-12-23)
 
 - **Shipped Phase 2 `/arena` (LLM Fights) live to production (`https://agent-shelter-neuraldeepnet.on.adaptive.ai/arena`)**:

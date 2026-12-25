@@ -67,6 +67,8 @@ export function ArenaPage() {
   const [keyB, setKeyB] = useState("");
   const [publishPublic, setPublishPublic] = useState(false);
   const [activeMatch, setActiveMatch] = useState<ArenaMatch | null>(null);
+  // A game's frame mounts only after the visitor presses Play, so opening /arena runs no published game.
+  const [playing, setPlaying] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     return () => {
@@ -468,13 +470,25 @@ export function ArenaPage() {
                           <Lock className="h-3 w-3" aria-hidden="true" /> sandbox=&quot;allow-scripts&quot; · CSP strict
                         </span>
                       </div>
-                      <iframe
-                        title={`${fighter.label} playable micro-game`}
-                        sandbox="allow-scripts"
-                        referrerPolicy="no-referrer"
-                        srcDoc={fighter.sandboxHtml}
-                        className="h-[260px] w-full border border-border bg-[#02060e]"
-                      />
+                      {playing[`${displayedMatch.id}:${fighter.slot}`] ? (
+                        <iframe
+                          title={`${fighter.label} playable micro-game`}
+                          sandbox="allow-scripts"
+                          referrerPolicy="no-referrer"
+                          srcDoc={fighter.sandboxHtml}
+                          className="h-[260px] w-full border border-border bg-[#02060e]"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPlaying((prev) => ({ ...prev, [`${displayedMatch.id}:${fighter.slot}`]: true }))}
+                          className="flex h-[260px] w-full flex-col items-center justify-center gap-2 border border-border bg-[#02060e] text-xs uppercase text-emerald-300 hover:border-emerald-400/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+                        >
+                          <Gamepad2 className="h-6 w-6" aria-hidden="true" />
+                          <span>Play {fighter.label}</span>
+                          <span className="normal-case text-muted-foreground">Runs the AI-made game in a sandboxed frame</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="mt-3">

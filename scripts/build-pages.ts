@@ -17,11 +17,13 @@
  * between mirrored pages are made relative (GitLab project pages live under /<project>/); every
  * other root link goes to the live site. Nothing here makes a network call.
  */
+import { CANONICAL_ORIGIN } from "../src/lib/canonical-origin";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const LIVE_ORIGIN = "https://agent-shelter-neuraldeepnet.on.adaptive.ai";
+/** The mirror points at the canonical public host, which serves the same app and API. */
+export const LIVE_ORIGIN = CANONICAL_ORIGIN;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 

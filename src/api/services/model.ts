@@ -12,6 +12,8 @@ export const CHEAP_MODEL_ID = EVAL_ROUTE.model;
 export const DIRECT_GEMINI_MODEL_ID =
   EVAL_ROUTE.chain.find((id) => id.startsWith("google/"))?.slice("google/".length) ??
   "gemini-2.5-flash";
+/** Tried when the routed model refuses or fails. */
+export const LAST_RESORT_GEMINI_MODEL = "gemini-2.5-flash";
 export const GEMINI_FAST_CHAIN = ["gemini-3.8-flash", DIRECT_GEMINI_MODEL_ID, "gemini-2.5-flash"].filter(
   (v, i, arr) => Boolean(v) && arr.indexOf(v) === i,
 );
@@ -140,6 +142,64 @@ function stripJsonFences(raw: string): string {
 export type ChatTurn = { role: "user" | "assistant"; content: string };
 
 /**
+ * One text request to Gemini that survives the provider changing under us.
+ *
+ * The routed model id is not ours to pin, and models differ in what they accept: one that refuses
+ * `thinkingBudget: 0` answers every request with 400 INVALID_ARGUMENT, which once silenced every resident
+ * at the same time. So: the routed model as we want it, the same model with its own thinking defaults (and
+ * room for them in the token cap), then the last model known to accept the request. A bad key (401/403)
+ * is final; everything runs under one deadline.
+ */
+async function requestGeminiText(input: {
+  key: string;
+  system: string;
+  turns: ChatTurn[];
+  maxOutputTokens: number;
+  temperature: number;
+  timeoutMs: number;
+  responseMimeType?: "application/json";
+  doFetch: typeof fetch;
+}): Promise<{ ok: true; rawBody: string } | { ok: false; status: number; rawBody: string }> {
+  const attempts = [
+    { model: DIRECT_GEMINI_MODEL_ID, thinking: false },
+    { model: DIRECT_GEMINI_MODEL_ID, thinking: true },
+    ...(DIRECT_GEMINI_MODEL_ID === LAST_RESORT_GEMINI_MODEL ? [] : [{ model: LAST_RESORT_GEMINI_MODEL, thinking: false }]),
+  ];
+  const signal = AbortSignal.timeout(input.timeoutMs);
+  let failure: { ok: false; status: number; rawBody: string } | null = null;
+  for (const attempt of attempts) {
+    // Asking the same model again only helps when it refused the request itself.
+    if (attempt.thinking && failure?.status !== 400) continue;
+    let res: Response;
+    try {
+      res = await input.doFetch(`https://generativelanguage.googleapis.com/v1beta/models/${attempt.model}:generateContent`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": input.key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: input.system }] },
+          contents: input.turns.map((t) => ({ role: t.role === "assistant" ? "model" : "user", parts: [{ text: t.content }] })),
+          generationConfig: {
+            temperature: input.temperature,
+            maxOutputTokens: input.maxOutputTokens + (attempt.thinking ? 1_024 : 0),
+            ...(attempt.thinking ? {} : { thinkingConfig: { thinkingBudget: 0 } }),
+            ...(input.responseMimeType ? { responseMimeType: input.responseMimeType } : {}),
+          },
+        }),
+        signal,
+      });
+    } catch (err) {
+      if (failure) return failure;
+      throw err;
+    }
+    const rawBody = await res.text().catch(() => "");
+    if (res.ok) return { ok: true, rawBody };
+    failure = { ok: false, status: res.status, rawBody };
+    if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|api key not valid/i.test(rawBody)) break;
+  }
+  return failure!;
+}
+
+/**
  * Direct completion on the server's Google AI Studio key (`GEMINI_API_KEY`, 0 platform credits).
  * Scrubs the server key from every error and output.
  */
@@ -155,38 +215,24 @@ export async function completeWithServerGemini(input: {
 }): Promise<string> {
   const key = input.apiKey.trim();
   const doFetch = input.fetchImpl ?? fetch;
-  let res: Response;
+  let res: Awaited<ReturnType<typeof requestGeminiText>>;
   try {
-    res = await doFetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${DIRECT_GEMINI_MODEL_ID}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": key,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: input.system }] },
-          contents: input.turns.map((t) => ({
-            role: t.role === "assistant" ? "model" : "user",
-            parts: [{ text: t.content }],
-          })),
-          generationConfig: {
-            temperature: input.temperature ?? 0.4,
-            maxOutputTokens: input.maxOutputTokens ?? 500,
-            thinkingConfig: { thinkingBudget: 0 },
-            ...(input.responseMimeType ? { responseMimeType: input.responseMimeType } : {}),
-          },
-        }),
-        signal: AbortSignal.timeout(input.timeoutMs ?? 30_000),
-      },
-    );
+    res = await requestGeminiText({
+      key,
+      system: input.system,
+      turns: input.turns,
+      maxOutputTokens: input.maxOutputTokens ?? 500,
+      temperature: input.temperature ?? 0.4,
+      timeoutMs: input.timeoutMs ?? 30_000,
+      responseMimeType: input.responseMimeType,
+      doFetch,
+    });
   } catch (err) {
     const safe = scrubKey(err instanceof Error ? err.message : String(err), key);
     throw describeModelFailure(new Error(safe));
   }
 
-  const rawBody = await res.text().catch(() => "");
+  const rawBody = res.rawBody;
   if (!res.ok) {
     const safe = scrubKey(rawBody || `HTTP ${res.status}`, key).slice(0, 500);
     const wrapped = Object.assign(new Error(safe), { statusCode: res.status });
@@ -220,31 +266,17 @@ export async function completeTextWithByoGemini(input: {
     throw describeByoGeminiFailure(401, "Malformed X-Gemini-Api-Key header", key);
   }
   const doFetch = input.fetchImpl ?? fetch;
-  let res: Response;
+  let res: Awaited<ReturnType<typeof requestGeminiText>>;
   try {
-    res = await doFetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${DIRECT_GEMINI_MODEL_ID}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": key,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: input.system }] },
-          contents: input.turns.map((t) => ({
-            role: t.role === "assistant" ? "model" : "user",
-            parts: [{ text: t.content }],
-          })),
-          generationConfig: {
-            temperature: 0.4,
-            maxOutputTokens: input.maxOutputTokens ?? 500,
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-        }),
-        signal: AbortSignal.timeout(input.timeoutMs ?? 25_000),
-      },
-    );
+    res = await requestGeminiText({
+      key,
+      system: input.system,
+      turns: input.turns,
+      maxOutputTokens: input.maxOutputTokens ?? 500,
+      temperature: 0.4,
+      timeoutMs: input.timeoutMs ?? 25_000,
+      doFetch,
+    });
   } catch (err) {
     throw describeByoGeminiFailure(
       undefined,
@@ -253,7 +285,7 @@ export async function completeTextWithByoGemini(input: {
     );
   }
 
-  const rawBody = await res.text().catch(() => "");
+  const rawBody = res.rawBody;
   if (!res.ok) {
     throw describeByoGeminiFailure(res.status, rawBody || `HTTP ${res.status}`, key);
   }

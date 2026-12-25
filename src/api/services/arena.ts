@@ -193,7 +193,16 @@ export type ArenaStore = {
   updateMatchPublished(matchId: string, ownerUserId: string, published: boolean): Promise<ArenaMatchRecord | null>;
   listVotes(matchId: string): Promise<{ userId: string; choice: "A" | "B" }[]>;
   saveVote(matchId: string, userId: string, choice: "A" | "B"): Promise<{ ok: boolean; duplicate?: boolean }>;
-  countUserRunsToday(userId: string, utcDay: string): Promise<number>;
+  /**
+   * Atomically claim one of the user's free duel slots for the UTC day, BEFORE any model call.
+   * Slot ids are unique, so concurrent requests can never take the same slot. A failed duel keeps its slot.
+   */
+  claimFreeDuelSlot(userId: string, utcDay: string, maxSlots: number): Promise<boolean>;
+  /**
+   * Book compute units BEFORE every attempt on the server's Gemini key (fallbacks included), in one
+   * transaction: shelter pause switch, the free-work share of the global daily ceiling, and the arena's own cap.
+   */
+  reserveArenaUnits(utcDay: string, units: number): Promise<{ ok: true } | { ok: false; reason: string }>;
 };
 
 export type ArenaProviderCaller = (args: {
@@ -203,10 +212,24 @@ export type ArenaProviderCaller = (args: {
   prompt: string;
   maxOutputTokens: number;
   timeoutMs: number;
+  /** Required for Shelter-free (server key) fighters: books units before EACH attempt, the Flash fallback included. */
+  beforeAttempt?: (modelId: string) => Promise<{ ok: true } | { ok: false; reason: string }>;
 }) => Promise<{ ok: true; text: string; modelUsed: string } | { ok: false; error: string }>;
 
 const MATCH_ACTION = "arena-match-v1";
 const VOTE_ACTION = "arena-vote-v1";
+const FREE_SLOT_ACTION = "arena-free-slot-v1";
+/** DailyUsage row that carries the arena's server-key units (no Resident has this id). */
+export const ARENA_USAGE_ID = "arena";
+/** Free work stops at 75 % of SHELTER_GLOBAL_DAILY_UNITS, like the free ask door (machine.ts freeHeadroomLeft). */
+const FREE_WORK_SHARE = 0.75;
+/** The arena's own share of SHELTER_GLOBAL_DAILY_UNITS (100 units at the default 400). Owner's call. */
+const ARENA_SHARE = 0.25;
+
+/** Same unit weights as reserveSolverCall: Neon/Pro 3 units, Flash 1. */
+export function arenaUnitsFor(modelId: string): number {
+  return /pro|neon|argon/i.test(modelId) ? 3 : 1;
+}
 const MAX_PROMPT_CHARS = 800;
 const MAX_GAME_HTML_BYTES = 32_768;
 const MAX_FREE_RUNS_PER_USER_PER_DAY = 6;
@@ -220,7 +243,7 @@ const OPAQUE_CSP =
 /** Disallowed network, storage, parent-frame, or external-script patterns inside micro-game HTML. */
 const FORBIDDEN_SANDBOX_PATTERNS: { label: string; re: RegExp }[] = [
   { label: "external script src", re: /<script\b[^>]*\bsrc\s*=/i },
-  { label: "external link/stylesheet", re: /<link\b[^>]*\bhref\s*=\s*['"]?https?:/i },
+  { label: "link element", re: /<link\b/i },
   { label: "external image/media URL", re: /\bsrc\s*=\s*['"]?https?:\/\//i },
   { label: "fetch network call", re: /\bfetch\s*\(/i },
   { label: "XMLHttpRequest", re: /\bXMLHttpRequest\b/i },
@@ -248,7 +271,23 @@ export function extractHtmlFromOutput(raw: string): string | null {
 }
 
 /**
- * Fail-closed static check + strict CSP injection for playable HTML5 micro-games.
+ * Fixed wrapper document: the CSP tag is its FIRST element and the game runs in a nested
+ * `sandbox="allow-scripts"` srcdoc frame, which inherits this policy. Navigations of the game frame
+ * (meta refresh, location changes, links) are checked against the wrapper's `frame-src 'none'`, so they
+ * fail, and the wrapper itself holds no game code that could navigate it. WebRTC and prerender hints are
+ * not covered by any CSP; `<link` is rejected by the static check, WebRTC stays a known gap.
+ */
+export function wrapArenaGameDocument(gameHtml: string): string {
+  const srcdoc = gameHtml
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${OPAQUE_CSP}"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#02060e;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="Arena micro-game" srcdoc="${srcdoc}"></iframe></body></html>`;
+}
+
+/**
+ * Fail-closed static check for playable HTML5 micro-games, then the fixed CSP wrapper.
  * Never executes code on the server; only prepares opaque iframe srcDoc.
  */
 export function sanitizeArenaMicroGameHtml(rawOutput: string): { ok: true; html: string } | { ok: false; reason: string } {
@@ -262,14 +301,10 @@ export function sanitizeArenaMicroGameHtml(rawOutput: string): { ok: true; html:
       return { ok: false, reason: `Blocked unsafe pattern in sandboxed micro-game: ${rule.label}.` };
     }
   }
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${OPAQUE_CSP}">`;
-  const hasHtml = /<html\b/i.test(extracted);
-  const wrapped = hasHtml
-    ? /<head\b[^>]*>/i.test(extracted)
-      ? extracted.replace(/<head\b[^>]*>/i, (m) => `${m}\n${cspMeta}`)
-      : extracted.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${cspMeta}</head>`)
-    : `<!doctype html><html><head><meta charset="utf-8">${cspMeta}</head><body style="margin:0;background:#040a13;color:#eff5f9;overflow:hidden">${extracted}</body></html>`;
-  return { ok: true, html: wrapped };
+  const game = /<html\b/i.test(extracted)
+    ? extracted
+    : `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#040a13;color:#eff5f9;overflow:hidden">${extracted}</body></html>`;
+  return { ok: true, html: wrapArenaGameDocument(game) };
 }
 
 /** Deterministic offline rubric score (0-100) so matches always have an honest baseline verdict. */
@@ -299,7 +334,11 @@ export function scoreArenaOutput(mode: ArenaMode, output: string, sandboxSafe: b
   return Math.min(100, score);
 }
 
-/** Standard ELO calculation (K=24, base 1200) over all persisted non-showcase matches. */
+/**
+ * Standard ELO calculation (K=24, base 1200) over published, non-showcase matches in which both fighters
+ * answered. Private matches never move the public board, and a fighter that failed (bad key, refused
+ * booking) is not counted as a loss.
+ */
 export function computeArenaLeaderboard(matches: ArenaMatchRecord[]): ArenaLeaderboardRow[] {
   const table = new Map<string, ArenaLeaderboardRow>();
   const ensure = (f: ArenaFighterOutput): ArenaLeaderboardRow => {
@@ -319,7 +358,9 @@ export function computeArenaLeaderboard(matches: ArenaMatchRecord[]): ArenaLeade
     table.set(f.fighterKey, row);
     return row;
   };
-  const chronological = [...matches].filter((m) => !m.showcase).reverse();
+  const chronological = [...matches]
+    .filter((m) => !m.showcase && m.published && m.fighterA.ok && m.fighterB.ok)
+    .reverse();
   for (const m of chronological) {
     const a = ensure(m.fighterA);
     const b = ensure(m.fighterB);
@@ -365,7 +406,7 @@ export function buildShowcaseMatch(): Omit<ArenaMatchRecord, "ownerUserId"> {
       label: "Showcase · Neon Dodge (Opaque Sandbox)",
       ok: true,
       output: SHOWCASE_GAME_A,
-      sandboxHtml: SHOWCASE_GAME_A,
+      sandboxHtml: wrapArenaGameDocument(SHOWCASE_GAME_A),
       sandboxSafe: true,
       sandboxReason: null,
       rubricScore: 100,
@@ -381,7 +422,7 @@ export function buildShowcaseMatch(): Omit<ArenaMatchRecord, "ownerUserId"> {
       label: "Showcase · Cyber Pong (Opaque Sandbox)",
       ok: true,
       output: SHOWCASE_GAME_B,
-      sandboxHtml: SHOWCASE_GAME_B,
+      sandboxHtml: wrapArenaGameDocument(SHOWCASE_GAME_B),
       sandboxSafe: true,
       sandboxReason: null,
       rubricScore: 96,
@@ -452,18 +493,52 @@ export async function defaultArenaStore(): Promise<ArenaStore> {
       await db.auditEvent.create({ data: { id, actor: userId, action: VOTE_ACTION, detail: choice } });
       return { ok: true };
     },
-    async countUserRunsToday(userId, utcDay) {
-      const start = new Date(`${utcDay}T00:00:00.000Z`);
-      const end = new Date(start.getTime() + 86_400_000);
-      return db.auditEvent.count({
-        where: { action: MATCH_ACTION, actor: userId, createdAt: { gte: start, lt: end } },
+    async claimFreeDuelSlot(userId, utcDay, maxSlots) {
+      const who = createHash("sha256").update(userId).digest("hex").slice(0, 20);
+      for (let slot = 0; slot < maxSlots; slot += 1) {
+        try {
+          await db.auditEvent.create({
+            data: { id: `arena_q_${utcDay}:${who}:${slot}`, actor: userId, action: FREE_SLOT_ACTION, detail: String(slot) },
+          });
+          return true;
+        } catch (error) {
+          if ((error as { code?: string }).code === "P2002") continue;
+          throw error;
+        }
+      }
+      return false;
+    },
+    async reserveArenaUnits(utcDay, units) {
+      const { env } = await import("@/lib/env");
+      const freeCeiling = Math.floor(env.SHELTER_GLOBAL_DAILY_UNITS * FREE_WORK_SHARE);
+      const arenaCeiling = Math.floor(env.SHELTER_GLOBAL_DAILY_UNITS * ARENA_SHARE);
+      // Refusals RETURN from the callback so the transaction commits. Throwing would roll back, and on the
+      // single shared better-sqlite3 connection that also drops unrelated queries interleaved meanwhile.
+      const refusal = await db.$transaction(async (tx): Promise<string | null> => {
+        const setting = await tx.shelterSetting.findUnique({ where: { id: "shelter" } });
+        if (setting?.paused) return "The shelter is paused. Nothing was charged.";
+        const total = await tx.dailyUsage.aggregate({ where: { day: utcDay }, _sum: { unitsSpent: true } });
+        if ((total._sum.unitsSpent ?? 0) + units > freeCeiling) {
+          return "Today's free shelter compute is used. Try again tomorrow or use BYOP keys.";
+        }
+        await tx.dailyUsage.upsert({
+          where: { day_residentId: { day: utcDay, residentId: ARENA_USAGE_ID } },
+          create: { day: utcDay, residentId: ARENA_USAGE_ID },
+          update: {},
+        });
+        const booked = await tx.dailyUsage.updateMany({
+          where: { day: utcDay, residentId: ARENA_USAGE_ID, unitsSpent: { lte: arenaCeiling - units } },
+          data: { calls: { increment: 1 }, unitsSpent: { increment: units } },
+        });
+        return booked.count ? null : "Today's free arena compute is used. Try again tomorrow or use BYOP keys.";
       });
+      return refusal ? { ok: false, reason: refusal } : { ok: true };
     },
   };
 }
 
 /** Direct HTTPS provider caller for Shelter-free Gemini & BYOP keys. Never uses platform credits. */
-export const defaultArenaCaller: ArenaProviderCaller = async ({ spec, apiKey, system, prompt, maxOutputTokens, timeoutMs }) => {
+export const defaultArenaCaller: ArenaProviderCaller = async ({ spec, apiKey, system, prompt, maxOutputTokens, timeoutMs, beforeAttempt }) => {
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     if (spec.provider === "shelter-free" || spec.provider === "google-byok") {
@@ -481,6 +556,12 @@ export const defaultArenaCaller: ArenaProviderCaller = async ({ spec, apiKey, sy
         ? ["gemini-4-neon", "gemini-3.8-flash"]
         : [spec.modelId];
       for (const modelId of modelsToTry) {
+        if (spec.provider === "shelter-free") {
+          // Server-key spend is booked before every attempt, the Flash fallback included. No hook, no call.
+          if (!beforeAttempt) return { ok: false, error: "Shelter-free calls need a compute booking. Nothing was charged." };
+          const booked = await beforeAttempt(modelId);
+          if (!booked.ok) return { ok: false, error: booked.reason };
+        }
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-goog-api-key": key },
@@ -554,10 +635,25 @@ export const defaultArenaCaller: ArenaProviderCaller = async ({ spec, apiKey, sy
   }
 };
 
+/**
+ * Rebuild a stored micro-game's frame with today's check and wrapper, for API output only. Stored
+ * sandboxHtml (older matches carry an escapable form) is never sent; a game that no longer passes
+ * comes back as code. Nothing here is written back to the store.
+ */
+function rebuildFighterFrame(mode: ArenaMode, f: ArenaFighterOutput): ArenaFighterOutput {
+  if (mode !== "micro-game" || !f.ok) return { ...f, sandboxHtml: null, sandboxSafe: false };
+  const checked = sanitizeArenaMicroGameHtml(f.output);
+  return checked.ok
+    ? { ...f, sandboxHtml: checked.html, sandboxSafe: true, sandboxReason: null }
+    : { ...f, sandboxHtml: null, sandboxSafe: false, sandboxReason: checked.reason };
+}
+
 function stripOwner(m: ArenaMatchRecord): Omit<ArenaMatchRecord, "ownerUserId"> {
   const pub = { ...m } as Partial<ArenaMatchRecord>;
   delete pub.ownerUserId;
-  return pub as Omit<ArenaMatchRecord, "ownerUserId">;
+  const out = pub as Omit<ArenaMatchRecord, "ownerUserId">;
+  if (out.showcase) return out;
+  return { ...out, fighterA: rebuildFighterFrame(out.mode, out.fighterA), fighterB: rebuildFighterFrame(out.mode, out.fighterB) };
 }
 
 export async function getArenaOverview(
@@ -618,10 +714,12 @@ export async function runArenaDuel(
 
   const store = opts.store ?? (await defaultArenaStore());
   const now = (opts.now ?? (() => new Date()))();
+  const utcDay = now.toISOString().slice(0, 10);
   const usesShelterFree = !specA.requiresKey || !specB.requiresKey;
   if (usesShelterFree) {
-    const runsToday = await store.countUserRunsToday(input.userId, now.toISOString().slice(0, 10));
-    if (runsToday >= MAX_FREE_RUNS_PER_USER_PER_DAY) {
+    // Claimed before any model call, so concurrent duels can't all pass a count of finished matches.
+    const claimed = await store.claimFreeDuelSlot(input.userId, utcDay, MAX_FREE_RUNS_PER_USER_PER_DAY);
+    if (!claimed) {
       return {
         ok: false,
         code: "quota",
@@ -648,6 +746,9 @@ export async function runArenaDuel(
       prompt,
       maxOutputTokens: spec.maxOutputTokens,
       timeoutMs: PROVIDER_TIMEOUT_MS,
+      beforeAttempt: spec.provider === "shelter-free"
+        ? (modelId: string) => store.reserveArenaUnits(utcDay, arenaUnitsFor(modelId))
+        : undefined,
     });
     const latencyMs = Date.now() - started;
     if (!res.ok) {

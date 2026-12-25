@@ -62,6 +62,15 @@ export function rateHit(residentId: string, now = Date.now(), perMinute = env.SH
 
 // ─── Global ceiling ──────────────────────────────────────────────────────────
 
+/**
+ * Unpaid autonomous work (bounty solves, free problem-solver chats) stops once the
+ * shelter has spent this many units today. Paid hires check the full ceiling, so
+ * they always keep the rest of the day's units.
+ */
+export function autonomousUnitCeiling(): number {
+  return Math.floor((env.SHELTER_GLOBAL_DAILY_UNITS * env.SHELTER_AUTONOMOUS_SHARE_PCT) / 100);
+}
+
 export async function globalUnitsToday(): Promise<number> {
   const rows = await db.dailyUsage.aggregate({ where: { day: utcDay() }, _sum: { unitsSpent: true } });
   return rows._sum.unitsSpent ?? 0;
