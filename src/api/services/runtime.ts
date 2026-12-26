@@ -287,18 +287,19 @@ export async function runTurn(
   const started = Date.now();
   let unitsSpent = usingByoKey ? 0 : TURN_UNITS;
   let toolUsed: string | null = null;
+  const requireCompleteAnswer = input.source === "hire";
   const runComplete = (args: Parameters<typeof deps.complete>[0]) =>
     usingByoKey
       ? completeText({ ...args, byoGeminiKey: input.byoGeminiKey, byoFetchImpl: input.byoFetchImpl })
       : deps.complete(args);
 
   try {
-    let answer = await runComplete({ system, turns, maxOutputTokens: 600 });
+    let answer = await runComplete({ system, turns, maxOutputTokens: 600, requireCompleteAnswer });
     const tool = parseToolLine(answer);
     if (tool) {
       if (!allowlist.includes(tool.name)) {
         await db.auditEvent.create({ data: { residentId: resident.id, actor: "system", action: "tool-refused", detail: `Tried "${tool.name}" (not allow-listed)` } });
-        answer = `I don't have a tool called "${tool.name}" here, so I'll answer without it: ` + (await runComplete({ system: `${system}\nYou have no working tools this turn. Answer directly.`, turns, maxOutputTokens: 500 }));
+        answer = `I don't have a tool called "${tool.name}" here, so I'll answer without it: ` + (await runComplete({ system: `${system}\nYou have no working tools this turn. Answer directly.`, turns, maxOutputTokens: 500, requireCompleteAnswer }));
         if (!usingByoKey) unitsSpent += TURN_UNITS;
       } else {
         const extra = usingByoKey ? { ok: true as const } : await reserveUnits(resident.id, TURN_UNITS, { allowWallet });
@@ -317,6 +318,7 @@ export async function runTurn(
             system,
             turns: [...turns, { role: "assistant", content: answer }, { role: "user", content: `TOOL RESULT for ${tool.name}:\n${result}\n\nNow answer the original question plainly.` }],
             maxOutputTokens: 600,
+            requireCompleteAnswer,
           });
         }
       }

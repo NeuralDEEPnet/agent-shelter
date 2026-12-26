@@ -14,7 +14,9 @@ process.env.SHELTER_CLEAN_APPROVAL = "false";
 
 const { db } = await import("../src/api/db");
 const billing = await import("../src/api/services/billing");
+const model = await import("../src/api/services/model");
 const payments = await import("../src/api/services/payments");
+const { runTurn } = await import("../src/api/services/runtime");
 const { configureMachinePayments } = await import("../src/api/mppClient");
 const { machineRoutes, PATHS } = await import("../src/api/machine");
 
@@ -936,4 +938,93 @@ test("delegated gig ranks trusted sellers and recovers a lost receipt with one d
   const partial = await lookup(failedOrder.requestId);
   assert.equal(partial?.refundedCents, 11);
   assert.equal(partial?.fullRefundConfirmed, false);
+});
+
+test("paid web hire whose model answer stops at MAX_TOKENS ends refund_pending without split, paidCalls, or burned units", async () => {
+  const resident = await seedTestResident({ slugSuffix: "cutoff-hire", hirePriceCents: 100 });
+  const initialBudget = resident.budgetUnits;
+
+  const startHire = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/checkout/${resident.slug}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "Write a detailed architecture review." }),
+    }),
+  );
+  assert.equal(startHire.status, 201);
+  const hireCreated = (await startHire.json()) as {
+    checkoutId: string;
+    checkoutSessionId: string;
+    amountCents: number;
+  };
+  const hireSess = fakeSessions.get(hireCreated.checkoutSessionId)!;
+  hireSess.status = "complete";
+  hireSess.payment_status = "paid";
+
+  const stub = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "Half-finished paid answer..." }] } }],
+      }),
+    )) as typeof fetch;
+
+  const dummyKey = "dummy-shelter-key-cutoff-hire";
+  try {
+    process.env.GEMINI_API_KEY = dummyKey;
+    assert.ok(model.serverGeminiKey() === dummyKey, "serverGeminiKey should match the dummy test key");
+
+    const settled = await payments.settleAndDeliverWebHire({
+      hireCheckoutId: hireCreated.checkoutId,
+      auth: { internalWebhook: true },
+      runtime: {
+        modelAvailable: () => true,
+        complete: (a) => model.completeText({ ...a, serverFetchImpl: stub }),
+      },
+    });
+    assert.equal(settled.ok, true);
+    if (!settled.ok) throw new Error(settled.detail);
+    assert.equal(settled.status, "refund_pending");
+    assert.equal(settled.answer, null);
+  } finally {
+    delete process.env.GEMINI_API_KEY;
+  }
+
+  const [hireRow, ledgerCount, updatedResident] = await Promise.all([
+    db.webHireCheckout.findUniqueOrThrow({ where: { id: hireCreated.checkoutId } }),
+    db.ledgerEntry.count({ where: { residentId: resident.id } }),
+    db.resident.findUniqueOrThrow({ where: { id: resident.id } }),
+  ]);
+  assert.equal(hireRow.status, "refund_pending");
+  assert.equal(ledgerCount, 0, "no ledger split recorded for a cut-off paid hire");
+  assert.equal(updatedResident.paidCalls, 0, "paidCalls is not incremented");
+  assert.equal(updatedResident.budgetUnits, initialBudget, "reserved compute units are refunded");
+});
+
+test("free (non-hire) turn still returns a MAX_TOKENS answer as today", async () => {
+  const resident = await seedTestResident({ slugSuffix: "cutoff-free", hirePriceCents: 100 });
+  const stub = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "Half-finished free answer..." }] } }],
+      }),
+    )) as typeof fetch;
+
+  const dummyKey = "dummy-shelter-key-cutoff-free";
+  try {
+    process.env.GEMINI_API_KEY = dummyKey;
+    assert.ok(model.serverGeminiKey() === dummyKey, "serverGeminiKey should match the dummy test key");
+
+    const turn = await runTurn(
+      { residentId: resident.id, question: "Give a quick summary.", source: "mcp" },
+      {
+        modelAvailable: () => true,
+        complete: (a) => model.completeText({ ...a, serverFetchImpl: stub }),
+      },
+    );
+    assert.equal(turn.ok, true);
+    if (!turn.ok) throw new Error(turn.detail);
+    assert.equal(turn.answer, "Half-finished free answer...");
+  } finally {
+    delete process.env.GEMINI_API_KEY;
+  }
 });

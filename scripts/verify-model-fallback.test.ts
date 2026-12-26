@@ -19,11 +19,20 @@ function provider(answer: (c: Call) => Response) {
   return { calls, fetchImpl };
 }
 const ok = () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Here is my answer." }] } }] }));
+const withFinishReason = (text: string, finishReason?: string) =>
+  new Response(
+    JSON.stringify({
+      candidates: [{ ...(finishReason ? { finishReason } : {}), content: { parts: [{ text }] } }],
+    }),
+  );
 const refused = (status: number, message: string) => new Response(JSON.stringify({ error: { code: status, message } }), { status });
 const ask = { apiKey: "server-test-key-123", system: "You are Minute.", turns: [{ role: "user" as const, content: "Hello" }], maxOutputTokens: 300 };
 const routed = model.DIRECT_GEMINI_MODEL_ID;
 
-for (const [who, call] of [["the shelter's key", model.completeWithServerGemini], ["a caller's own key", model.completeTextWithByoGemini]] as const) {
+for (const [who, call, isByo] of [
+  ["the shelter's key", model.completeWithServerGemini, false],
+  ["a caller's own key", model.completeTextWithByoGemini, true],
+] as const) {
   test(`${who}: a model that refuses "no thinking" is asked again on its own terms, with room for the thinking`, async () => {
     const p = provider((c) => (c.budget === 0 ? refused(400, "Request contains an invalid argument.") : ok()));
     assert.equal(await call({ ...ask, fetchImpl: p.fetchImpl }), "Here is my answer.");
@@ -37,6 +46,47 @@ for (const [who, call] of [["the shelter's key", model.completeWithServerGemini]
     const fine = provider(ok);
     await call({ ...ask, fetchImpl: fine.fetchImpl });
     assert.equal(fine.calls.length, 1);
+  });
+
+  const expectedIncompleteMessage = isByo
+    ? "The model stopped before its answer was complete, so this turn was not delivered. Nothing fell back to Shelter stipend or platform credits."
+    : "The model stopped before its answer was complete, so this turn was not delivered.";
+
+  test(`${who}: requireCompleteAnswer rejects MAX_TOKENS with ModelCallError`, async () => {
+    const p = provider(() => withFinishReason("Partial answer...", "MAX_TOKENS"));
+    await assert.rejects(
+      call({ ...ask, requireCompleteAnswer: true, fetchImpl: p.fetchImpl }),
+      (err: unknown) => {
+        assert.ok(err instanceof model.ModelCallError);
+        assert.equal(err.message, expectedIncompleteMessage);
+        assert.equal(err.detail, "finishReason=MAX_TOKENS");
+        return true;
+      },
+    );
+  });
+
+  test(`${who}: requireCompleteAnswer rejects SAFETY with ModelCallError`, async () => {
+    const p = provider(() => withFinishReason("Blocked midway", "SAFETY"));
+    await assert.rejects(
+      call({ ...ask, requireCompleteAnswer: true, fetchImpl: p.fetchImpl }),
+      (err: unknown) => {
+        assert.ok(err instanceof model.ModelCallError);
+        assert.equal(err.message, expectedIncompleteMessage);
+        assert.equal(err.detail, "finishReason=SAFETY");
+        return true;
+      },
+    );
+  });
+
+  test(`${who}: MAX_TOKENS resolves without flag, and STOP or absent finishReason resolves with flag`, async () => {
+    const maxTokensNoFlag = provider(() => withFinishReason("Partial answer...", "MAX_TOKENS"));
+    assert.equal(await call({ ...ask, fetchImpl: maxTokensNoFlag.fetchImpl }), "Partial answer...");
+
+    const stopWithFlag = provider(() => withFinishReason("Complete answer.", "STOP"));
+    assert.equal(await call({ ...ask, requireCompleteAnswer: true, fetchImpl: stopWithFlag.fetchImpl }), "Complete answer.");
+
+    const absentWithFlag = provider(() => withFinishReason("No reason field."));
+    assert.equal(await call({ ...ask, requireCompleteAnswer: true, fetchImpl: absentWithFlag.fetchImpl }), "No reason field.");
   });
 }
 

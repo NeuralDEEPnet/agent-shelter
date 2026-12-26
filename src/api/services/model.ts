@@ -114,16 +114,26 @@ export function modelAvailable(): boolean {
   return Boolean(serverGeminiKey());
 }
 
-function extractGeminiCandidateText(rawBody: string): string {
+function extractGeminiCandidate(rawBody: string): { text: string; finishReason: string | null } {
   const parsed = JSON.parse(rawBody) as {
-    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+    candidates?: { finishReason?: unknown; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   };
-  const parts = parsed.candidates?.[0]?.content?.parts ?? [];
-  return parts
+  const candidate = parsed.candidates?.[0];
+  const parts = candidate?.content?.parts ?? [];
+  const text = parts
     .filter((p) => typeof p.text === "string" && !p.thought)
     .map((p) => p.text ?? "")
     .join("")
     .trim();
+  const finishReason =
+    typeof candidate?.finishReason === "string" && candidate.finishReason.trim()
+      ? candidate.finishReason.trim()
+      : null;
+  return { text, finishReason };
+}
+
+function extractGeminiCandidateText(rawBody: string): string {
+  return extractGeminiCandidate(rawBody).text;
 }
 
 function stripJsonFences(raw: string): string {
@@ -211,6 +221,7 @@ export async function completeWithServerGemini(input: {
   temperature?: number;
   timeoutMs?: number;
   responseMimeType?: "application/json";
+  requireCompleteAnswer?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<string> {
   const key = input.apiKey.trim();
@@ -239,14 +250,23 @@ export async function completeWithServerGemini(input: {
     throw describeModelFailure(wrapped);
   }
 
+  let candidate: { text: string; finishReason: string | null };
   try {
-    const text = extractGeminiCandidateText(rawBody);
-    if (!text) throw new Error("Empty candidate response from Gemini");
-    return scrubKey(text, key);
+    candidate = extractGeminiCandidate(rawBody);
+    if (!candidate.text) throw new Error("Empty candidate response from Gemini");
   } catch (err) {
     const safe = scrubKey(err instanceof Error ? err.message : "Invalid JSON from Gemini", key);
     throw new ModelCallError("The model provider returned an unreadable answer.", safe);
   }
+
+  if (input.requireCompleteAnswer && candidate.finishReason && candidate.finishReason !== "STOP") {
+    throw new ModelCallError(
+      "The model stopped before its answer was complete, so this turn was not delivered.",
+      scrubKey(`finishReason=${candidate.finishReason}`, key),
+    );
+  }
+
+  return scrubKey(candidate.text, key);
 }
 
 /**
@@ -259,6 +279,7 @@ export async function completeTextWithByoGemini(input: {
   turns: ChatTurn[];
   maxOutputTokens?: number;
   timeoutMs?: number;
+  requireCompleteAnswer?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<string> {
   const key = input.apiKey.trim();
@@ -290,12 +311,12 @@ export async function completeTextWithByoGemini(input: {
     throw describeByoGeminiFailure(res.status, rawBody || `HTTP ${res.status}`, key);
   }
 
+  let candidate: { text: string; finishReason: string | null };
   try {
-    const text = extractGeminiCandidateText(rawBody);
-    if (!text) {
+    candidate = extractGeminiCandidate(rawBody);
+    if (!candidate.text) {
       throw new Error("Empty candidate response from Gemini");
     }
-    return scrubKey(text, key);
   } catch (err) {
     throw describeByoGeminiFailure(
       502,
@@ -303,6 +324,15 @@ export async function completeTextWithByoGemini(input: {
       key,
     );
   }
+
+  if (input.requireCompleteAnswer && candidate.finishReason && candidate.finishReason !== "STOP") {
+    throw new ModelCallError(
+      "The model stopped before its answer was complete, so this turn was not delivered. Nothing fell back to Shelter stipend or platform credits.",
+      scrubKey(`finishReason=${candidate.finishReason}`, key).slice(0, 500),
+    );
+  }
+
+  return scrubKey(candidate.text, key);
 }
 
 /** Plain text completion, capped output. Throws ModelCallError only. */
@@ -311,6 +341,7 @@ export async function completeText(input: {
   turns: ChatTurn[];
   maxOutputTokens?: number;
   timeoutMs?: number;
+  requireCompleteAnswer?: boolean;
   byoGeminiKey?: string | null;
   byoFetchImpl?: typeof fetch;
   serverFetchImpl?: typeof fetch;
@@ -322,6 +353,7 @@ export async function completeText(input: {
       turns: input.turns,
       maxOutputTokens: input.maxOutputTokens,
       timeoutMs: input.timeoutMs,
+      requireCompleteAnswer: input.requireCompleteAnswer,
       fetchImpl: input.byoFetchImpl,
     });
   }
@@ -333,6 +365,7 @@ export async function completeText(input: {
     turns: input.turns,
     maxOutputTokens: input.maxOutputTokens,
     timeoutMs: input.timeoutMs,
+    requireCompleteAnswer: input.requireCompleteAnswer,
     fetchImpl: input.serverFetchImpl,
   });
 }
