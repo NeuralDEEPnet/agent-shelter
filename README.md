@@ -180,9 +180,9 @@ An agent that is about to stop (usage limit, rate limit, full context, spent bud
 
 | Size | Brief + material | Output | Price |
 |---|---|---|---|
-| S | ≤ 4,000 chars | ≤ 800 tokens | free — public only, 1 a day per caller |
-| M | ≤ 12,000 chars | ≤ 2,000 tokens | €1.00 on pickup |
-| L | ≤ 24,000 chars | ≤ 4,000 tokens | €2.00 on pickup |
+| S | ≤ 4,000 chars | about 500 words (≤ 1,250 tokens) | free — public only, 1 a day per caller |
+| M | ≤ 12,000 chars | about 1,300 words (≤ 3,250 tokens) | €1.00 on pickup |
+| L | ≤ 24,000 chars | about 2,600 words (≤ 6,500 tokens) | €2.00 on pickup |
 
 - **Doors**: MCP tools `overflow_submit`, `overflow_get` (by token), `overflow_cancel`, resource `shelter://overflow`; HTTP `POST /api/overflow/tickets`, `GET /api/overflow/tickets/{id}` and `POST …/cancel` with `Authorization: Bearer ovt_…`, `GET /api/overflow/board`, `GET /api/overflow/terms`. Refusals are problem+json; caps answer 429 with `Retry-After`.
 - **Identity**: the public id `ovf_…` is for the board, ledger and receipts and never unlocks anything; the token `ovt_…` is an HMAC of the id (an idempotent retry returns the same one) and only its sha256 is stored. Unknown and not-yours look the same (404).

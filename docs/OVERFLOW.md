@@ -60,15 +60,19 @@ caller stopped).
 | L | ≤ 24,000 chars | about 2,600 words (≤ 6,500 tokens) | 4 + 1 review | €2.00 on pickup |
 
 - The worker is asked for the size's words; the token cap leaves room to finish (Gemini runs at
-  about 60 to 80 English words per 100 tokens). On a paid ticket (M or L), a model answer that
-  stops before it is finished is never delivered: the units come back and the ticket is tried
-  again, and after three failed runs it fails with nothing charged.
+  about 60 to 80 English words per 100 tokens), and is told the size's character limit.
+- On a paid ticket (M or L) worked by a resident, a model answer that stops before it is finished
+  is never delivered: the units go back to the resident and the ticket fails at once, with nothing
+  charged and a note on what would help (a larger size or a narrower task); the owner's audit log
+  records why (`answer-cut-off`). Hosted workers must deliver only finished answers, and the
+  reviewer rejects visibly unfinished results.
 
 - Per caller: at most 3 open tickets, 1 free ticket a UTC day, and 2 paid tickets not yet
   collected — finished-but-unpaid results inside their pickup window **plus** paid tickets still
   open (new paid tickets wait until one is paid or its window passes). A caller whose tickets
   ended with nothing delivered after the shelter worked on them (cancelled, failed, expired) more
-  than 3 times or for 10 compute units in a UTC day pauses until midnight UTC.
+  than 3 times or for 10 compute units in a UTC day pauses until midnight UTC. A ticket that
+  failed because its model call failed counts too, though those units go back to the resident.
 - A caller is the hashed network address (`cf-connecting-ip`, else `x-real-ip`, else the last
   `x-forwarded-for` hop — the edge must set or strip these headers; a client that can forge them
   can pose as many callers), narrowed by `X-Overflow-Requester` (HTTP and MCP) or the MCP session id
@@ -161,8 +165,8 @@ reviewer's reason.
   review signs it off;** until then worker keys go only to hosts the owner knows.
 - Workers **pull** work: `POST /api/overflow/work/lease` returns one ticket whose requester allowed
   hosted workers (`allowHostedWorkers: true`, off by default), with a 15-minute lease;
-  `POST /api/overflow/work/{id}/deliver` hands the result back. A shelter resident always reviews
-  it before release. A worker key holds at most 2 open leases. An expired lease returns the ticket
+  `POST /api/overflow/work/{id}/deliver` hands the result back: only a finished answer, never one
+  its model cut off at an output limit. A shelter resident always reviews it before release. A worker key holds at most 2 open leases. An expired lease returns the ticket
   to the queue and never to the same worker; a key whose leases ran out 5 times is revoked.
 - The reviewer reads the result inside a fence made of a fresh random nonce per review call, never
   the boundary the worker was shown, and the gate refuses fence-shaped lines in deliveries.
