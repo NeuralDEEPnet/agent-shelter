@@ -373,7 +373,8 @@ test("a paid ticket whose model answer is cut off fails at once, is never delive
   assert.equal(row.runErrors, 1);
   assert.equal(row.result, null, "no cut-off text is stored or sold");
   assert.equal(row.statusNote, "Failed: the answer did not fit size M (about 1,300 words), so it was not delivered. Nothing is charged. Ask again with a larger size or a narrower task.");
-  assert.equal(await budgets(), before, "the run's units came back");
+  assert.equal(await budgets(), before, "the run's units went back to the resident");
+  assert.equal(row.unitsSpent, 2, "…but count on the ticket, for the caller's caps and the desk's tally");
   const view = await overflow.ticketStatusView(row);
   assert.equal(view.readable, false);
   assert.equal(view.payment?.due, false);
@@ -388,6 +389,35 @@ test("a paid ticket whose model answer is cut off fails at once, is never delive
   const next = await overflow.submitTicket(base({ title: `Cut off next ${TAG}`, size: "M" }), { caller: caller("cutoff") });
   assert.equal(next.ok, false);
   if (!next.ok) assert.deepEqual([next.status, next.code], [429, "unrewarded-cap"]);
+});
+
+test("a paid ticket stopped for safety gets another resident's try, and a shelter outage never pauses the requester", async () => {
+  const stopping = (finishReason: string) => ({
+    modelAvailable: () => true,
+    complete: ((a: Parameters<typeof model.completeText>[0]) =>
+      model.completeWithServerGemini({
+        ...a,
+        apiKey: "offline-test-key-not-a-real-key",
+        fetchImpl: (async () => new Response(JSON.stringify({ candidates: [{ finishReason, content: { parts: [{ text: "Partial" }] } }] }))) as typeof fetch,
+      })) as never,
+  });
+  const safety = await submit(base({ title: `Safety stop ${TAG}`, size: "M" }), "safety");
+  await overflow.processTicket(safety.ticket.id, stopping("SAFETY"));
+  const queued = (await db.overflowTicket.findUnique({ where: { id: safety.ticket.id } }))!;
+  assert.deepEqual([queued.status, queued.runErrors, queued.unitsSpent, queued.result], ["queued", 1, 2, null]);
+  assert.equal(queued.statusNote, "Waiting: the last try stopped before finishing; another resident will try.");
+
+  // Provider errors are the shelter's own trouble: three tickets failed by them leave the requester free to ask again.
+  const outage = { modelAvailable: () => true, complete: (async () => { throw new model.ModelCallError("The model provider could not be reached in time.", "HTTP 500"); }) as never };
+  for (let i = 0; i < 3; i++) {
+    const t = await submit(base({ title: `Outage ${i} ${TAG}`, size: "M" }), "outage");
+    for (let run = 0; run < overflow.MAX_RUN_ERRORS; run++) await overflow.processTicket(t.ticket.id, outage);
+    const row = (await db.overflowTicket.findUnique({ where: { id: t.ticket.id } }))!;
+    assert.deepEqual([row.status, row.unitsSpent], ["failed", 0]);
+    assert.match(row.statusNote ?? "", /^Failed: the shelter could not complete the work/);
+  }
+  const next = await overflow.submitTicket(base({ title: `After outage ${TAG}`, size: "M" }), { caller: caller("outage") });
+  assert.equal(next.ok, true, JSON.stringify(next));
 });
 
 test("paid results: preview only (≤300 chars) until paid; the 402 pickup settles 70/20/10 to the worker; failed work is never charged", async () => {

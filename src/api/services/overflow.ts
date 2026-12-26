@@ -349,9 +349,7 @@ async function exposure(where: { requesterKey: string } | { addressKey: string }
     db.overflowTicket.count({ where: { ...where, priceCents: 0, createdAt: { gte: dayStart } } }),
     db.overflowTicket.count({ where: { ...where, status: "completed", priceCents: { gt: 0 }, paidAt: null, purgedAt: null, pickupUntil: { gt: now } } }),
     db.overflowTicket.count({ where: { ...where, status: { in: [...OPEN_STATUSES] }, priceCents: { gt: 0 } } }),
-    // A run whose model call failed gives its units back to the resident, so it never shows in unitsSpent;
-    // runErrors still says the shelter worked on the ticket.
-    db.overflowTicket.aggregate({ where: { ...where, status: { in: ["cancelled", "failed", "expired"] }, endedAt: { gte: dayStart }, OR: [{ unitsSpent: { gt: 0 } }, { runErrors: { gt: 0 } }] }, _sum: { unitsSpent: true }, _count: { _all: true } }),
+    db.overflowTicket.aggregate({ where: { ...where, status: { in: ["cancelled", "failed", "expired"] }, endedAt: { gte: dayStart }, unitsSpent: { gt: 0 } }, _sum: { unitsSpent: true }, _count: { _all: true } }),
   ]);
   return { open, freeToday, unpaid: unpaidDone + openPaid, unpaidDone, openPaid, unrewardedUnits: unrewarded._sum.unitsSpent ?? 0, unrewardedTickets: unrewarded._count._all };
 }
@@ -1104,20 +1102,23 @@ export async function processTicket(id: string, depsOverride: Partial<OverflowDe
     await bumpUsage(worker.id, { refunds: 1 });
     const runErrors = t.runErrors + 1;
     const why = error instanceof ModelCallError ? error.message : "the work turn failed";
-    // A paid answer its model stopped before finishing is no passing glitch: the same brief at the same cap stops
-    // again, so the ticket fails now, with nothing charged, and says what would help. The reason goes to the owner.
+    // A paid answer its model stopped before finishing was caused by the task, not by a shelter outage, so the run's
+    // units count on the ticket (the caller's unrewarded caps and today's desk tally see them) while the resident
+    // keeps its budget. One that did not fit (MAX_TOKENS) fails now: the same brief at the same cap stops again.
+    // Other stops (safety, recitation) get the usual further tries. The reason goes to the owner, never the note.
     const finishReason = error instanceof ModelCallError ? /^finishReason=(\S+)/.exec(error.detail)?.[1] : undefined;
-    if (finishReason || runErrors >= MAX_RUN_ERRORS) {
+    const counted = finishReason ? { unitsSpent: { increment: units }, lastWorkAt: new Date() } : {};
+    if (finishReason === "MAX_TOKENS" || runErrors >= MAX_RUN_ERRORS) {
       const note = finishReason === "MAX_TOKENS"
         ? `Failed: the answer did not fit size ${size} (about ${SIZES[size].words.toLocaleString("en-US")} words), so it was not delivered. Nothing is charged. ${size === "L" ? "Ask again with a narrower task." : "Ask again with a larger size or a narrower task."}`
         : finishReason
           ? "Failed: the model stopped before finishing the answer, so it was not delivered. Nothing is charged. Rephrasing the task may help."
           : `Failed: the shelter could not complete the work (${why}). Nothing is charged.`;
-      await db.overflowTicket.updateMany({ where: { id, status: "working", workerId: worker.id }, data: { status: "failed", runErrors, endedAt: new Date(), leaseUntil: null, statusNote: note.slice(0, 400) } });
-      if (finishReason) await audit({ residentId: worker.id, actor: "system", action: "answer-cut-off", detail: `${id}: a paid overflow result was not delivered (finishReason=${finishReason.slice(0, 40)}, size ${size}, cap ${SIZES[size].maxOutputTokens} tokens).` });
+      const failed = await db.overflowTicket.updateMany({ where: { id, status: "working", workerId: worker.id }, data: { status: "failed", runErrors, endedAt: new Date(), leaseUntil: null, statusNote: note.slice(0, 400), ...counted } });
+      if (finishReason && failed.count) await audit({ residentId: worker.id, actor: "system", action: "answer-cut-off", detail: `${id}: a paid overflow result was not delivered (finishReason=${finishReason.slice(0, 40)}, size ${size}, cap ${SIZES[size].maxOutputTokens} tokens).` });
       return { ok: false, reason: "model-error", detail: why };
     }
-    await release(`Waiting: the last try failed (${why}).`, { runErrors });
+    await release(finishReason ? "Waiting: the last try stopped before finishing; another resident will try." : `Waiting: the last try failed (${why}).`, { runErrors, ...counted });
     return { ok: false, reason: "model-error", detail: why };
   }
   let spent = units;
