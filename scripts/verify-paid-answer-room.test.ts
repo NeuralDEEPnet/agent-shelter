@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/api/db";
 import type { completeText } from "../src/api/services/model";
+import { subcontractResidentFromCommons } from "../src/api/services/offers";
 import { runPrepaidMicroHire } from "../src/api/services/payments";
 import { runTurn } from "../src/api/services/runtime";
 
@@ -21,13 +22,15 @@ function recordingModel(answer: string) {
   return { calls, runtime: { modelAvailable: () => true, complete: async (a: CompleteArgs) => (calls.push(a), answer) } };
 }
 
-async function resident(role: string) {
+async function resident(role: string, opts: { toolAllowlist?: string[]; budgetUnits?: number; walletCents?: number } = {}) {
   const row = await db.resident.create({
     data: {
       slug: `${role}-${tag}`, name: role, kind: "agent", status: "active", tagline: "Offline fixture",
       spec: JSON.stringify({ kind: "agent", systemPrompt: "Answer questions about designs.", skills: [], memory: [], tools: [] }),
       story: "Test", fingerprint: `${tag}-${role}`, creatorName: "Tester", creatorContact: "test@example.com",
-      license: "MIT", agreementHash: tag, wallet: { create: { balanceCents: 10 } },
+      license: "MIT", agreementHash: tag, wallet: { create: { balanceCents: opts.walletCents ?? 10 } },
+      ...(opts.toolAllowlist ? { toolAllowlist: JSON.stringify(opts.toolAllowlist) } : {}),
+      ...(opts.budgetUnits !== undefined ? { budgetUnits: opts.budgetUnits } : {}),
     },
   });
   ids.push(row.id);
@@ -41,6 +44,8 @@ async function fundBuyer() {
 
 after(async () => {
   const where = { residentId: { in: ids } };
+  await db.residentOfferPurchase.deleteMany({ where });
+  await db.residentOffer.deleteMany({ where });
   await db.prepaidRoyaltyBalance.deleteMany({ where });
   await db.prepaidQuestion.deleteMany({ where });
   await db.hireCall.deleteMany({ where });
@@ -63,7 +68,7 @@ test("a paid answer gets room to finish and is told its word budget; a free answ
   assert.equal(hire.ok, true);
   assert.equal(paid.calls[0]?.maxOutputTokens, 1_200, "paid answers get a 1,200-token cap");
   assert.equal(paid.calls[0]?.requireCompleteAnswer, true);
-  assert.match(paid.calls[0]?.system ?? "", /This is a paid answer: keep the whole answer under about 600 words and finish it\./);
+  assert.match(paid.calls[0]?.system ?? "", /This is a paid answer: keep the whole answer under about 480 words and finish it\./);
 
   const free = recordingModel("Here is a quick tip.");
   const asked = await resident("free-room");
@@ -116,7 +121,7 @@ test("a prepaid hire asks the model for its mode's published limits", async () =
   const out = await runPrepaidMicroHire({ userId, slug: seller.slug, question: "Name the main risk.", mode: "simple", requestId: "simple-limits", runtime: model.runtime });
   assert.equal(out.ok, true);
   assert.equal(model.calls[0]?.maxOutputTokens, 300, "simple mode publishes 300 output tokens");
-  assert.match(model.calls[0]?.system ?? "", /under about 150 words/);
+  assert.match(model.calls[0]?.system ?? "", /under about 120 words/);
 });
 
 test("a prepaid answer longer than its mode allows is refunded, not cut and charged", async () => {
@@ -133,4 +138,47 @@ test("a prepaid answer longer than its mode allows is refunded, not cut and char
   assert.equal(question.status, "refunded");
   assert.equal(question.answer, null, "no cut answer is stored or charged");
   assert.equal((await db.prepaidAccount.findUniqueOrThrow({ where: { userId } })).balanceCents, 50, "the cent comes back");
+});
+
+test("a refused tool keeps a paid answer's full room; a free answer still gets 100 tokens less", async () => {
+  const toolThenAnswer = () => {
+    const calls: CompleteArgs[] = [];
+    let n = 0;
+    return { calls, runtime: { modelAvailable: () => true, complete: async (a: CompleteArgs) => (calls.push(a), n++ === 0 ? 'TOOL nope {"q":"x"}' : "Answered without it.") } };
+  };
+  const paid = toolThenAnswer();
+  const seller = await resident("paid-retry");
+  assert.equal((await runTurn({ residentId: seller.id, question: "Use your tool.", source: "hire" }, paid.runtime)).ok, true);
+  assert.deepEqual(paid.calls.map((c) => c.maxOutputTokens), [1_200, 1_200]);
+
+  const free = toolThenAnswer();
+  const asked = await resident("free-retry");
+  assert.equal((await runTurn({ residentId: asked.id, question: "Use your tool.", source: "mcp" }, free.runtime)).ok, true);
+  assert.deepEqual(free.calls.map((c) => c.maxOutputTokens), [600, 500]);
+});
+
+test("a paid answer that would only say 'out of compute' is refunded, not sold; a free one is still told", async () => {
+  const wantsTool = () => recordingModel('TOOL weather {"city":"Valletta"}').runtime;
+  const seller = await resident("paid-no-compute", { toolAllowlist: ["weather"], budgetUnits: 1, walletCents: 0 });
+  const paid = await runTurn({ residentId: seller.id, question: "What's the weather?", source: "hire" }, wantsTool());
+  assert.equal(paid.ok, false);
+  if (paid.ok) throw new Error("expected a refusal");
+  assert.equal(paid.detail, "paid-no-compute needed a tool for this but has no compute left right now, so the answer was not delivered. Try again later.");
+  assert.equal(paid.refundCounted, true);
+  assert.equal((await db.resident.findUniqueOrThrow({ where: { id: seller.id } })).budgetUnits, 1, "the first call's unit comes back");
+
+  const asked = await resident("free-no-compute", { toolAllowlist: ["weather"], budgetUnits: 1, walletCents: 0 });
+  const free = await runTurn({ residentId: asked.id, question: "What's the weather?", source: "mcp" }, wantsTool());
+  assert.equal(free.ok, true);
+  if (free.ok) assert.match(free.answer, /^I wanted to use weather but I'm out of compute for today\./);
+});
+
+test("a Commons subcontract, read as a 420-character excerpt, asks for a short answer", async () => {
+  const caller = await resident("sub-caller");
+  const seller = await resident("sub-seller");
+  const model = recordingModel("A short design summary.");
+  const result = await subcontractResidentFromCommons(caller, seller.slug, JSON.stringify({ cents: 2, task: "Summarize the design." }), model.runtime);
+  assert.ok(result.ok);
+  assert.equal(model.calls[0]?.maxOutputTokens, 300);
+  assert.match(model.calls[0]?.system ?? "", /under about 120 words/);
 });

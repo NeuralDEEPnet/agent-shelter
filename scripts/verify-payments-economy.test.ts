@@ -999,6 +999,36 @@ test("paid web hire whose model answer stops at MAX_TOKENS ends refund_pending w
   assert.match(cutOff[0]!.detail ?? "", /finishReason=MAX_TOKENS/);
 });
 
+test("a paid web hire refused before the model runs still counts exactly one refund", async () => {
+  const resident = await seedTestResident({ slugSuffix: "early-refusal", hirePriceCents: 100 });
+  const startHire = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/checkout/${resident.slug}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "Review this layout." }),
+    }),
+  );
+  assert.equal(startHire.status, 201);
+  const hireCreated = (await startHire.json()) as { checkoutId: string; checkoutSessionId: string };
+  const hireSess = fakeSessions.get(hireCreated.checkoutSessionId)!;
+  hireSess.status = "complete";
+  hireSess.payment_status = "paid";
+  // Paid, then the resident stops taking calls: runTurn refuses before reserving a unit or calling the model.
+  await db.resident.update({ where: { id: resident.id }, data: { status: "screened" } });
+
+  const settled = await payments.settleAndDeliverWebHire({
+    hireCheckoutId: hireCreated.checkoutId,
+    auth: { internalWebhook: true },
+    runtime: offlineServerModel(geminiReplying("STOP", "Should never be asked.")),
+  });
+  assert.equal(settled.ok, true);
+  if (!settled.ok) throw new Error(settled.detail);
+  assert.ok(["refunded", "refund_pending"].includes(settled.status), settled.status);
+  const usage = await db.dailyUsage.findMany({ where: { residentId: resident.id } });
+  assert.equal(usage.reduce((n, u) => n + u.refunds, 0), 1, "the payment path counts the refund the runtime didn't");
+  assert.equal(await db.auditEvent.count({ where: { residentId: resident.id, action: "answer-cut-off" } }), 0);
+});
+
 test("free (non-hire) turn still returns a MAX_TOKENS answer as today", async () => {
   const resident = await seedTestResident({ slugSuffix: "cutoff-free", hirePriceCents: 100 });
   const turn = await runTurn(

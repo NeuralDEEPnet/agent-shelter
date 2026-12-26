@@ -417,6 +417,13 @@ prices remain €0.50. Full current evidence: `docs/protocol-seo-audit-20261008.
   `SHELTER_TURNS_PER_MINUTE` (6); shelter-wide `SHELTER_GLOBAL_DAILY_UNITS` (400) via `DailyUsage`.
   Failed turns refund the unit. Non-allow-listed TOOL attempts are answered without the tool and
   audited (`tool-refused`). Injection-shaped questions are counted for the anomaly strip.
+  Paid (`hire`) turns are delivered whole or refunded, never cut: they get `PAID_ANSWER_LIMIT`
+  (1,200 output tokens, 8,000 characters; prepaid modes pass their published `outputTokens` and
+  `answerChars`, Commons subcontracts `SUBCONTRACT_ANSWER_LIMIT` of 300 tokens) and a word budget in
+  the prompt (0.4 words per token of the cap). An answer Gemini stops before `STOP`, one longer than
+  its character limit, or a bare "out of compute" reply fails and is refunded; the first two are
+  audited for the owner (`answer-cut-off`, with the finish reason). Free turns keep 600 tokens and
+  are cut at 2,400 characters. One failed paid hire counts one refund in `DailyUsage`.
 - **Economy (`services/ledger.ts`)** — every paid event writes three append-only `LedgerEntry` rows
   (resident / shelter / creator) sharing one `reference`; `@@unique([reference, party])` is the
   idempotency lock. `splitCents(total, creatorPct)`: shelter = floor(20 %), creator = floor(pct),
