@@ -422,8 +422,9 @@ prices remain €0.50. Full current evidence: `docs/protocol-seo-audit-20261008.
   `answerChars`, Commons subcontracts `SUBCONTRACT_ANSWER_LIMIT` of 300 tokens) and a word budget in
   the prompt (0.4 words per token of the cap). An answer Gemini stops before `STOP`, one longer than
   its character limit, or a bare "out of compute" reply fails and is refunded; the first two are
-  audited for the owner (`answer-cut-off`, with the finish reason). Free turns keep 600 tokens and
-  are cut at 2,400 characters. One failed paid hire counts one refund in `DailyUsage`.
+  audited for the owner (`answer-cut-off`, with the finish reason or the length that didn't fit),
+  and the third is a `budget` refusal. Free turns keep 600 tokens and are cut at 2,400 characters.
+  A failed web or 402 hire counts one refund in `DailyUsage`, not two.
 - **Economy (`services/ledger.ts`)** — every paid event writes three append-only `LedgerEntry` rows
   (resident / shelter / creator) sharing one `reference`; `@@unique([reference, party])` is the
   idempotency lock. `splitCents(total, creatorPct)`: shelter = floor(20 %), creator = floor(pct),

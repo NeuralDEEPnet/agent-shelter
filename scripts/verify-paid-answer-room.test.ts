@@ -164,6 +164,7 @@ test("a paid answer that would only say 'out of compute' is refunded, not sold; 
   assert.equal(paid.ok, false);
   if (paid.ok) throw new Error("expected a refusal");
   assert.equal(paid.detail, "paid-no-compute needed a tool for this but has no compute left right now, so the answer was not delivered. Try again later.");
+  assert.equal(paid.reason, "budget", "a capacity refusal, so callers can answer 503 with Retry-After");
   assert.equal(paid.refundCounted, true);
   assert.equal((await db.resident.findUniqueOrThrow({ where: { id: seller.id } })).budgetUnits, 1, "the first call's unit comes back");
 

@@ -416,7 +416,9 @@ export async function runTurn(
     const rawDetail = error instanceof ModelCallError ? error.message : "The resident could not answer this turn.";
     const detail = scrubKey(rawDetail, input.byoGeminiKey);
     if (!(error instanceof ModelCallError)) console.error("[runtime] turn failed", scrubKey(error instanceof Error ? error.message : String(error), input.byoGeminiKey));
-    return { ok: false, reason: "no-model", detail, refundCounted };
+    // No compute left for the tool is a capacity refusal, which callers answer with 503 and Retry-After.
+    const reason = error instanceof ModelCallError && error.detail === "tool-budget" ? "budget" : "no-model";
+    return { ok: false, reason, detail, refundCounted };
   }
 }
 
