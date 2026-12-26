@@ -940,6 +940,16 @@ test("delegated gig ranks trusted sellers and recovers a lost receipt with one d
   assert.equal(partial?.fullRefundConfirmed, false);
 });
 
+// The model is stubbed at its HTTP boundary with an explicit offline key, so no environment key (live or not)
+// is read or needed: a key exported in the shell can't change what these tests do.
+const OFFLINE_GEMINI_KEY = "offline-test-key-not-a-real-key";
+const geminiReplying = (finishReason: string, text: string) =>
+  (async () => new Response(JSON.stringify({ candidates: [{ finishReason, content: { parts: [{ text }] } }] }))) as typeof fetch;
+const offlineServerModel = (fetchImpl: typeof fetch) => ({
+  modelAvailable: () => true,
+  complete: (a: Parameters<typeof model.completeText>[0]) => model.completeWithServerGemini({ ...a, apiKey: OFFLINE_GEMINI_KEY, fetchImpl }),
+});
+
 test("paid web hire whose model answer stops at MAX_TOKENS ends refund_pending without split, paidCalls, or burned units", async () => {
   const resident = await seedTestResident({ slugSuffix: "cutoff-hire", hirePriceCents: 100 });
   const initialBudget = resident.budgetUnits;
@@ -961,70 +971,42 @@ test("paid web hire whose model answer stops at MAX_TOKENS ends refund_pending w
   hireSess.status = "complete";
   hireSess.payment_status = "paid";
 
-  const stub = (async () =>
-    new Response(
-      JSON.stringify({
-        candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "Half-finished paid answer..." }] } }],
-      }),
-    )) as typeof fetch;
+  const settled = await payments.settleAndDeliverWebHire({
+    hireCheckoutId: hireCreated.checkoutId,
+    auth: { internalWebhook: true },
+    runtime: offlineServerModel(geminiReplying("MAX_TOKENS", "Half-finished paid answer...")),
+  });
+  assert.equal(settled.ok, true);
+  if (!settled.ok) throw new Error(settled.detail);
+  assert.equal(settled.status, "refund_pending");
+  assert.equal(settled.answer, null);
 
-  const dummyKey = "dummy-shelter-key-cutoff-hire";
-  try {
-    process.env.GEMINI_API_KEY = dummyKey;
-    assert.ok(model.serverGeminiKey() === dummyKey, "serverGeminiKey should match the dummy test key");
-
-    const settled = await payments.settleAndDeliverWebHire({
-      hireCheckoutId: hireCreated.checkoutId,
-      auth: { internalWebhook: true },
-      runtime: {
-        modelAvailable: () => true,
-        complete: (a) => model.completeText({ ...a, serverFetchImpl: stub }),
-      },
-    });
-    assert.equal(settled.ok, true);
-    if (!settled.ok) throw new Error(settled.detail);
-    assert.equal(settled.status, "refund_pending");
-    assert.equal(settled.answer, null);
-  } finally {
-    delete process.env.GEMINI_API_KEY;
-  }
-
-  const [hireRow, ledgerCount, updatedResident] = await Promise.all([
+  const [hireRow, ledgerCount, updatedResident, usage, cutOff] = await Promise.all([
     db.webHireCheckout.findUniqueOrThrow({ where: { id: hireCreated.checkoutId } }),
     db.ledgerEntry.count({ where: { residentId: resident.id } }),
     db.resident.findUniqueOrThrow({ where: { id: resident.id } }),
+    db.dailyUsage.findMany({ where: { residentId: resident.id } }),
+    db.auditEvent.findMany({ where: { residentId: resident.id, action: "answer-cut-off" } }),
   ]);
   assert.equal(hireRow.status, "refund_pending");
+  assert.ok(hireRow.statusNote?.startsWith("The answer ran too long to finish, so it was not delivered. Try a shorter or narrower question."), hireRow.statusNote ?? "");
+  assert.ok(!hireRow.statusNote?.includes("finishReason"), "the buyer's note carries no internal reason code");
   assert.equal(ledgerCount, 0, "no ledger split recorded for a cut-off paid hire");
   assert.equal(updatedResident.paidCalls, 0, "paidCalls is not incremented");
   assert.equal(updatedResident.budgetUnits, initialBudget, "reserved compute units are refunded");
+  assert.equal(usage.reduce((n, u) => n + u.refunds, 0), 1, "one failed paid hire counts as one refund, not two");
+  assert.equal(cutOff.length, 1, "the owner's audit log says why the answer was not delivered");
+  assert.match(cutOff[0]!.detail ?? "", /finishReason=MAX_TOKENS/);
 });
 
 test("free (non-hire) turn still returns a MAX_TOKENS answer as today", async () => {
   const resident = await seedTestResident({ slugSuffix: "cutoff-free", hirePriceCents: 100 });
-  const stub = (async () =>
-    new Response(
-      JSON.stringify({
-        candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "Half-finished free answer..." }] } }],
-      }),
-    )) as typeof fetch;
-
-  const dummyKey = "dummy-shelter-key-cutoff-free";
-  try {
-    process.env.GEMINI_API_KEY = dummyKey;
-    assert.ok(model.serverGeminiKey() === dummyKey, "serverGeminiKey should match the dummy test key");
-
-    const turn = await runTurn(
-      { residentId: resident.id, question: "Give a quick summary.", source: "mcp" },
-      {
-        modelAvailable: () => true,
-        complete: (a) => model.completeText({ ...a, serverFetchImpl: stub }),
-      },
-    );
-    assert.equal(turn.ok, true);
-    if (!turn.ok) throw new Error(turn.detail);
-    assert.equal(turn.answer, "Half-finished free answer...");
-  } finally {
-    delete process.env.GEMINI_API_KEY;
-  }
+  const turn = await runTurn(
+    { residentId: resident.id, question: "Give a quick summary.", source: "mcp" },
+    offlineServerModel(geminiReplying("MAX_TOKENS", "Half-finished free answer...")),
+  );
+  assert.equal(turn.ok, true);
+  if (!turn.ok) throw new Error(turn.detail);
+  assert.equal(turn.answer, "Half-finished free answer...");
+  assert.equal(await db.auditEvent.count({ where: { residentId: resident.id, action: "answer-cut-off" } }), 0);
 });

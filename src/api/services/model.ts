@@ -261,12 +261,22 @@ export async function completeWithServerGemini(input: {
 
   if (input.requireCompleteAnswer && candidate.finishReason && candidate.finishReason !== "STOP") {
     throw new ModelCallError(
-      "The model stopped before its answer was complete, so this turn was not delivered.",
+      incompleteAnswerMessage(candidate.finishReason),
       scrubKey(`finishReason=${candidate.finishReason}`, key),
     );
   }
 
   return scrubKey(candidate.text, key);
+}
+
+/**
+ * What the person who paid reads when the model stopped early. It says what to do next; the payment
+ * path adds whether the money came back. The finish reason itself goes to the owner's audit log, not here.
+ */
+export function incompleteAnswerMessage(finishReason: string): string {
+  return finishReason === "MAX_TOKENS"
+    ? "The answer ran too long to finish, so it was not delivered. Try a shorter or narrower question."
+    : "The model stopped before finishing its answer, so it was not delivered. Try rephrasing the question.";
 }
 
 /**
@@ -327,7 +337,7 @@ export async function completeTextWithByoGemini(input: {
 
   if (input.requireCompleteAnswer && candidate.finishReason && candidate.finishReason !== "STOP") {
     throw new ModelCallError(
-      "The model stopped before its answer was complete, so this turn was not delivered. Nothing fell back to Shelter stipend or platform credits.",
+      `${incompleteAnswerMessage(candidate.finishReason)} Nothing fell back to Shelter stipend or platform credits.`,
       scrubKey(`finishReason=${candidate.finishReason}`, key).slice(0, 500),
     );
   }

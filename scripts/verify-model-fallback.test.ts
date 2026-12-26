@@ -48,9 +48,10 @@ for (const [who, call, isByo] of [
     assert.equal(fine.calls.length, 1);
   });
 
-  const expectedIncompleteMessage = isByo
-    ? "The model stopped before its answer was complete, so this turn was not delivered. Nothing fell back to Shelter stipend or platform credits."
-    : "The model stopped before its answer was complete, so this turn was not delivered.";
+  // The buyer reads what to do next; the finish reason itself stays in the detail for the owner's log.
+  const byoNote = isByo ? " Nothing fell back to Shelter stipend or platform credits." : "";
+  const tooLongMessage = `The answer ran too long to finish, so it was not delivered. Try a shorter or narrower question.${byoNote}`;
+  const stoppedMessage = `The model stopped before finishing its answer, so it was not delivered. Try rephrasing the question.${byoNote}`;
 
   test(`${who}: requireCompleteAnswer rejects MAX_TOKENS with ModelCallError`, async () => {
     const p = provider(() => withFinishReason("Partial answer...", "MAX_TOKENS"));
@@ -58,7 +59,7 @@ for (const [who, call, isByo] of [
       call({ ...ask, requireCompleteAnswer: true, fetchImpl: p.fetchImpl }),
       (err: unknown) => {
         assert.ok(err instanceof model.ModelCallError);
-        assert.equal(err.message, expectedIncompleteMessage);
+        assert.equal(err.message, tooLongMessage);
         assert.equal(err.detail, "finishReason=MAX_TOKENS");
         return true;
       },
@@ -71,7 +72,7 @@ for (const [who, call, isByo] of [
       call({ ...ask, requireCompleteAnswer: true, fetchImpl: p.fetchImpl }),
       (err: unknown) => {
         assert.ok(err instanceof model.ModelCallError);
-        assert.equal(err.message, expectedIncompleteMessage);
+        assert.equal(err.message, stoppedMessage);
         assert.equal(err.detail, "finishReason=SAFETY");
         return true;
       },
