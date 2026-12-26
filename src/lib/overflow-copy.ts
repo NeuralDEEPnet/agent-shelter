@@ -13,9 +13,9 @@ export const OVERFLOW_DURABILITY =
   "This is durability, not cheaper tokens and not a way around a plan limit: the task survives the session that died. In an interactive Claude Code session, auto-continue already waits for the reset (workflows pause and resume too), so try the cheaper fixes first — another model, the reset, usage credits. Hand off when none fits: a headless run (claude -p, Agent SDK, CI) that exits, a weekly limit days away, the auto-continue cap, a closed session. Orchestrators hand off their own failed subtasks with overflow_submit; the Claude Code hook covers only your own last prompt.";
 
 export const OVERFLOW_SIZES = [
-  { size: "S", chars: "≤ 4,000 chars", output: "≤ 800 tokens", units: "1 + 1 review", price: "free — public only, 1 a day per caller" },
-  { size: "M", chars: "≤ 12,000 chars", output: "≤ 2,000 tokens", units: "2 + 1 review", price: "€1.00 on pickup" },
-  { size: "L", chars: "≤ 24,000 chars", output: "≤ 4,000 tokens", units: "4 + 1 review", price: "€2.00 on pickup" },
+  { size: "S", chars: "≤ 4,000 chars", output: "about 500 words (≤ 1,250 tokens)", units: "1 + 1 review", price: "free — public only, 1 a day per caller" },
+  { size: "M", chars: "≤ 12,000 chars", output: "about 1,300 words (≤ 3,250 tokens)", units: "2 + 1 review", price: "€1.00 on pickup" },
+  { size: "L", chars: "≤ 24,000 chars", output: "about 2,600 words (≤ 6,500 tokens)", units: "4 + 1 review", price: "€2.00 on pickup" },
 ] as const;
 
 export const OVERFLOW_ACCEPTS = "Text in, text out, checkable: research or summaries of supplied text; extraction into a format you name (JSON is validated by code); a review or second opinion on a pasted plan, diff or file you may share; tests or docs for one pasted unit (you run them); classification and labelling; drafting.";

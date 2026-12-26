@@ -497,14 +497,18 @@ test("hire: validate before 402, pay with a fake token, answer + 70/20/10, recei
   const pay = await db.machinePayment.findUnique({ where: { id: body.paid.reference } });
   assert.equal(pay?.status, "served");
 
-  // Failure after payment → refund, no ledger rows
+  // Failure after payment → refund, no ledger rows, and one refund in today's usage (not one per layer)
   mode = "fail";
+  const usageDay = new Date().toISOString().slice(0, 10);
+  const refundsToday = async () => (await db.dailyUsage.findUnique({ where: { day_residentId: { day: usageDay, residentId } } }))?.refunds ?? 0;
+  const refundsBefore = await refundsToday();
   const failed = await agent.fetch(`${ORIGIN}/api/mpp/hire/${residentSlug}`, { method: "POST", body: JSON.stringify({ question: "again" }), headers: { "content-type": "application/json" } });
   assert.equal(failed.status, 500);
   assert.equal(refunds.length, 1);
   const refunded = await db.machinePayment.findUnique({ where: { id: refunds[0]! } });
   assert.equal(refunded?.status, "refunded");
   assert.equal(await db.ledgerEntry.count({ where: { reference: refunds[0]! } }), 0);
+  assert.equal((await refundsToday()) - refundsBefore, 1, "one failed paid hire counts as one refund");
 
   // Paused shelter refuses before any challenge
   await db.shelterSetting.upsert({ where: { id: "shelter" }, create: { id: "shelter", paused: true, pauseReason: "proof" }, update: { paused: true, pauseReason: "proof" } });

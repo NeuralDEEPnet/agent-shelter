@@ -28,6 +28,7 @@ const overflow = await import("../src/api/services/overflow");
 const { env } = await import("../src/lib/env");
 const { configureMachinePayments } = await import("../src/api/mppClient");
 const { machineRoutes } = await import("../src/api/machine");
+const model = await import("../src/api/services/model");
 const { prerender } = await import("../src/api/services/prerender");
 
 const TAG = `ovf-${Date.now().toString(36)}`;
@@ -331,6 +332,94 @@ test("JSON output: validated by code with one retry; invalid twice counts as a r
   assert.match(failed.reviewNote ?? "", /gate: invalid-json/);
 });
 
+test("room to finish: each size's cap fits its word promise, and only paid tickets refuse an answer cut short", async () => {
+  const seen: { maxOutputTokens?: number; requireCompleteAnswer?: boolean }[] = [];
+  work = (i) => (seen.push(i as never), "- One\n- Two\n- Three\n- Four\n- Five, complete.");
+  review = () => "ACCEPT: as asked.";
+  const free = await submit(base({ visibility: "public", title: `Room S ${TAG}` }), "room-s");
+  await overflow.processTicket(free.ticket.id, deps);
+  const paid = await submit(base({ title: `Room M ${TAG}`, size: "M" }), "room-m");
+  await overflow.processTicket(paid.ticket.id, deps);
+  assert.deepEqual(seen.map((c) => [c.maxOutputTokens, c.requireCompleteAnswer]), [[1_250, false], [3_250, true]]);
+  const briefs = seen.map((c) => (c as { turns?: { content: string }[] }).turns?.at(-1)?.content ?? "");
+  assert.match(briefs[0]!, /at most about 500 words and never more than 4,000 characters, finished\./);
+  assert.match(briefs[1]!, /at most about 1,300 words and never more than 10,000 characters, finished\./);
+  const reviewCall = calls.filter((c) => c.kind === "review").at(-1)!;
+  assert.match(reviewCall.system, /visibly unfinished, does not do what was asked: REJECT it\./);
+  for (const k of ["S", "M", "L"] as const) {
+    assert.ok(overflow.SIZES[k].words <= overflow.SIZES[k].maxOutputTokens * 0.4, `size ${k}: ${overflow.SIZES[k].words} words fit its cap with room to finish`);
+  }
+});
+
+test("a paid ticket whose model answer is cut off fails at once, is never delivered or charged, and counts as unrewarded work", async () => {
+  // The real Gemini client, stubbed at its HTTP boundary with an offline key: every answer stops at MAX_TOKENS.
+  const cutOff = {
+    modelAvailable: () => true,
+    complete: ((a: Parameters<typeof model.completeText>[0]) =>
+      model.completeWithServerGemini({
+        ...a,
+        apiKey: "offline-test-key-not-a-real-key",
+        fetchImpl: (async () => new Response(JSON.stringify({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "Half of the summary, then" }] } }] }))) as typeof fetch,
+      })) as never,
+  };
+  const budgets = async () => (await db.resident.findMany({ where: { id: { in: [A, B, C] } }, select: { budgetUnits: true } })).reduce((n, r) => n + r.budgetUnits, 0);
+  const before = await budgets();
+  const t = await submit(base({ title: `Cut off ${TAG}`, size: "M" }), "cutoff");
+  const out = await overflow.processTicket(t.ticket.id, cutOff);
+  assert.equal(out.ok, false);
+  if (!out.ok) assert.equal(out.reason, "model-error");
+  const row = (await db.overflowTicket.findUnique({ where: { id: t.ticket.id } }))!;
+  assert.equal(row.status, "failed", "the same brief at the same cap would stop again, so it fails at once");
+  assert.equal(row.runErrors, 1);
+  assert.equal(row.result, null, "no cut-off text is stored or sold");
+  assert.equal(row.statusNote, "Failed: the answer did not fit size M (about 1,300 words), so it was not delivered. Nothing is charged. Ask again with a larger size or a narrower task.");
+  assert.equal(await budgets(), before, "the run's units went back to the resident");
+  assert.equal(row.unitsSpent, 2, "…but count on the ticket, for the caller's caps and the desk's tally");
+  const view = await overflow.ticketStatusView(row);
+  assert.equal(view.readable, false);
+  assert.equal(view.payment?.due, false);
+  const logged = await db.auditEvent.findFirst({ where: { action: "answer-cut-off", detail: { startsWith: `${t.ticket.id}:` } } });
+  assert.match(logged?.detail ?? "", /finishReason=MAX_TOKENS, size M, cap 3250 tokens/);
+
+  // Cut-off runs give their units back, so they can't hide from the caller's unrewarded-work cap.
+  for (let i = 0; i < 2; i++) {
+    const again = await submit(base({ title: `Cut off ${i} ${TAG}`, size: "M" }), "cutoff");
+    await overflow.processTicket(again.ticket.id, cutOff);
+  }
+  const next = await overflow.submitTicket(base({ title: `Cut off next ${TAG}`, size: "M" }), { caller: caller("cutoff") });
+  assert.equal(next.ok, false);
+  if (!next.ok) assert.deepEqual([next.status, next.code], [429, "unrewarded-cap"]);
+});
+
+test("a paid ticket stopped for safety gets another resident's try, and a shelter outage never pauses the requester", async () => {
+  const stopping = (finishReason: string) => ({
+    modelAvailable: () => true,
+    complete: ((a: Parameters<typeof model.completeText>[0]) =>
+      model.completeWithServerGemini({
+        ...a,
+        apiKey: "offline-test-key-not-a-real-key",
+        fetchImpl: (async () => new Response(JSON.stringify({ candidates: [{ finishReason, content: { parts: [{ text: "Partial" }] } }] }))) as typeof fetch,
+      })) as never,
+  });
+  const safety = await submit(base({ title: `Safety stop ${TAG}`, size: "M" }), "safety");
+  await overflow.processTicket(safety.ticket.id, stopping("SAFETY"));
+  const queued = (await db.overflowTicket.findUnique({ where: { id: safety.ticket.id } }))!;
+  assert.deepEqual([queued.status, queued.runErrors, queued.unitsSpent, queued.result], ["queued", 1, 2, null]);
+  assert.equal(queued.statusNote, "Waiting: the last try stopped before finishing; another resident will try.");
+
+  // Provider errors are the shelter's own trouble: three tickets failed by them leave the requester free to ask again.
+  const outage = { modelAvailable: () => true, complete: (async () => { throw new model.ModelCallError("The model provider could not be reached in time.", "HTTP 500"); }) as never };
+  for (let i = 0; i < 3; i++) {
+    const t = await submit(base({ title: `Outage ${i} ${TAG}`, size: "M" }), "outage");
+    for (let run = 0; run < overflow.MAX_RUN_ERRORS; run++) await overflow.processTicket(t.ticket.id, outage);
+    const row = (await db.overflowTicket.findUnique({ where: { id: t.ticket.id } }))!;
+    assert.deepEqual([row.status, row.unitsSpent], ["failed", 0]);
+    assert.match(row.statusNote ?? "", /^Failed: the shelter could not complete the work/);
+  }
+  const next = await overflow.submitTicket(base({ title: `After outage ${TAG}`, size: "M" }), { caller: caller("outage") });
+  assert.equal(next.ok, true, JSON.stringify(next));
+});
+
 test("paid results: preview only (≤300 chars) until paid; the 402 pickup settles 70/20/10 to the worker; failed work is never charged", async () => {
   work = () => `${"Detailed paid answer. ".repeat(40)}The end.`;
   review = () => "ACCEPT: thorough.";
@@ -467,13 +556,17 @@ test("hosted workers: own-key attestation, lease (opt-in tickets only, 15 min), 
   assert.equal(waited.ok, false);
   if (!waited.ok) assert.equal(waited.reason, "waiting-hosted");
 
-  const leased = (await (await http("POST", "/api/overflow/work/lease", {}, auth)).json()) as { lease: { id: string; brief: string; prompt: string; deliverUrl: string; leaseUntil: string } };
+  const leased = (await (await http("POST", "/api/overflow/work/lease", {}, auth)).json()) as { lease: { id: string; brief: string; prompt: string; deliverUrl: string; leaseUntil: string }; note: string };
   assert.equal(leased.lease.id, t.ticket.id);
+  assert.match(leased.note, /Deliver only an answer your model finished/);
   assert.equal(leased.lease.brief, brief);
   assert.ok(Math.abs(new Date(leased.lease.leaseUntil).getTime() - Date.now() - 15 * 60_000) < 10_000);
   assert.equal((await db.overflowTicket.findUnique({ where: { id: t.ticket.id } }))?.status, "working");
 
   assert.equal((await http("POST", `/api/overflow/work/${t.ticket.id}/deliver`, { result: "x".repeat(50) }, { authorization: `Bearer ${(await overflow.ticketToken("ovf_bbbbbbbbbbbb")).replace("ovt_", "ovw_")}` })).status, 401);
+  const tooLong = await http("POST", `/api/overflow/work/${t.ticket.id}/deliver`, { result: "y".repeat(overflow.SIZES.L.maxResultChars + 1_001) }, auth);
+  assert.equal(tooLong.status, 400);
+  assert.match(((await tooLong.json()) as { detail: string }).detail, /^The result is 21001 characters; the largest size takes 20000\./);
   review = () => "ACCEPT: does the job.";
   const delivered = await http("POST", `/api/overflow/work/${t.ticket.id}/deliver`, { result: "The hosted worker's complete answer, in plain words, five bullets long." }, auth);
   assert.equal(delivered.status, 200);

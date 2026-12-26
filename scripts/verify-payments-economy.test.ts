@@ -14,7 +14,9 @@ process.env.SHELTER_CLEAN_APPROVAL = "false";
 
 const { db } = await import("../src/api/db");
 const billing = await import("../src/api/services/billing");
+const model = await import("../src/api/services/model");
 const payments = await import("../src/api/services/payments");
+const { runTurn } = await import("../src/api/services/runtime");
 const { configureMachinePayments } = await import("../src/api/mppClient");
 const { machineRoutes, PATHS } = await import("../src/api/machine");
 
@@ -936,4 +938,105 @@ test("delegated gig ranks trusted sellers and recovers a lost receipt with one d
   const partial = await lookup(failedOrder.requestId);
   assert.equal(partial?.refundedCents, 11);
   assert.equal(partial?.fullRefundConfirmed, false);
+});
+
+// The model is stubbed at its HTTP boundary with an explicit offline key, so no environment key (live or not)
+// is read or needed: a key exported in the shell can't change what these tests do.
+const OFFLINE_GEMINI_KEY = "offline-test-key-not-a-real-key";
+const geminiReplying = (finishReason: string, text: string) =>
+  (async () => new Response(JSON.stringify({ candidates: [{ finishReason, content: { parts: [{ text }] } }] }))) as typeof fetch;
+const offlineServerModel = (fetchImpl: typeof fetch) => ({
+  modelAvailable: () => true,
+  complete: (a: Parameters<typeof model.completeText>[0]) => model.completeWithServerGemini({ ...a, apiKey: OFFLINE_GEMINI_KEY, fetchImpl }),
+});
+
+test("paid web hire whose model answer stops at MAX_TOKENS ends refund_pending without split, paidCalls, or burned units", async () => {
+  const resident = await seedTestResident({ slugSuffix: "cutoff-hire", hirePriceCents: 100 });
+  const initialBudget = resident.budgetUnits;
+
+  const startHire = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/checkout/${resident.slug}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "Write a detailed architecture review." }),
+    }),
+  );
+  assert.equal(startHire.status, 201);
+  const hireCreated = (await startHire.json()) as {
+    checkoutId: string;
+    checkoutSessionId: string;
+    amountCents: number;
+  };
+  const hireSess = fakeSessions.get(hireCreated.checkoutSessionId)!;
+  hireSess.status = "complete";
+  hireSess.payment_status = "paid";
+
+  const settled = await payments.settleAndDeliverWebHire({
+    hireCheckoutId: hireCreated.checkoutId,
+    auth: { internalWebhook: true },
+    runtime: offlineServerModel(geminiReplying("MAX_TOKENS", "Half-finished paid answer...")),
+  });
+  assert.equal(settled.ok, true);
+  if (!settled.ok) throw new Error(settled.detail);
+  assert.equal(settled.status, "refund_pending");
+  assert.equal(settled.answer, null);
+
+  const [hireRow, ledgerCount, updatedResident, usage, cutOff] = await Promise.all([
+    db.webHireCheckout.findUniqueOrThrow({ where: { id: hireCreated.checkoutId } }),
+    db.ledgerEntry.count({ where: { residentId: resident.id } }),
+    db.resident.findUniqueOrThrow({ where: { id: resident.id } }),
+    db.dailyUsage.findMany({ where: { residentId: resident.id } }),
+    db.auditEvent.findMany({ where: { residentId: resident.id, action: "answer-cut-off" } }),
+  ]);
+  assert.equal(hireRow.status, "refund_pending");
+  assert.ok(hireRow.statusNote?.startsWith("The answer ran too long to finish, so it was not delivered. Try a shorter or narrower question."), hireRow.statusNote ?? "");
+  assert.ok(!hireRow.statusNote?.includes("finishReason"), "the buyer's note carries no internal reason code");
+  assert.equal(ledgerCount, 0, "no ledger split recorded for a cut-off paid hire");
+  assert.equal(updatedResident.paidCalls, 0, "paidCalls is not incremented");
+  assert.equal(updatedResident.budgetUnits, initialBudget, "reserved compute units are refunded");
+  assert.equal(usage.reduce((n, u) => n + u.refunds, 0), 1, "one failed paid hire counts as one refund, not two");
+  assert.equal(cutOff.length, 1, "the owner's audit log says why the answer was not delivered");
+  assert.match(cutOff[0]!.detail ?? "", /finishReason=MAX_TOKENS/);
+});
+
+test("a paid web hire refused before the model runs still counts exactly one refund", async () => {
+  const resident = await seedTestResident({ slugSuffix: "early-refusal", hirePriceCents: 100 });
+  const startHire = await app.fetch(
+    new Request(`https://shelter.test/api/mpp/checkout/${resident.slug}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "Review this layout." }),
+    }),
+  );
+  assert.equal(startHire.status, 201);
+  const hireCreated = (await startHire.json()) as { checkoutId: string; checkoutSessionId: string };
+  const hireSess = fakeSessions.get(hireCreated.checkoutSessionId)!;
+  hireSess.status = "complete";
+  hireSess.payment_status = "paid";
+  // Paid, then the resident stops taking calls: runTurn refuses before reserving a unit or calling the model.
+  await db.resident.update({ where: { id: resident.id }, data: { status: "screened" } });
+
+  const settled = await payments.settleAndDeliverWebHire({
+    hireCheckoutId: hireCreated.checkoutId,
+    auth: { internalWebhook: true },
+    runtime: offlineServerModel(geminiReplying("STOP", "Should never be asked.")),
+  });
+  assert.equal(settled.ok, true);
+  if (!settled.ok) throw new Error(settled.detail);
+  assert.ok(["refunded", "refund_pending"].includes(settled.status), settled.status);
+  const usage = await db.dailyUsage.findMany({ where: { residentId: resident.id } });
+  assert.equal(usage.reduce((n, u) => n + u.refunds, 0), 1, "the payment path counts the refund the runtime didn't");
+  assert.equal(await db.auditEvent.count({ where: { residentId: resident.id, action: "answer-cut-off" } }), 0);
+});
+
+test("free (non-hire) turn still returns a MAX_TOKENS answer as today", async () => {
+  const resident = await seedTestResident({ slugSuffix: "cutoff-free", hirePriceCents: 100 });
+  const turn = await runTurn(
+    { residentId: resident.id, question: "Give a quick summary.", source: "mcp" },
+    offlineServerModel(geminiReplying("MAX_TOKENS", "Half-finished free answer...")),
+  );
+  assert.equal(turn.ok, true);
+  if (!turn.ok) throw new Error(turn.detail);
+  assert.equal(turn.answer, "Half-finished free answer...");
+  assert.equal(await db.auditEvent.count({ where: { residentId: resident.id, action: "answer-cut-off" } }), 0);
 });

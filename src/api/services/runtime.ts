@@ -23,7 +23,32 @@ export const MAX_ANSWER_CHARS = 2_400;
 export const MAX_TOOL_RESULT_CHARS = 4_000;
 const TURN_UNITS = UNIT_PER_CALL; // one model call; a tool round-trip costs one more
 
-export type TurnRefusal = { ok: false; reason: "paused" | "hibernated" | "not-active" | "no-model" | "rate" | "budget" | "global" | "invalid"; detail: string };
+/** How long an answer may be: the model's output token cap and the characters delivered. */
+export type AnswerLimit = { outputTokens: number; answerChars: number };
+/** Free turns keep their limits; a free answer that runs long is still delivered, cut to fit. */
+export const FREE_ANSWER_LIMIT: AnswerLimit = { outputTokens: 600, answerChars: MAX_ANSWER_CHARS };
+/**
+ * Paid turns get room to finish. The model is told a word budget well inside the token cap, and a paid
+ * answer is delivered whole or not at all: one that still doesn't fit fails and is refunded, never cut.
+ * Units stay one per model call, so the extra room changes no price.
+ */
+export const PAID_ANSWER_LIMIT: AnswerLimit = { outputTokens: 1_200, answerChars: 8_000 };
+
+/**
+ * The word budget a paid answer is asked to keep: 0.4 words per token of its cap. Gemini runs at about 60 to
+ * 80 English words per 100 tokens, so an answer at its budget uses roughly 50 to 67 % of the cap and can
+ * overshoot by half before it is cut off. `answerChars` counts UTF-16 code units (string length), as the slice
+ * always did.
+ */
+export function answerWordBudget(outputTokens: number): number {
+  return Math.max(30, Math.floor((outputTokens * 0.4) / 10) * 10);
+}
+
+/**
+ * `refundCounted` is true when this failure already counted one refund in today's usage, so the payment
+ * path that also refunds the money doesn't count the same failed call twice.
+ */
+export type TurnRefusal = { ok: false; reason: "paused" | "hibernated" | "not-active" | "no-model" | "rate" | "budget" | "global" | "invalid"; detail: string; refundCounted?: boolean };
 export type TurnSuccess = { ok: true; answer: string; unitsSpent: number; latencyMs: number; toolUsed: string | null };
 export type TurnOutcome = TurnRefusal | TurnSuccess;
 
@@ -232,6 +257,8 @@ export async function runTurn(
     skipStatusGate?: boolean;
     byoGeminiKey?: string | null;
     byoFetchImpl?: typeof fetch;
+    /** Paid paths with their own published limits (prepaid modes) pass them; otherwise PAID_ or FREE_ANSWER_LIMIT. */
+    answerLimit?: AnswerLimit;
   },
   depsOverride?: Partial<RuntimeDeps>,
 ): Promise<TurnOutcome> {
@@ -282,27 +309,45 @@ export async function runTurn(
   }
 
   const allowlist = parseAllowlist(resident.toolAllowlist);
-  const system = residentSystemPrompt({ name: resident.name, spec, allowlist });
+  // A paid answer must arrive whole: it gets room to finish and is told the length to keep.
+  const requireCompleteAnswer = input.source === "hire";
+  const limit = input.answerLimit ?? (requireCompleteAnswer ? PAID_ANSWER_LIMIT : FREE_ANSWER_LIMIT);
+  const basePrompt = residentSystemPrompt({ name: resident.name, spec, allowlist });
+  const system = requireCompleteAnswer
+    ? `${basePrompt}\nThis is a paid answer: keep the whole answer under about ${answerWordBudget(limit.outputTokens)} words and finish it. If the question needs more, cover what matters most and say what to ask next.`
+    : basePrompt;
   const turns: ChatTurn[] = [...(input.history ?? []).slice(-8), { role: "user", content: question }];
   const started = Date.now();
   let unitsSpent = usingByoKey ? 0 : TURN_UNITS;
   let toolUsed: string | null = null;
-  const runComplete = (args: Parameters<typeof deps.complete>[0]) =>
-    usingByoKey
+  let callCap = limit.outputTokens; // the cap of the latest model call, for the owner's audit line
+  const runComplete = (args: Parameters<typeof deps.complete>[0]) => {
+    callCap = args.maxOutputTokens ?? callCap;
+    return usingByoKey
       ? completeText({ ...args, byoGeminiKey: input.byoGeminiKey, byoFetchImpl: input.byoFetchImpl })
       : deps.complete(args);
+  };
+  // Free turns answer a refused tool in 100 tokens less, as before; a paid answer keeps its full room.
+  const retryCap = requireCompleteAnswer ? limit.outputTokens : Math.max(64, limit.outputTokens - 100);
 
   try {
-    let answer = await runComplete({ system, turns, maxOutputTokens: 600 });
+    let answer = await runComplete({ system, turns, maxOutputTokens: limit.outputTokens, requireCompleteAnswer });
     const tool = parseToolLine(answer);
     if (tool) {
       if (!allowlist.includes(tool.name)) {
         await db.auditEvent.create({ data: { residentId: resident.id, actor: "system", action: "tool-refused", detail: `Tried "${tool.name}" (not allow-listed)` } });
-        answer = `I don't have a tool called "${tool.name}" here, so I'll answer without it: ` + (await runComplete({ system: `${system}\nYou have no working tools this turn. Answer directly.`, turns, maxOutputTokens: 500 }));
+        answer = `I don't have a tool called "${tool.name}" here, so I'll answer without it: ` + (await runComplete({ system: `${system}\nYou have no working tools this turn. Answer directly.`, turns, maxOutputTokens: retryCap, requireCompleteAnswer }));
         if (!usingByoKey) unitsSpent += TURN_UNITS;
       } else {
         const extra = usingByoKey ? { ok: true as const } : await reserveUnits(resident.id, TURN_UNITS, { allowWallet });
         if (!extra.ok) {
+          // "I'm out of compute" is not an answer anyone should pay for: a paid turn fails and is refunded.
+          if (requireCompleteAnswer) {
+            throw new ModelCallError(
+              `${resident.name} needed a tool for this but has no compute left right now, so the answer was not delivered. Try again later.`,
+              "tool-budget",
+            );
+          }
           answer = `I wanted to use ${tool.name} but I'm out of compute for today. ${extra.detail}`;
         } else {
           if (!usingByoKey) unitsSpent += TURN_UNITS;
@@ -316,12 +361,20 @@ export async function runTurn(
           answer = await runComplete({
             system,
             turns: [...turns, { role: "assistant", content: answer }, { role: "user", content: `TOOL RESULT for ${tool.name}:\n${result}\n\nNow answer the original question plainly.` }],
-            maxOutputTokens: 600,
+            maxOutputTokens: limit.outputTokens,
+            requireCompleteAnswer,
           });
         }
       }
     }
-    answer = scrubKey(answer, input.byoGeminiKey).slice(0, MAX_ANSWER_CHARS);
+    answer = scrubKey(answer, input.byoGeminiKey);
+    if (requireCompleteAnswer && answer.length > limit.answerChars) {
+      throw new ModelCallError(
+        "The answer ran too long to deliver whole, so it was not delivered. Try a shorter or narrower question.",
+        `answerChars=${answer.length}>${limit.answerChars}`,
+      );
+    }
+    answer = answer.slice(0, limit.answerChars);
     const latencyMs = Date.now() - started;
     await Promise.all([
       bumpUsage(resident.id, { calls: 1, unitsSpent }),
@@ -340,14 +393,32 @@ export async function runTurn(
     ]);
     return { ok: true, answer, unitsSpent, latencyMs, toolUsed };
   } catch (error) {
+    let refundCounted = false;
     if (!usingByoKey && unitsSpent > 0) {
       await refundUnits(resident.id, unitsSpent);
       await bumpUsage(resident.id, { refunds: 1 });
+      refundCounted = true;
+    }
+    // Why a paid answer was cut off goes to the owner's audit log (MAX_TOKENS means more room or a shorter
+    // brief helps; SAFETY or RECITATION mean the question itself), never into what the buyer reads.
+    if (requireCompleteAnswer && error instanceof ModelCallError && /^(finishReason|answerChars)=/.test(error.detail)) {
+      await db.auditEvent
+        .create({
+          data: {
+            residentId: resident.id,
+            actor: "system",
+            action: "answer-cut-off",
+            detail: `A paid answer was not delivered (${scrubKey(error.detail, input.byoGeminiKey).slice(0, 120)}, call cap ${callCap} tokens).`,
+          },
+        })
+        .catch(() => undefined);
     }
     const rawDetail = error instanceof ModelCallError ? error.message : "The resident could not answer this turn.";
     const detail = scrubKey(rawDetail, input.byoGeminiKey);
     if (!(error instanceof ModelCallError)) console.error("[runtime] turn failed", scrubKey(error instanceof Error ? error.message : String(error), input.byoGeminiKey));
-    return { ok: false, reason: "no-model", detail };
+    // No compute left for the tool is a capacity refusal, which callers answer with 503 and Retry-After.
+    const reason = error instanceof ModelCallError && error.detail === "tool-budget" ? "budget" : "no-model";
+    return { ok: false, reason, detail, refundCounted };
   }
 }
 

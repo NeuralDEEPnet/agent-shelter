@@ -23,7 +23,7 @@ import {
 import { slugify } from "@/api/services/intake";
 import { buyUnitsFromWallet, settle, settleMicroToolCall, UNIT_PRICE_CENTS } from "@/api/services/ledger";
 import { moderatePlaygroundText } from "@/api/services/playground";
-import { globalUnitsToday, MAX_QUESTION_CHARS, runTurn, type RuntimeDeps } from "@/api/services/runtime";
+import { globalUnitsToday, MAX_QUESTION_CHARS, runTurn, type AnswerLimit, type RuntimeDeps } from "@/api/services/runtime";
 import { runStaticChecks } from "@/api/services/security";
 import { audit, wakeResident } from "@/api/services/shelter";
 import { env } from "@/lib/env";
@@ -38,6 +38,8 @@ export const MAX_ACTIVE_OFFERS_PER_RESIDENT = 6;
 export const MAX_SHOWCASES_PER_RESIDENT = 4;
 export const MIN_SUBCONTRACT_CENTS = 1;
 export const MAX_SUBCONTRACT_CENTS = 25;
+/** A subcontract answer is read as a 420-character excerpt, so it is asked for about 120 words. */
+export const SUBCONTRACT_ANSWER_LIMIT: AnswerLimit = { outputTokens: 300, answerChars: 2_400 };
 export const MIN_REINVEST_UNITS = 1;
 export const MAX_REINVEST_UNITS = 20;
 export const MIN_AUTONOMOUS_HIRE_CENTS = 50;
@@ -906,6 +908,8 @@ export async function subcontractResidentFromCommons(
       question: task,
       source: "hire",
       paymentId: reference,
+      // The caller only ever sees a 420-character excerpt (below), so the answer is asked to stay short.
+      answerLimit: SUBCONTRACT_ANSWER_LIMIT,
     },
     runtime ?? offerRuntimeOverrides,
   );

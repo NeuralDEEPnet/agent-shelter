@@ -425,12 +425,15 @@ export async function settleAndDeliverWebHire(input: {
       await tx.hireCall.create({
         data: { residentId: row.residentId, paymentId: paymentRef, question: row.question, outcome: "failed", sampled, costUnits: 0 },
       });
-      const day = new Date().toISOString().slice(0, 10);
-      await tx.dailyUsage.upsert({
-        where: { day_residentId: { day, residentId: row.residentId } },
-        create: { day, residentId: row.residentId, refunds: 1 },
-        update: { refunds: { increment: 1 } },
-      });
+      // One failed hire is one refund in today's usage: the runtime may have counted it already.
+      if (!turn.refundCounted) {
+        const day = new Date().toISOString().slice(0, 10);
+        await tx.dailyUsage.upsert({
+          where: { day_residentId: { day, residentId: row.residentId } },
+          create: { day, residentId: row.residentId, refunds: 1 },
+          update: { refunds: { increment: 1 } },
+        });
+      }
       return u;
     });
     return toView(updated);
@@ -1377,6 +1380,8 @@ export async function runPrepaidMicroHire(input: {
       question,
       source: "hire",
       paymentId: `prepaid:${qRow.id}`,
+      // The mode's published limits: the model is told to fit them, and an answer that doesn't is refunded, not cut.
+      answerLimit: { outputTokens: policy.outputTokens, answerChars: policy.answerChars },
     },
     input.runtime ?? runtimeOverrides,
   );
