@@ -55,9 +55,14 @@ caller stopped).
 
 | Size | Brief + material | Output | Units | Price |
 |---|---|---|---|---|
-| S | ≤ 4,000 chars | ≤ 800 tokens | 1 + 1 review | free, public only, 1 a day per caller |
-| M | ≤ 12,000 chars | ≤ 2,000 tokens | 2 + 1 review | €1.00 on pickup |
-| L | ≤ 24,000 chars | ≤ 4,000 tokens | 4 + 1 review | €2.00 on pickup |
+| S | ≤ 4,000 chars | about 500 words (≤ 1,250 tokens) | 1 + 1 review | free, public only, 1 a day per caller |
+| M | ≤ 12,000 chars | about 1,300 words (≤ 3,250 tokens) | 2 + 1 review | €1.00 on pickup |
+| L | ≤ 24,000 chars | about 2,600 words (≤ 6,500 tokens) | 4 + 1 review | €2.00 on pickup |
+
+- The worker is asked for the size's words; the token cap leaves room to finish (Gemini runs at
+  about 60 to 80 English words per 100 tokens). On a paid ticket (M or L), a model answer that
+  stops before it is finished is never delivered: the units come back and the ticket is tried
+  again, and after three failed runs it fails with nothing charged.
 
 - Per caller: at most 3 open tickets, 1 free ticket a UTC day, and 2 paid tickets not yet
   collected — finished-but-unpaid results inside their pickup window **plus** paid tickets still

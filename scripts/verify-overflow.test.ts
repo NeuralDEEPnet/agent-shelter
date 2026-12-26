@@ -28,6 +28,7 @@ const overflow = await import("../src/api/services/overflow");
 const { env } = await import("../src/lib/env");
 const { configureMachinePayments } = await import("../src/api/mppClient");
 const { machineRoutes } = await import("../src/api/machine");
+const model = await import("../src/api/services/model");
 const { prerender } = await import("../src/api/services/prerender");
 
 const TAG = `ovf-${Date.now().toString(36)}`;
@@ -329,6 +330,50 @@ test("JSON output: validated by code with one retry; invalid twice counts as a r
   const failed = (await db.overflowTicket.findUnique({ where: { id: bad.ticket.id } }))!;
   assert.equal(failed.status, "failed");
   assert.match(failed.reviewNote ?? "", /gate: invalid-json/);
+});
+
+test("room to finish: each size's cap fits its word promise, and only paid tickets refuse an answer cut short", async () => {
+  const seen: { maxOutputTokens?: number; requireCompleteAnswer?: boolean }[] = [];
+  work = (i) => (seen.push(i as never), "- One\n- Two\n- Three\n- Four\n- Five, complete.");
+  review = () => "ACCEPT: as asked.";
+  const free = await submit(base({ visibility: "public", title: `Room S ${TAG}` }), "room-s");
+  await overflow.processTicket(free.ticket.id, deps);
+  const paid = await submit(base({ title: `Room M ${TAG}`, size: "M" }), "room-m");
+  await overflow.processTicket(paid.ticket.id, deps);
+  assert.deepEqual(seen.map((c) => [c.maxOutputTokens, c.requireCompleteAnswer]), [[1_250, false], [3_250, true]]);
+  for (const k of ["S", "M", "L"] as const) {
+    assert.ok(overflow.SIZES[k].words <= overflow.SIZES[k].maxOutputTokens * 0.4, `size ${k}: ${overflow.SIZES[k].words} words fit its cap with room to finish`);
+  }
+});
+
+test("a paid ticket whose model answer is cut off is never delivered: units come back, it is retried, then fails with nothing charged", async () => {
+  // The real Gemini client, stubbed at its HTTP boundary with an offline key: every answer stops at MAX_TOKENS.
+  const cutOff = {
+    modelAvailable: () => true,
+    complete: ((a: Parameters<typeof model.completeText>[0]) =>
+      model.completeWithServerGemini({
+        ...a,
+        apiKey: "offline-test-key-not-a-real-key",
+        fetchImpl: (async () => new Response(JSON.stringify({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "Half of the summary, then" }] } }] }))) as typeof fetch,
+      })) as never,
+  };
+  const t = await submit(base({ title: `Cut off ${TAG}`, size: "M" }), "cutoff");
+  const budgets = async () => (await db.resident.findMany({ where: { id: { in: [A, B, C] } }, select: { budgetUnits: true } })).reduce((n, r) => n + r.budgetUnits, 0);
+  const before = await budgets();
+  for (let i = 0; i < overflow.MAX_RUN_ERRORS; i++) {
+    const out = await overflow.processTicket(t.ticket.id, cutOff);
+    assert.equal(out.ok, false);
+    if (!out.ok) assert.equal(out.reason, "model-error");
+  }
+  const row = (await db.overflowTicket.findUnique({ where: { id: t.ticket.id } }))!;
+  assert.equal(row.status, "failed");
+  assert.equal(row.runErrors, overflow.MAX_RUN_ERRORS);
+  assert.equal(row.result, null, "no cut-off text is stored or sold");
+  assert.match(row.statusNote ?? "", /ran too long to finish.*Nothing is charged/);
+  assert.equal(await budgets(), before, "every run's units came back");
+  const view = await overflow.ticketStatusView(row);
+  assert.equal(view.readable, false);
+  assert.equal(view.payment?.due, false);
 });
 
 test("paid results: preview only (≤300 chars) until paid; the 402 pickup settles 70/20/10 to the worker; failed work is never charged", async () => {

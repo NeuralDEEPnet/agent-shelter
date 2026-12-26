@@ -71,10 +71,15 @@ export const OUTPUT_FORMATS = ["markdown", "text", "json"] as const;
 export type SizeClass = "S" | "M" | "L";
 
 /** Brief + material characters, output tokens, compute units (work; the review costs REVIEW_UNITS more), price on pickup. */
+/**
+ * `words` is what the worker is asked for; `maxOutputTokens` leaves it room to finish. Gemini runs at about 60 to
+ * 80 English words per 100 tokens, so the cap is the word promise at 0.4 words per token: an answer at the promise
+ * uses roughly 50 to 67 % of it. (The caps were 800, 2,000 and 4,000, which a full-length answer could outrun.)
+ */
 export const SIZES: Record<SizeClass, { maxChars: number; maxOutputTokens: number; workUnits: number; priceCents: number; maxResultChars: number; words: number }> = {
-  S: { maxChars: 4_000, maxOutputTokens: 800, workUnits: 1, priceCents: 0, maxResultChars: 4_000, words: 500 },
-  M: { maxChars: 12_000, maxOutputTokens: 2_000, workUnits: 2, priceCents: 100, maxResultChars: 10_000, words: 1_300 },
-  L: { maxChars: 24_000, maxOutputTokens: 4_000, workUnits: 4, priceCents: 200, maxResultChars: 20_000, words: 2_600 },
+  S: { maxChars: 4_000, maxOutputTokens: 1_250, workUnits: 1, priceCents: 0, maxResultChars: 4_000, words: 500 },
+  M: { maxChars: 12_000, maxOutputTokens: 3_250, workUnits: 2, priceCents: 100, maxResultChars: 10_000, words: 1_300 },
+  L: { maxChars: 24_000, maxOutputTokens: 6_500, workUnits: 4, priceCents: 200, maxResultChars: 20_000, words: 2_600 },
 };
 export const REVIEW_UNITS = 1;
 export const MAX_BRIEF_CHARS = 4_000;
@@ -1082,7 +1087,10 @@ export async function processTicket(id: string, depsOverride: Partial<OverflowDe
   const spec = parseSpec(worker.spec)!;
   const system = residentSystemPrompt({ name: worker.name, spec, allowlist: parseAllowlist(worker.toolAllowlist) }) + OVERFLOW_WORK_RULES;
   const brief = workBrief(t);
-  const call = async (turns: { role: "user" | "assistant"; content: string }[]) => deps.complete({ system, turns, maxOutputTokens: SIZES[size].maxOutputTokens, timeoutMs: WORK_TIMEOUT_MS });
+  // A result someone pays for at pickup must be whole: on a paid ticket, a model answer that stops before it is
+  // finished fails like any model error (the units come back, another try or worker follows, nothing is charged).
+  const requireCompleteAnswer = t.priceCents > 0;
+  const call = async (turns: { role: "user" | "assistant"; content: string }[]) => deps.complete({ system, turns, maxOutputTokens: SIZES[size].maxOutputTokens, timeoutMs: WORK_TIMEOUT_MS, requireCompleteAnswer });
   let reply: string;
   try {
     reply = await call([{ role: "user", content: brief }]);
