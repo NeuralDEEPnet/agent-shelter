@@ -85,3 +85,13 @@ test("screening is paid from its own allowance: it does not use the room questio
   assert.ok(!done.skipped, JSON.stringify(done));
   assert.ok(!(await shelter.staleIntakes()).includes(second.residentId));
 });
+
+test("a failed model call is labelled with its cause, without the provider's text", async () => {
+  const { ModelCallError } = await import("../src/api/services/model");
+  const cause = (message: string) => runtime.modelFailureCause(new ModelCallError(message, "secret detail"));
+  assert.equal(cause("The model provider is rate limiting the shelter right now. Try again in a minute."), "rate-limited");
+  assert.equal(cause("The model provider rejected the shelter's credentials."), "credentials");
+  assert.equal(cause("The model provider had a server error. Nothing was lost — try again."), "provider-error");
+  assert.equal(cause("The model provider could not be reached in time."), "unreachable");
+  assert.equal(runtime.modelFailureCause(new Error("boom")), "internal");
+});

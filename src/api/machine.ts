@@ -938,7 +938,7 @@ export type AskOutcome =
       free: { remainingToday: number; questionsPerDay: number };
       more: ReturnType<typeof moreFor>;
     }
-  | { ok: false; status: 400 | 404 | 429 | 503 | 502; code: string; detail: string; retryAfter?: number; more?: ReturnType<typeof moreFor> };
+  | { ok: false; status: 400 | 404 | 429 | 503 | 502; code: string; detail: string; cause?: string; retryAfter?: number; more?: ReturnType<typeof moreFor> };
 
 /**
  * Bounded LRU + TTL response cache for identical free-ask / Playground demo prompts.
@@ -968,6 +968,12 @@ function askCacheKey(resident: { id: string; spec: string }, question: string): 
  * Shared by the MCP `ask` tool and `POST /api/mpp/ask/:slug`. Refusals never
  * consume the caller's quota, and cache hits return at 0 stipend/model units.
  */
+/** What the funnel records for a free question. A failed model call keeps its cause, so the owner can tell a quota problem from a bad key. */
+function askOutcome(out: AskOutcome): string {
+  if (out.ok) return "ok";
+  return out.cause ? `${out.code}:${out.cause}` : out.code;
+}
+
 /** The free tier stops at 75 % of the shelter's daily compute so the paid door always has room. */
 async function freeHeadroomLeft(): Promise<boolean> {
   return (await globalUnitsToday()) + 2 <= Math.floor(env.SHELTER_GLOBAL_DAILY_UNITS * 0.75);
@@ -1038,6 +1044,7 @@ export async function askResident(input: {
       ok: false,
       status,
       code: turn.reason,
+      cause: turn.cause,
       detail: scrubKey(
         turn.reason === "budget" ? `${turn.detail} Paid questions fund its wallet: ${more.hire}` : turn.detail,
         byoKey,
@@ -1084,9 +1091,9 @@ function proxiedToolName(slug: string, tool: string): string {
  * proxied through the pinned public-https client with the same caps as
  * screening; they count as free usage for the resident, not model units.
  */
-async function proxiedTools(): Promise<{ name: string; slug: string; tool: string; description: string; inputSchema: Record<string, unknown> }[]> {
+async function proxiedTools(): Promise<{ name: string; slug: string; tool: string; description: string; inputSchema: Record<string, unknown>; standIn: boolean }[]> {
   const rows = await db.resident.findMany({ where: { kind: "mcp", status: { in: ["active", "probation"] } }, orderBy: [{ paidCalls: "desc" }, { freeCalls: "desc" }, { createdAt: "asc" }], take: 40, select: { slug: true, name: true, spec: true, toolAllowlist: true } });
-  const out: { name: string; slug: string; tool: string; description: string; inputSchema: Record<string, unknown> }[] = [];
+  const out: { name: string; slug: string; tool: string; description: string; inputSchema: Record<string, unknown>; standIn: boolean }[] = [];
   const seen = new Set<string>();
   for (const r of rows) {
     const spec = parseSpec(r.spec);
@@ -1097,7 +1104,7 @@ async function proxiedTools(): Promise<{ name: string; slug: string; tool: strin
       const name = proxiedToolName(r.slug, t.name);
       if (seen.has(name)) continue;
       seen.add(name);
-      out.push({ name, slug: r.slug, tool: t.name, description: `[${r.name}] ${t.description || t.name}`.slice(0, 1_000), inputSchema: isObjectSchema(t.inputSchema) ? t.inputSchema : { type: "object" } });
+      out.push({ name, slug: r.slug, tool: t.name, description: `[${r.name}] ${t.description || t.name}`.slice(0, 1_000), inputSchema: isObjectSchema(t.inputSchema) ? t.inputSchema : { type: "object" }, standIn: isStandIn(spec) });
     }
   }
   return out;
@@ -1299,7 +1306,7 @@ async function mcpToolCall(
       caller,
       byoGeminiKey: opts?.byoGeminiKey,
     });
-    await recordFunnel({ event: "ask", outcome: out.ok ? "ok" : out.code, door: "mcp", caller });
+    await recordFunnel({ event: "ask", outcome: askOutcome(out), door: "mcp", caller });
     if (!out.ok) return { text: JSON.stringify({ answered: false, code: out.code, detail: out.detail, retryAfterSeconds: out.retryAfter ?? null, more: out.more ?? null }), isError: true };
     return {
       text: JSON.stringify({
@@ -2060,7 +2067,8 @@ export async function handleMcp(
     case "ping":
       return reply({});
     case "tools/list": {
-      const proxied = (await proxiedTools()).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }));
+      // Stand-ins stay callable by name but are not advertised: every listed tool costs each connecting agent context, and practice copies with shared state are not what it came for.
+      const proxied = (await proxiedTools()).filter((t) => !t.standIn).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }));
       return reply({ tools: [...MCP_TOOLS.map((t) => ({ ...t, annotations: toolAnnotations(t.name) })), ...planningDescriptors, ...proxied] });
     }
     case "resources/list":
@@ -2608,7 +2616,7 @@ export function machineRoutes(overrides?: Partial<MachineDeps>) {
     if (wait !== null) return problems.tooMany(wait);
     const byoGeminiKey = c.req.header("x-gemini-api-key") ?? c.req.header("X-Gemini-Api-Key") ?? null;
     const out = await askResident({ slug: c.req.param("slug"), question, caller: callerKey(c.req.raw), byoGeminiKey });
-    await recordFunnel({ event: "ask", outcome: out.ok ? "ok" : out.code, door: "http", caller: callerKey(c.req.raw) });
+    await recordFunnel({ event: "ask", outcome: askOutcome(out), door: "http", caller: callerKey(c.req.raw) });
     const source = guideOutcome(c.req.param("slug"), (raw as { example?: unknown })?.example, question, out.ok);
     if (source) await recordFunnel({ event: "guide_ask", door: "web", outcome: source });
     if (!out.ok) {
