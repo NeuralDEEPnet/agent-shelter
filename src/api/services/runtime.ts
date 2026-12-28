@@ -23,9 +23,24 @@ export const MAX_ANSWER_CHARS = 2_400;
 export const MAX_TOOL_RESULT_CHARS = 4_000;
 const TURN_UNITS = UNIT_PER_CALL; // one model call; a tool round-trip costs one more
 
-export type TurnRefusal = { ok: false; reason: "paused" | "hibernated" | "not-active" | "no-model" | "rate" | "budget" | "global" | "invalid"; detail: string };
+export type TurnRefusal = { ok: false; reason: "paused" | "hibernated" | "not-active" | "no-model" | "rate" | "budget" | "global" | "invalid"; detail: string; cause?: ModelFailureCause };
 export type TurnSuccess = { ok: true; answer: string; unitsSpent: number; latencyMs: number; toolUsed: string | null };
 export type TurnOutcome = TurnRefusal | TurnSuccess;
+
+export type ModelFailureCause = "rate-limited" | "credentials" | "provider-error" | "unreachable" | "bad-model" | "bad-answer" | "other" | "internal";
+
+/** A short, secret-free label for why a model call failed, read from the fixed wording in model.ts. */
+export function modelFailureCause(error: unknown): ModelFailureCause {
+  if (!(error instanceof ModelCallError)) return "internal";
+  const m = error.message;
+  if (/rate.limit|quota/i.test(m)) return "rate-limited";
+  if (/credentials|rejected your/i.test(m)) return "credentials";
+  if (/server error/i.test(m)) return "provider-error";
+  if (/could not be reached/i.test(m)) return "unreachable";
+  if (/not recognised/i.test(m)) return "bad-model";
+  if (/empty answer|unreadable/i.test(m)) return "bad-answer";
+  return "other";
+}
 
 export function utcDay(d = new Date()): string {
   return d.toISOString().slice(0, 10);
@@ -347,7 +362,7 @@ export async function runTurn(
     const rawDetail = error instanceof ModelCallError ? error.message : "The resident could not answer this turn.";
     const detail = scrubKey(rawDetail, input.byoGeminiKey);
     if (!(error instanceof ModelCallError)) console.error("[runtime] turn failed", scrubKey(error instanceof Error ? error.message : String(error), input.byoGeminiKey));
-    return { ok: false, reason: "no-model", detail };
+    return { ok: false, reason: "no-model", detail, cause: modelFailureCause(error) };
   }
 }
 

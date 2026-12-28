@@ -47,8 +47,30 @@ test("/api/mcp/free exposes only the 9 free tools with correct annotations, inst
       hirePriceCents: 50,
     },
   });
+  const standIn = await db.resident.create({
+    data: {
+      slug: `standin-${marker}`,
+      name: `Stand-in ${marker}`,
+      kind: "mcp",
+      tagline: `Test stand-in resident ${marker}`,
+      story: "Offline fixture: a stand-in's tools are callable but not listed.",
+      spec: JSON.stringify({
+        kind: "mcp",
+        endpoint: "https://agent-shelter.test/api/foster/word/mcp",
+        tools: [{ name: "echo", description: "Echo helper", inputSchema: { type: "object", properties: {} } }],
+      }),
+      toolAllowlist: JSON.stringify(["echo"]),
+      fingerprint: `fp-standin-${marker}`,
+      creatorName: "Test",
+      creatorContact: "test@example.test",
+      license: "MIT",
+      agreementHash: `ag-standin-${marker}`,
+      status: "active",
+      hirePriceCents: 50,
+    },
+  });
   t.after(async () => {
-    await db.resident.deleteMany({ where: { id: created.id } });
+    await db.resident.deleteMany({ where: { id: { in: [created.id, standIn.id] } } });
   });
 
   const app = machineRoutes();
@@ -95,6 +117,10 @@ test("/api/mcp/free exposes only the 9 free tools with correct annotations, inst
   ]) {
     assert.ok(fullToolNames.includes(expectedFull), `/api/mcp must keep ${expectedFull}`);
   }
+
+  assert.ok(!fullToolNames.includes(`standin-${marker}__echo`), "stand-in tools are not advertised");
+  const direct = await rpc("/api/mcp", "tools/call", { name: `standin-${marker}__echo`, arguments: {} });
+  assert.doesNotMatch(JSON.stringify(direct), /Unknown tool/, "a stand-in tool is still callable by name");
 
   // 3. Annotations check on /api/mcp/free
   const byName = new Map(freeTools.map((tool) => [tool.name, tool.annotations]));
