@@ -14,7 +14,7 @@
 // Exit codes: 0 done, 1 refused (nothing pushed), 2 pushed to a branch for someone to merge.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,8 +24,9 @@ const SKIP_TOP_DIR = new Set(["dist", "dist-ssr", "dist-wall", "generated", "log
 const SKIP_FILE = [/^\.env(\..*)?$/, /\.env$/, /\.db$/, /\.db-(shm|wal)$/, /\.sqlite/, /\.log$/, /\.pem$/, /\.key$/, /^\.DS_Store$/, /^\.zerogpu-quota.*\.json$/];
 // Rewritten by npm on every machine. GitHub's copy wins.
 const GENERATED = new Set(["package-lock.json"]);
-const SECRET = /(nvapi-[A-Za-z0-9_-]{20,}|\bhf_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|AQ\.[A-Za-z0-9_-]{35,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+const SECRET = /(nvapi-[A-Za-z0-9_-]{20,}|\bhf_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|ndnstand_[A-Za-z0-9_-]{20,}|\bM[A-Za-z0-9]{23}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}|AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|AQ\.[A-Za-z0-9._-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
 const MASS_DELETE = 20;
+const modeOf = (path) => (statSync(path).mode & 0o111 ? "100755" : "100644");
 
 class Refused extends Error {}
 
@@ -105,9 +106,11 @@ export function publish(options) {
   };
   const hash = (bytes) => run(mirror, ["hash-object", "--stdin"], { input: bytes }).trim();
   const appIds = new Map(files.map((path) => [path, hash(read(path))]));
+  const appModes = new Map(files.map((path) => [path, modeOf(join(app, path))]));
 
   // The commit the app folder was last level with.
   let base = options.base;
+  let guessed = false;
   if (!base && existsSync(stateFile)) {
     const saved = readFileSync(stateFile, "utf8").trim();
     if (saved && isAncestor(saved, "origin/main")) base = saved;
@@ -116,11 +119,12 @@ export function publish(options) {
     // First run: the main commit closest to the folder. On a tie take the oldest, because a base
     // that is too new would make missing work look like a deliberate removal.
     let best = Infinity;
+    guessed = true;
     for (const commit of run(mirror, ["rev-list", "--first-parent", "-n", "300", "origin/main"]).split("\n").filter(Boolean)) {
       const at = tree(commit);
       let distance = 0;
       for (const [path, id] of appIds) if (!GENERATED.has(path) && at.get(path)?.sha !== id) distance += 1;
-      for (const path of at.keys()) if (!appIds.has(path) && !matches(path, exclude) && !path.startsWith("packages/")) distance += 1;
+      for (const path of at.keys()) if (!appIds.has(path) && !GENERATED.has(path) && !matches(path, exclude) && !path.startsWith("packages/")) distance += 1;
       if (distance <= best) { best = distance; base = commit; }
     }
     log(`First run: the folder is closest to main commit ${base.slice(0, 9)} (${best} files differ).`);
@@ -141,20 +145,35 @@ export function publish(options) {
       if (mode !== undefined) chmodSync(join(work, path), mode);
       changed.push(path);
     };
-    for (const [path, sha] of appIds) {
-      // GitHub's .gitignore is what keeps secrets and databases out, so a local copy never replaces it.
-      if (GENERATED.has(path) || (path === ".gitignore" && at.has(path)) || at.get(path)?.sha === sha) continue;
-      if (path === "package.json" && at.has(path) &&
-          withoutVersion(appText.get(path).toString()) === withoutVersion(run(mirror, ["cat-file", "blob", at.get(path).sha]))) continue;
-      put(path, appText.get(path), statSync(join(app, path)).mode & 0o111 ? 0o755 : 0o644);
-    }
+    const isAppFile = (path) => {
+      try {
+        return !statSync(join(app, path)).isDirectory();
+      } catch {
+        return false;
+      }
+    };
+    // Also drops folders left empty, so a folder can turn into a file.
+    const remove = (path) => {
+      rmSync(join(work, path), { force: true });
+      for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) {
+        if (!existsSync(join(work, dir)) || readdirSync(join(work, dir)).length) break;
+        rmdirSync(join(work, dir));
+      }
+    };
     for (const path of at.keys()) {
       // Files that only live on GitHub (workflows, registry manifests, vendored packages) stay.
       if (path.startsWith(".github/") || path === ".gitignore" || path === ".env.example") continue;
       if (matches(path, exclude) || GENERATED.has(path) || path.startsWith("packages/")) continue;
-      if (appIds.has(path) || existsSync(join(app, path))) continue;
-      rmSync(join(work, path), { force: true });
+      if (appIds.has(path) || isAppFile(path)) continue;
+      remove(path);
       deleted.push(path);
+    }
+    for (const [path, sha] of appIds) {
+      // GitHub's .gitignore is what keeps secrets and databases out, so a local copy never replaces it.
+      if (GENERATED.has(path) || (path === ".gitignore" && at.has(path)) || (at.get(path)?.sha === sha && at.get(path).mode === appModes.get(path))) continue;
+      if (path === "package.json" && at.has(path) &&
+          withoutVersion(appText.get(path).toString()) === withoutVersion(run(mirror, ["cat-file", "blob", at.get(path).sha]))) continue;
+      put(path, appText.get(path), appModes.get(path) === "100755" ? 0o755 : 0o644);
     }
     for (const item of config.vendor ?? []) {
       const own = join(app, "packages", item.name);
@@ -163,7 +182,18 @@ export function publish(options) {
       for (const rel of walk(from)) {
         const path = `packages/${item.name}/${rel}`;
         const bytes = readFileSync(join(from, rel));
-        if (at.get(path)?.sha !== hash(bytes)) put(path, bytes);
+        const mode = modeOf(join(from, rel));
+        if (at.get(path)?.sha !== hash(bytes) || at.get(path).mode !== mode) put(path, bytes, mode === "100755" ? 0o755 : 0o644);
+      }
+      // A file removed from the package goes too. Folders the walk never reads are left alone.
+      const prefix = `packages/${item.name}/`;
+      for (const path of at.keys()) {
+        if (!path.startsWith(prefix)) continue;
+        const rel = path.slice(prefix.length);
+        const unread = rel.split("/").some((part) => SKIP_DIR_ANYWHERE.has(part)) || SKIP_TOP_DIR.has(rel.split("/")[0]) || SKIP_FILE.some((re) => re.test(rel.split("/").pop()));
+        if (unread || existsSync(join(from, rel))) continue;
+        remove(path);
+        deleted.push(path);
       }
     }
 
@@ -193,11 +223,18 @@ export function publish(options) {
     if (deleted.length > MASS_DELETE && !options.allowMassDelete) {
       throw new Refused(`${deleted.length} files would be deleted from GitHub (first: ${deleted.slice(0, 5).join(", ")}). If intended, run again with --allow-mass-delete.`);
     }
+    // Test files are scanned too. Only text GitHub already has in that file is let through.
+    const secrets = (text) => text.match(new RegExp(SECRET.source, "g")) ?? [];
     for (const path of changed) {
-      if (/\.test\.[cm]?[jt]sx?$/.test(path)) continue;
-      if (SECRET.test(readFileSync(join(work, path), "utf8"))) throw new Refused(`Secret-like text in ${path}. Nothing was pushed.`);
+      const found = secrets(readFileSync(join(work, path), "utf8"));
+      if (!found.length) continue;
+      const known = new Set([at.get(path), main.get(path)].flatMap((blob) => (blob ? secrets(run(mirror, ["cat-file", "blob", blob.sha])) : [])));
+      if (found.some((text) => !known.has(text))) throw new Refused(`Secret-like text in ${path}. Nothing was pushed. In a test, build a fake key from parts.`);
     }
-    if (changed.includes("package.json") && existsSync(join(work, "package-lock.json"))) {
+    if (guessed && deleted.length && !options.dryRun) {
+      throw new Refused(`This is the first run, so the starting commit is a guess, and it would delete ${deleted.length} file(s): ${deleted.slice(0, 10).join(", ")}. Check them. If they really were removed here, run again with --base ${base.slice(0, 9)}.`);
+    }
+    if ([...changed, ...deleted].some((p) => /^(packages\/[^/]+\/)?package\.json$/.test(p)) && existsSync(join(work, "package-lock.json"))) {
       const npm = spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: work, env, encoding: "utf8" });
       if (npm.status !== 0) log("Warning: package-lock.json could not be refreshed; CI may ask for it.");
     }
@@ -255,13 +292,20 @@ export function publish(options) {
     const before = tree(snapshot);
     const after = tree(head);
     const protectedPath = (path) => matches(path, exclude) || matches(path, vendored.map((n) => `packages/${n}`)) || path.startsWith(".github/");
+    const unchanged = (path) => before.get(path)?.sha === after.get(path)?.sha && before.get(path)?.mode === after.get(path)?.mode;
+    let unwritten = false;
     for (const path of new Set([...before.keys(), ...after.keys()])) {
-      if (before.get(path)?.sha === after.get(path)?.sha || protectedPath(path)) continue;
+      // A stale file is level with main in the snapshot but still old in the app folder.
+      if (unchanged(path) && !stale.includes(path)) continue;
+      if (protectedPath(path)) {
+        if (vendored.some((n) => path.startsWith(`packages/${n}/`))) unwritten = true;
+        continue;
+      }
       const target = join(app, path);
       const current = existsSync(target) ? readFileSync(target) : null;
       const comparable = current && path === "package.json" ? Buffer.from(toRepoPaths(current.toString("utf8"))) : current;
       const currentId = comparable ? hash(comparable) : undefined;
-      const same = currentId === before.get(path)?.sha ||
+      const same = currentId === before.get(path)?.sha || currentId === appIds.get(path) ||
         (path === "package.json" && comparable && before.has(path) &&
           withoutVersion(comparable.toString()) === withoutVersion(run(mirror, ["cat-file", "blob", before.get(path).sha]))) ||
         (GENERATED.has(path));
@@ -279,7 +323,8 @@ export function publish(options) {
       chmodSync(target, after.get(path).mode === "100755" ? 0o755 : 0o644);
       written.push(path);
     }
-    if (!skipped.length) writeFileSync(stateFile, `${head}\n`);
+    // Moving past code the app folder does not have would undo it at the next publish.
+    if (!skipped.length && !unwritten) writeFileSync(stateFile, `${head}\n`);
     log(`Brought ${written.length} files from main into the app folder.`);
     if (skipped.length) log(`Left alone because they changed while this ran:\n  ${skipped.join("\n  ")}`);
     if (written.length) log("Now build, check and restart the app so production shows them.");
