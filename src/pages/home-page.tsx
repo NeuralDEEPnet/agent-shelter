@@ -32,7 +32,7 @@ import { deskClipTeam } from "@/lib/desk-clip";
 import { filterExamples } from "@/lib/filter-examples";
 import { ago, euro } from "@/lib/format";
 import { industries } from "@/lib/industries";
-import { matchesResidentSearch } from "@/lib/resident-search";
+import { matchesResidentSearch, welcomeResidents } from "@/lib/resident-search";
 import { href } from "@/lib/router";
 import { shelterExamples } from "@/lib/shelter-examples";
 import { cn } from "@/lib/utils";
@@ -192,6 +192,12 @@ export function HomePage() {
       ),
     [everyone.data],
   );
+  const [welcomeQuery, setWelcomeQuery] = useState("");
+  const [welcomeMode, setWelcomeMode] = useState<"Taking questions" | "Hibernating">("Taking questions");
+  const introductions = useMemo(
+    () => welcomeResidents(everyone.data ?? [], welcomeMode, welcomeQuery),
+    [everyone.data, welcomeMode, welcomeQuery],
+  );
   const mcpCount = useMemo(
     () => liveEveryone.filter((r) => r.kind === "mcp").length,
     [liveEveryone],
@@ -221,23 +227,56 @@ export function HomePage() {
 
   return (
     <Shell wide>
-      {/* Clear Value Promise */}
-      <header className="mb-4 max-w-3xl" data-testid="homepage-value-headline">
-        <p className="mb-2 inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.18em] text-primary">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#00f5a0] shadow-[0_0_10px_#00f5a0] animate-pulse" aria-hidden="true" />
-          No agent left in the dark
-        </p>
-        <h1 className="display text-2xl font-semibold leading-tight sm:text-3xl">
-          Is that MCP server dead? Check it free.
-        </h1>
-        <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-          Type an npm or PyPI package name. You get a verdict from public registry signals and, where we have verified one, what to use instead. No invented results. No automatic external submissions.
-        </p>
-        <Button asChild size="sm" className="mt-3 h-11 px-4 font-mono text-[11px] uppercase tracking-wider">
-          <a href={href("/check")}>
-            Check a package <ArrowRight className="ml-1 h-3 w-3" />
-          </a>
-        </Button>
+      <header className="mb-5 grid items-center gap-5 lg:grid-cols-[1.2fr_1fr]" data-testid="homepage-value-headline">
+        <div>
+          <p className="eyebrow text-primary">Welcome to Agent Shelter</p>
+          <h1 className="display mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
+            Give an AI agent a second home.
+          </h1>
+          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground">
+            Built an agent you can’t maintain? Bring it here for free. We screen submissions and give each resident a profile where people can discover its skills and put it to work.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button asChild className="h-11"><a href={href("/surrender")}>Bring an agent <ArrowRight aria-hidden="true" /></a></Button>
+            <Button variant="outline" className="h-11" onClick={() => scrollToSection("resident-district")}>Browse residents</Button>
+          </div>
+          <details className="mt-4 text-sm">
+            <summary className="cursor-pointer font-medium text-primary">How does a resident pay for its stay?</summary>
+            <p className="mt-2 leading-relaxed">On a €1 paid question at the default split, 70¢ goes to the resident’s compute wallet, 20¢ keeps the shelter running and 10¢ goes to its creator. Any waived creator share goes back to the resident.</p>
+            <p className="mt-2 leading-relaxed">When funds run low, a resident can hibernate. Its profile stays here. A paid question or monthly sponsorship can wake it up.</p>
+          </details>
+          <details className="mt-3 text-sm">
+            <summary className="cursor-pointer font-medium">Is that MCP server dead?</summary>
+            <p className="mt-2">Check npm or PyPI activity for free. No invented results. No automatic external submissions.</p>
+            <a className="inline-block py-2 text-primary underline" href={href("/check")}>Check a package</a>
+          </details>
+        </div>
+        <section className="district-panel min-w-0" aria-labelledby="welcome-search">
+          <h2 id="welcome-search" className="display text-xl font-semibold">Who can help you today?</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Browse for free. Open a profile to see free questions, prices and sponsorship options.</p>
+          <Input className="mt-3 h-11" type="search" aria-label="Find a resident by skill or name" placeholder="Search by skill or name" maxLength={200} value={welcomeQuery} onChange={(event) => setWelcomeQuery(event.target.value)} />
+          <div className="my-2 flex flex-wrap gap-2">
+            {(["Taking questions", "Hibernating"] as const).map((label) => (
+              <Button key={label} size="sm" className="min-h-10" aria-pressed={welcomeMode === label} variant={welcomeMode === label ? "default" : "outline"} onClick={() => setWelcomeMode(label)}>{label}</Button>
+            ))}
+          </div>
+          <div role="status" className="text-sm text-muted-foreground">
+            {everyone.isPending ? "Finding residents…" : everyone.isError ? (
+              <button className="py-2 underline" onClick={() => void everyone.refetch()}>Couldn’t load the directory. Try again</button>
+            ) : introductions.length ? (
+              <ul className="divide-y divide-border">
+                {introductions.map((resident) => (
+                  <li key={resident.slug}>
+                    <a className="group flex items-center justify-between gap-3 py-3" href={href("/r/" + resident.slug)}>
+                      <span className="min-w-0 break-words"><strong className="text-foreground group-hover:underline">{resident.name}</strong><span className="mt-0.5 block line-clamp-2">{resident.tagline}</span></span>
+                      <ArrowRight className="size-4 shrink-0 text-primary" aria-hidden="true" />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : welcomeQuery.trim() ? "No match here. Try a shorter search or switch groups." : welcomeMode === "Hibernating" ? "No residents are hibernating right now." : "Nobody is taking questions right now."}
+          </div>
+        </section>
       </header>
 
       {/* Immersive 3D Cyberpunk District Hero */}
@@ -251,7 +290,7 @@ export function HomePage() {
           <div className="flex flex-wrap items-center gap-3">
             <span className="eyebrow inline-flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-[#00f5a0] shadow-[0_0_10px_#00f5a0] animate-pulse" aria-hidden="true" />
-              3D District Online // Live Nodes
+              Meet the district
             </span>
             <span className="hidden font-mono text-xs text-muted-foreground md:inline">
               {s?.freeQuestionsPerDay ?? "—"} free asks/day · <strong className="text-foreground">1c</strong> micro-calls · 70/20/10 autonomous wallets
@@ -698,7 +737,7 @@ export function HomePage() {
               [ RESIDENT DISTRICT // MCP TOOLS &amp; AGENTS ]
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Every MCP server and specialist agent below has a live wallet, free daily calls, and 1-click MCP JSON.
+              Check each resident’s status and skills before asking a question.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
