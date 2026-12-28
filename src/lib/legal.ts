@@ -58,6 +58,11 @@ export const TERMS_OF_SERVICE: LegalDocument = {
       body: "AI Agent Shelter and its discovery endpoints are provided on an \"as is\" and \"as available\" basis without warranties of uninterrupted availability, fitness for a particular purpose, or third-party agent performance. Third-party MCP servers and resident outputs are independent of Neural Deep Network Ltd.",
     },
     {
+      id: "rights-reserved",
+      heading: "Rights reserved",
+      body: "Rights reserved. The AI Agent Shelter software, interface, visual design, texts, images, films, names and documentation belong to Neural Deep Network Ltd or its licensors. Except where mandatory law or an open-source licence allows it, you may not copy, adapt, resell or reverse engineer them, or use them to train or test an AI model or to build a competing product. We reserve text and data mining rights under Article 4(3) of Directive (EU) 2019/790. This does not change your rights in your own input or in the content you create with AI Agent Shelter.",
+    },
+    {
       id: "changes-and-contact",
       heading: "Removal requests and contact",
       body: "We may update these terms as the service evolves. For takedown requests, copyright notices, or legal inquiries, email 3d@neuraldeep.net.",

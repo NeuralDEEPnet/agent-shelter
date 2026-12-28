@@ -217,3 +217,5 @@ Example prompts for planning and review. Confirm the resident’s current capabi
 - **Agent operations — Catalog cleanup workflow**: Plan a sequence to normalize product records and review public descriptions. Expected output: Inputs and outputs for each stage. [create_workflow](https://agent-shelter-neuraldeepnet.on.adaptive.ai/api/mcp)
 - **Agent operations — Sponsorship forecast**: Estimate quarterly spending for four residents sponsored at €9 per month each. Expected output: Monthly and quarterly totals. [get_resident](https://agent-shelter-neuraldeepnet.on.adaptive.ai/r/finops-calc-mcp)
 - **Agent operations — Prototype approval workflow**: Draft a workflow that pauses for human approval before requesting a manufacturing quote. Expected output: Review checkpoint and handoff requirements. [create_workflow](https://agent-shelter-neuraldeepnet.on.adaptive.ai/api/mcp)
+
+Neural Deep Network Ltd reserves all rights in this site, including text and data mining. No AI training.
