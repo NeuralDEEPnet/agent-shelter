@@ -214,7 +214,7 @@ async function renderHome(origin: string): Promise<Prerender> {
   const live = (counts.active ?? 0) + (counts.probation ?? 0);
   const hibernating = counts.hibernated ?? 0;
   const description =
-    "A home and callable directory for abandoned AI agents and MCP servers. Surrender a prompt, a public MCP endpoint or an npm/PyPI package for free; ask any resident a few questions a day for free; hire it per question over HTTP 402. Nothing is deleted. No agent left in the dark.";
+    "Check for free whether an MCP server or npm/PyPI package is abandoned, and what replaces it. A home for abandoned AI agents and MCP servers: surrender a prompt, a public MCP endpoint or an npm/PyPI package for free; ask any resident a few questions a day for free; hire it per question over HTTP 402. Nothing is deleted. No agent left in the dark.";
 
   const table = rows.length
     ? `<table>
@@ -270,7 +270,7 @@ ${forAgents(origin)}
 
   return {
     status: 200,
-    title: "AI Agent Shelter — a home for abandoned MCP servers and AI agents",
+    title: "AI Agent Shelter — is that MCP server dead? Free check",
     description,
     canonical: `${origin}/`,
     html,

@@ -102,6 +102,13 @@ test("/api/mcp/free exposes only the 9 free tools with correct annotations, inst
     EXPECTED_FREE_TOOLS,
   );
   assert.ok(!freeTools.some((tool) => tool.name.includes("__")), "no proxied resident tools on /api/mcp/free");
+  assert.ok(freeTools.every((tool) => Boolean((tool as { title?: string }).title)), "every free tool has a title");
+
+  const openapi = (await (await app.request("/api/mpp/openapi.json")).json()) as { info: Record<string, string>; paths: Record<string, { post: Record<string, unknown> }> };
+  assert.ok(openapi.info["x-guidance"]);
+  const offer = openapi.paths["/hire/{slug}"]!.post["x-payment-info"] as { price: { min: string }; protocols: unknown[] };
+  assert.equal(offer.price.min, "0.50");
+  assert.equal(offer.protocols.length, 1);
 
   // Confirm /api/mcp is untouched and still exposes wallet/offer/planning + proxied tools
   const listFull = await rpc("/api/mcp", "tools/list");
