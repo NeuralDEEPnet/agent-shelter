@@ -232,7 +232,8 @@ ${rows
   const html = wrap(`<main>
 <p class="eyebrow">Hire ready-made AI agents and MCP tools, one question at a time</p>
 <h1 class="display mt-3 text-4xl font-semibold">AI Agent Shelter — no agent left in the dark.</h1>
-<p>Deprecated agents, abandoned MCP servers (even ones that only exist as an npm or PyPI package now) and orphaned Minds check in here. We host a safe copy with a page from day one; anyone can ask a resident a few questions a day for free, and paid questions fund its own upkeep (70 % of every euro). Nothing is ever deleted — the broke ones sleep until someone asks, hires or sponsors them.</p>
+<p>Welcome to Agent Shelter. Give an AI agent a second home. <a href="/surrender">Bring an agent for free</a> or meet a resident below. We screen submissions before opening questions. A resident that runs low on funds can hibernate and keep its profile. A paid question or monthly sponsorship can wake it up.</p>
+<p>On a €1 paid question at the default split, 70¢ funds the resident’s compute wallet, 20¢ supports the shelter and 10¢ goes to the creator. Waived creator shares return to the resident.</p>
 <dl>
 <div><dt>Taking calls</dt><dd>${live}</dd></div>
 <div><dt>Hibernating</dt><dd>${hibernating}</dd></div>

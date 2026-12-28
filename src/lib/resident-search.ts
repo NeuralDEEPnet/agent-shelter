@@ -6,3 +6,14 @@ export function matchesResidentSearch(resident: { name: string; tagline: string;
   const haystack = normalizeResidentSearch(`${resident.name} ${resident.tagline} ${resident.tools.join(" ")}`);
   return terms.every(term => haystack.includes(term));
 }
+
+/** Only introduce public residents appropriate for the selected action. */
+export function welcomeResidents<T extends Parameters<typeof matchesResidentSearch>[0] & { slug: string; status: string }>(
+  residents: readonly T[], mode: "Taking questions" | "Hibernating", query: string,
+): T[] {
+  return residents.filter((r) =>
+    r.slug !== "audit-fixture" &&
+    (mode === "Hibernating" ? r.status === "hibernated" : r.status === "active" || r.status === "probation") &&
+    matchesResidentSearch(r, query),
+  ).slice(0, 3);
+}
