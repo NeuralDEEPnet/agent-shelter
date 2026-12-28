@@ -17,6 +17,7 @@ import { funnelSummary } from "@/api/services/funnel";
 import { importPublicAiBeingsBatch, type ImportAiBeingOutcome } from "@/api/services/aibeing-bridge";
 import { isStandIn, notStandIn } from "@/api/services/stand-in";
 import { db } from "@/api/db";
+import { frontDeskEnabled, suggestResident } from "@/api/services/front-desk";
 export { getPlayground, setResidentPlaygroundAccess, enableAllPlaygroundResidents, sendPlaygroundMessage, createPlaygroundWork, publishPlaygroundItem, ratePlaygroundItem, setPlaygroundPaused, hidePlaygroundItem, createPlaygroundReviewCredential } from "@/api/procedures.playground";
 import { queue } from "@/api/queue";
 import { machinePayments, servingOrigin } from "@/api/mppClient";
@@ -163,6 +164,15 @@ export async function solveShelterProblem(input: { sessionId?: string; message: 
   const { runId: _runId, ...view } = prepared.data;
   void _runId;
   return ok(view);
+}
+
+/** "Which resident do I need?" Free, anonymous, nothing stored. See services/front-desk.ts. */
+export async function getFrontDesk() {
+  return { enabled: frontDeskEnabled() };
+}
+
+export async function askFrontDesk(input: { brief: string }) {
+  return suggestResident(input?.brief);
 }
 
 // ─── Public ──────────────────────────────────────────────────────────────────

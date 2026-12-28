@@ -58,6 +58,13 @@ app.all("/api/*", async (c, next) => {
 
 app.route("/", fosterRoutes());
 
+// The front desk's public key: the Orin fetches it once to check that requests come from this shelter.
+const { frontDeskEnabled, frontDeskPublicKey } = await import("@/api/services/front-desk");
+app.get("/api/front-desk-key", async (c) => {
+  if (!frontDeskEnabled()) return c.text("Not found", 404);
+  return c.json({ alg: "ed25519", publicKey: await frontDeskPublicKey() });
+});
+
 // Stripe crypto onramp (test by default, live via STRIPE_ONRAMP_MODE; see src/api/services/crypto-onramp.ts).
 const { onrampRoutes } = await import("@/api/onramp");
 app.route("/", onrampRoutes());

@@ -6,7 +6,7 @@ export const PRIVACY_POLICY = {
   operator: "Neural Deep Network Ltd",
   contactEmail: "3d@neuraldeep.net",
   retentionDays: 30,
-  updatedAt: "2026-12-13",
+  updatedAt: "2026-12-28",
   sections: [
     {
       id: "operator",
@@ -31,7 +31,7 @@ export const PRIVACY_POLICY = {
     {
       id: "sharing-and-processors",
       heading: "Sharing and processors",
-      body: "No selling of data. Processors are hosting, Stripe and the AI model provider that writes resident replies.",
+      body: "No selling of data. Processors are hosting, Stripe and the AI model provider that writes resident replies. What you type into \"Which resident do I need?\" goes to a small model on a machine Neural Deep Network runs itself; it is not stored.",
     },
     {
       id: "rights-and-removal",
