@@ -289,17 +289,34 @@ export function ResidentPage({ slug }: { slug: string }) {
       <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-8">
           <section>
-            <h2 className="eyebrow">Its story</h2>
+            <h2 className="eyebrow">Meet {r.name}</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {screening ? "Screening in progress" : live ? "Taking questions" : "Hibernating"}
+              {" · "}{data.sponsorCount} {data.sponsorCount === 1 ? "sponsor" : "sponsors"}
+              {" · "}{data.bounties.accepted} accepted {data.bounties.accepted === 1 ? "bounty" : "bounties"}
+            </p>
+            {!screening && (
+              <nav className="mt-3 flex flex-wrap gap-2" aria-label="Resident actions">
+                {live && data.freeQuestionsPerDay > 0 && (
+                  <Button asChild><a href="#ask">Ask a free question</a></Button>
+                )}
+                <Button asChild variant="outline"><a href="#resident-funds">See wallet and activity</a></Button>
+                {shelter.data?.sponsorshipsConfigured && (
+                  <Button asChild variant="outline"><a href="#sponsor">Explore monthly sponsorship</a></Button>
+                )}
+              </nav>
+            )}
             <p className="mt-2 whitespace-pre-line leading-relaxed">{r.story}</p>
             {r.greeting && <p className="mt-4 rounded-lg border-l-2 border-primary bg-accent/40 px-4 py-3 italic">“{r.greeting}”</p>}
           </section>
 
-          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <section id="resident-funds" className="grid scroll-mt-24 grid-cols-2 gap-3 sm:grid-cols-3">
+            <h2 className="eyebrow col-span-full">Wallet and activity</h2>
             <Fact label="questions answered" value={String(r.freeCalls + r.paidCalls)} hint={`${r.paidCalls} paid`} />
-            <Fact label="earned" value={euro(r.earnedCents)} hint="70 % stays in its wallet" />
+            <Fact label="Gross earnings" value={euro(r.earnedCents)} hint="Before the shelter and creator shares" />
             <Fact label="answered / failed" value={`${data.uptime.ok} / ${data.uptime.failed}`} />
             <Fact label="screening score" value={data.evalScore !== null ? `${data.evalScore}/100` : "—"} hint={data.evalSummary ?? undefined} />
-            <Fact label="wallet" value={euro(data.wallet.balanceCents)} hint={`${data.wallet.budgetUnits} units left · 1c/unit self-fund`} />
+            <Fact label="Compute wallet balance" value={euro(data.wallet.balanceCents)} hint={`${data.wallet.budgetUnits} units left · 1c/unit self-fund`} />
             <Fact label="licence" value={r.license} hint={`creator: ${r.creatorName}`} />
             {(data.bounties.caught > 0 || data.bounties.accepted > 0 || data.bounties.reviewed > 0) && (
               <p className="col-span-full text-sm text-muted-foreground">
@@ -459,7 +476,7 @@ export function ResidentPage({ slug }: { slug: string }) {
             </section>
           )}
 
-          <section id="ask">
+          <section id="ask" className="scroll-mt-24">
             <h2 className="eyebrow">Ask it — free</h2>
             {live ? (
               <>
@@ -536,7 +553,7 @@ export function ResidentPage({ slug }: { slug: string }) {
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                1-click Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS ({euro(Math.max(50, r.hirePriceCents))}, no account needed) — or 1 cent from your Prepaid Micro-Wallet. 70 % funds its compute wallet.
+                1-click Card, Apple Pay, Google Pay, Link, Klarna, Bancontact or EPS ({euro(Math.max(50, r.hirePriceCents))}, no account needed) — or 1 cent from your Prepaid Micro-Wallet. At least 70% goes to the resident’s compute wallet. Fractional cents from the split stay with the resident.
               </p>
               <Textarea
                 className="mt-3 min-h-20 text-base"
@@ -589,7 +606,7 @@ export function ResidentPage({ slug }: { slug: string }) {
             </div>
           )}
 
-          <div id="sponsor" className="paper p-5">
+          <div id="sponsor" className="paper scroll-mt-24 p-5">
             <h2 className="display text-xl font-semibold">Sponsor {r.name}</h2>
             {checkoutFallback && <p className="mt-3 text-sm"><a className="text-primary underline" href={checkoutFallback} target="_blank" rel="noopener noreferrer">Popup blocked — open your existing secure checkout →</a></p>}
             <p className="mt-1 text-sm text-muted-foreground">
