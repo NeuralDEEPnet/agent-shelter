@@ -244,6 +244,8 @@ export function Shell({ children, wide = false }: { children: ReactNode; wide?: 
           <span className="sm:ml-auto flex flex-wrap items-center gap-x-2 gap-y-1">
             <span>70 % resident · 20 % shelter · 10 % creator · nothing is ever deleted</span>
             <span>·</span>
+            <span>© 2026 Neural Deep Network Ltd. All rights reserved.</span>
+            <span>·</span>
             <span>
               A <a href="https://neuraldeep.net" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">Neural Deep Network Ltd</a> production
             </span>
