@@ -1,0 +1,29 @@
+{
+  "remote": "git@github.com:NeuralDEEPnet/agent-shelter.git",
+  "mirror": "~/.git-mirrors/agent-shelter",
+  "sshKey": "~/.ssh/deploy_agent_shelter",
+  "authorName": "Adaptive (agent-shelter)",
+  "vendor": [
+    {
+      "name": "model-router",
+      "from": "/home/computer/shared/model-router"
+    },
+    {
+      "name": "mpp-kit",
+      "from": "/home/computer/shared/mpp-kit"
+    }
+  ],
+  "exclude": [
+    "dev-api-exports.d.ts",
+    ".github",
+    "src/api/private",
+    "scripts/verify-new-year-offer.private.test.ts",
+    "server.json",
+    "glama.json",
+    "docs/listings",
+    "llms.txt"
+  ],
+  "checks": [
+    "npm run check:types"
+  ]
+}
