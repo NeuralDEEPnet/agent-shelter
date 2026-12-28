@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { ConnectButtons } from "@/components/shelter/connect-buttons";
+import { FrontDesk } from "@/components/shelter/front-desk";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
 import { NewYearOfferCard } from "@/components/shelter/new-year-offer-card";
 import { PixelCity } from "@/components/shelter/pixel-city";
@@ -686,6 +687,8 @@ export function HomePage() {
           </div>
         </section>
       )}
+
+      <FrontDesk />
 
       {/* Main Resident & MCP Tool Directory */}
       <section id="resident-district" className="district-panel min-w-0 scroll-mt-24" aria-labelledby="district-heading">

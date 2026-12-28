@@ -107,6 +107,9 @@ const serverSchema = z.object({
    */
   OVERFLOW_TOKEN_SECRET: z.string().optional(),
 
+  /** Public https origin of the Orin's Shelter helper (the front desk). Unset = the front desk is not shown. */
+  SHELTER_HELPER_URL: z.string().optional(),
+
   // Stripe (sponsorships) through the computer's Composio connection.
   STRIPE_CONNECTED_ACCOUNT_ID: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
