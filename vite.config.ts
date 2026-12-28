@@ -54,6 +54,27 @@ function timestampedLogger() {
   };
 }
 
+function rightsReservationHeadersPlugin(): import("vite").Plugin {
+  const applyHeaders = (
+    _req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    next: () => void,
+  ) => {
+    res.setHeader("tdm-reservation", "1");
+    res.setHeader("Content-Usage", "train-ai=n");
+    next();
+  };
+  return {
+    name: "shelter:rights-reservation-headers",
+    configureServer(server) {
+      server.middlewares.use(applyHeaders);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(applyHeaders);
+    },
+  };
+}
+
 export default ({ mode }: { mode: "development" | "production" }) => {
   console.log(`Started vite server in mode: ${mode}`);
   // Vite evaluates its config before loading `import.meta.env`. Do not import
@@ -64,7 +85,7 @@ export default ({ mode }: { mode: "development" | "production" }) => {
 
   return defineConfig({
     // shelterPrerender: server-rendered fragments for non-JS fetchers (see vite.prerender-plugin.ts).
-    plugins: [tsconfigPaths(), react(), tailwindcss(), shelterPrerender({ apiPort: port + 1 })],
+    plugins: [rightsReservationHeadersPlugin(), tsconfigPaths(), react(), tailwindcss(), shelterPrerender({ apiPort: port + 1 })],
     customLogger: timestampedLogger(),
     server: {
       port,

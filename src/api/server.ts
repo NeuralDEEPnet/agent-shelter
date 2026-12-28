@@ -25,6 +25,24 @@ const { machineRoutes } = await import("@/api/machine");
 const { machinePayments } = await import("@/api/mppClient");
 
 const app = new Hono();
+app.use("*", async (c, next) => {
+  c.header("tdm-reservation", "1");
+  c.header("Content-Usage", "train-ai=n");
+  await next();
+  try {
+    c.res.headers.set("tdm-reservation", "1");
+    c.res.headers.set("Content-Usage", "train-ai=n");
+  } catch {
+    const headers = new Headers(c.res.headers);
+    headers.set("tdm-reservation", "1");
+    headers.set("Content-Usage", "train-ai=n");
+    c.res = new Response(c.res.body, {
+      status: c.res.status,
+      statusText: c.res.statusText,
+      headers,
+    });
+  }
+});
 const { industrialRoutes } = await import("@/api/industrial");
 app.route("/api/industrial", industrialRoutes());
 

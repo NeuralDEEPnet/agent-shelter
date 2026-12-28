@@ -214,9 +214,11 @@ export function buildDiscovery(dir: string = root): Record<string, string> {
     out[file] = json(registry);
   }
 
-  const groups = ["*", "GPTBot", "ChatGPT-User", "OAI-SearchBot", "ClaudeBot", "Claude-User", "PerplexityBot", "Googlebot", "Bingbot"];
+  const groups = ["*", "ChatGPT-User", "OAI-SearchBot", "Claude-User", "PerplexityBot", "Googlebot", "Bingbot"];
+  const aiTrainingBlock =
+    `# Rights reserved: no AI training. Search and AI answers stay welcome.\nUser-agent: GPTBot\nUser-agent: ClaudeBot\nUser-agent: Google-Extended\nUser-agent: Applebot-Extended\nUser-agent: CCBot\nUser-agent: __usage_ai-training\nDisallow: /`;
   out["public/robots.txt"] =
-    `# Public pages and discovery are crawlable. These are crawler hints, not access control.\n\n${groups.map((g) => `User-agent: ${g}\nAllow: /\nDisallow: /api/\nAllow: /api/mpp/catalog$\nAllow: /api/mpp/openapi.json$\nAllow: /api/shelter/sitemap.xml$\nAllow: /api/shelter/llms.txt$`).join("\n\n")}\n\nSitemap: ${origin}/sitemap.xml\n`;
+    `# Public pages and discovery are crawlable. These are crawler hints, not access control.\n\n${groups.map((g) => `User-agent: ${g}\n${g === "*" ? "Content-Usage: train-ai=n\n" : ""}Allow: /\nDisallow: /api/\nAllow: /api/mpp/catalog$\nAllow: /api/mpp/openapi.json$\nAllow: /api/shelter/sitemap.xml$\nAllow: /api/shelter/llms.txt$`).join("\n\n")}\n\n${aiTrainingBlock}\n\nSitemap: ${origin}/sitemap.xml\n`;
   return out;
 }
 

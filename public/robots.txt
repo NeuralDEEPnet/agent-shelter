@@ -1,14 +1,7 @@
 # Public pages and discovery are crawlable. These are crawler hints, not access control.
 
 User-agent: *
-Allow: /
-Disallow: /api/
-Allow: /api/mpp/catalog$
-Allow: /api/mpp/openapi.json$
-Allow: /api/shelter/sitemap.xml$
-Allow: /api/shelter/llms.txt$
-
-User-agent: GPTBot
+Content-Usage: train-ai=n
 Allow: /
 Disallow: /api/
 Allow: /api/mpp/catalog$
@@ -25,14 +18,6 @@ Allow: /api/shelter/sitemap.xml$
 Allow: /api/shelter/llms.txt$
 
 User-agent: OAI-SearchBot
-Allow: /
-Disallow: /api/
-Allow: /api/mpp/catalog$
-Allow: /api/mpp/openapi.json$
-Allow: /api/shelter/sitemap.xml$
-Allow: /api/shelter/llms.txt$
-
-User-agent: ClaudeBot
 Allow: /
 Disallow: /api/
 Allow: /api/mpp/catalog$
@@ -71,5 +56,14 @@ Allow: /api/mpp/catalog$
 Allow: /api/mpp/openapi.json$
 Allow: /api/shelter/sitemap.xml$
 Allow: /api/shelter/llms.txt$
+
+# Rights reserved: no AI training. Search and AI answers stay welcome.
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: CCBot
+User-agent: __usage_ai-training
+Disallow: /
 
 Sitemap: https://agent-shelter-neuraldeepnet.on.adaptive.ai/sitemap.xml
