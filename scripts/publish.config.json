@@ -24,6 +24,8 @@
     "llms.txt"
   ],
   "checks": [
-    "npm run check:types"
-  ]
+    "npm run check:types",
+    "npx tsx scripts/sync-discovery.ts && git diff --exit-code -- llms.txt public"
+  ],
+  "authorEmail": "adaptive@users.noreply.github.com"
 }
