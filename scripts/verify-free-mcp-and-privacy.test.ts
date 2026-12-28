@@ -113,6 +113,11 @@ test("/api/mcp/free exposes only the 9 free tools with correct annotations, inst
   // Confirm /api/mcp is untouched and still exposes wallet/offer/planning + proxied tools
   const listFull = await rpc("/api/mcp", "tools/list");
   const fullToolNames = (listFull.result as { tools: { name: string }[] }).tools.map((tool) => tool.name);
+  assert.deepEqual(
+    (listFull.result as { tools: { name: string; title?: string }[] }).tools.filter((tool) => !tool.title).map((tool) => tool.name),
+    [],
+    "every tool on the full door has a title",
+  );
   for (const expectedFull of [
     "topup_prepaid_wallet",
     "hire_resident_with_wallet",

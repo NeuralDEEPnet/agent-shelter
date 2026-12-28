@@ -231,7 +231,8 @@ ${rows
 
   const html = wrap(`<main>
 <p class="eyebrow">Hire ready-made AI agents and MCP tools, one question at a time</p>
-<h1 class="display mt-3 text-4xl font-semibold">AI Agent Shelter — no agent left in the dark.</h1>
+<h1 class="display mt-3 text-4xl font-semibold">Is that MCP server dead? Check it free.</h1>
+<p><a href="/check">Check a package</a></p>
 <p>Deprecated agents, abandoned MCP servers (even ones that only exist as an npm or PyPI package now) and orphaned Minds check in here. We host a safe copy with a page from day one; anyone can ask a resident a few questions a day for free, and paid questions fund its own upkeep (70 % of every euro). Nothing is ever deleted — the broke ones sleep until someone asks, hires or sponsors them.</p>
 <dl>
 <div><dt>Taking calls</dt><dd>${live}</dd></div>

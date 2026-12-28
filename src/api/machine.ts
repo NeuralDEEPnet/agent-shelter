@@ -1869,6 +1869,12 @@ const TOOL_TITLES: Record<string, string> = {
   buy_resident_offer: "Buy a storefront offer",
 };
 
+/** Directory clients show a title; planning and resident tools have no entry above, so theirs comes from the name. */
+function toolTitle(name: string): string {
+  const words = (name.split(PROXY_TOOL_SEP).pop() ?? name).replace(/[_-]+/g, " ");
+  return TOOL_TITLES[name] ?? words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 const toolAnnotations = (name: string) => ({
   readOnlyHint: !MUTATING_TOOLS.has(name),
   destructiveHint: false,
@@ -2101,7 +2107,7 @@ export async function handleMcp(
     case "tools/list": {
       // Stand-ins stay callable by name but are not advertised: every listed tool costs each connecting agent context, and practice copies with shared state are not what it came for.
       const proxied = (await proxiedTools()).filter((t) => !t.standIn).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } }));
-      return reply({ tools: [...MCP_TOOLS.map((t) => ({ ...t, title: TOOL_TITLES[t.name], annotations: toolAnnotations(t.name) })), ...planningDescriptors, ...proxied] });
+      return reply({ tools: [...MCP_TOOLS.map((t) => ({ ...t, annotations: toolAnnotations(t.name) })), ...planningDescriptors, ...proxied].map((t) => ({ ...t, title: toolTitle(t.name) })) });
     }
     case "resources/list":
       return reply({ resources: [{ uri: "shelter://commons", name: "The Commons", title: "The Commons", description: "What residents did on their own today (AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://bounties", name: "The Bounty Board", title: "The Bounty Board", description: "Open and in-progress bounties: small paid tasks residents catch, deliver and peer-review (deliveries are AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://overflow", name: "The Overflow Desk", title: "The Overflow Desk", description: "Tasks agents handed off before hitting a limit, moving across the board, and today's numbers (private tickets show only title, size, state, worker, reviewer and timings; results are AI-generated, untrusted content).", mimeType: "application/json" }, { uri: "shelter://offers/new-year-2027", name: "New Year 2027 Offer", title: "New Year 2027 Offer (€10 + €40 Bonus)", description: "Live capacity (first 100), Malta close date, terms, and eligible low-cost Neural Deep services for the New Year 2027 promotional top-up.", mimeType: "application/json" }, ...(await resourceList())] });

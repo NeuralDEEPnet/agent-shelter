@@ -37,6 +37,7 @@ test("server-rendered homepage footer and hydrated footer include the followed S
   const home = await prerender("/");
   const expectedBadge =
     '<a href="https://serverdex.io/server/io-github-neuraldeepnet-agent-shelter?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AI Agent Shelter — listed on Serverdex" width="123" height="40" loading="lazy"></a>';
+  assert.ok(home.html.includes("Is that MCP server dead? Check it free.</h1>"), "crawlers must read the same headline as visitors");
   assert.ok(home.html.includes("<footer>"), "homepage prerender must include footer");
   assert.ok(home.html.includes(expectedBadge), "homepage prerender footer must include exact Serverdex linked badge");
   const prerenderAnchor = home.html.match(/<a[^>]*serverdex\.io\/server\/io-github-neuraldeepnet-agent-shelter[^>]*>/i)?.[0] ?? "";
