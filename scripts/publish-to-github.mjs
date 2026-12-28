@@ -23,7 +23,7 @@ const SKIP_DIR_ANYWHERE = new Set([".git", "node_modules", "__pycache__"]);
 const SKIP_TOP_DIR = new Set(["dist", "dist-ssr", "dist-wall", "generated", "logs"]);
 const SKIP_FILE = [/^\.env(\..*)?$/, /\.env$/, /\.db$/, /\.db-(shm|wal)$/, /\.sqlite/, /\.log$/, /\.pem$/, /\.key$/, /^\.DS_Store$/, /^\.zerogpu-quota.*\.json$/];
 // Rewritten by tools on every machine. GitHub's copy wins.
-const GENERATED = new Set(["package-lock.json", "dev-api-exports.d.ts"]);
+const GENERATED = new Set(["package-lock.json"]);
 const SECRET = /(nvapi-[A-Za-z0-9_-]{20,}|\bhf_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|AQ\.[A-Za-z0-9_-]{35,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
 const MASS_DELETE = 20;
 
