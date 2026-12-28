@@ -1,7 +1,7 @@
 // Run: node --test scripts/publish-to-github.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -144,5 +144,106 @@ test("checks run against the app folder's installed packages", () => {
   assert.equal(s.run().code, 0);
   assert.equal(s.merged("new.txt"), "x\n");
   assert.equal(s.merged("node_modules/dep/ok"), null);
+  s.done();
+});
+
+test("--sync replaces a stale copy with main's version", () => {
+  const s = setup();
+  s.run();
+  s.othersCommit("old.txt", "improved\n");
+  s.run({ sync: true });
+  write(s.app, "old.txt", "old\n");
+  const result = s.run({ sync: true });
+  assert.deepEqual(result.written, ["old.txt"]);
+  assert.equal(readFileSync(join(s.app, "old.txt"), "utf8"), "improved\n");
+  s.done();
+});
+
+test("refuses a new secret in a test file, but not one GitHub already has", () => {
+  const s = setup();
+  const fixture = `const k = "sk_live_${"a1".repeat(12)}";\n`;
+  s.othersCommit("fixture.test.ts", fixture);
+  write(s.app, "fixture.test.ts", fixture);
+  s.run();
+  write(s.app, "fixture.test.ts", `${fixture}// edited\n`);
+  assert.equal(s.run().code, 0);
+  write(s.app, "leak.test.ts", `const k = "sk_live_${"b2".repeat(12)}";\n`);
+  assert.throws(() => s.run(), /Secret-like/);
+  assert.equal(s.merged("leak.test.ts"), null);
+  s.done();
+});
+
+test("a first run does not delete on a guessed starting point", () => {
+  const s = setup();
+  rmSync(join(s.app, "old.txt"));
+  assert.throws(() => s.run(), /--base/);
+  assert.equal(s.merged("old.txt"), "old\n");
+  assert.equal(s.run({ base: "HEAD" }).code, 0);
+  assert.equal(s.merged("old.txt"), null);
+  s.done();
+});
+
+test("a file can become a folder and a folder a file", () => {
+  const s = setup();
+  s.othersCommit("dir/inner.txt", "i\n");
+  write(s.app, "dir/inner.txt", "i\n");
+  s.run();
+  rmSync(join(s.app, "dir"), { recursive: true });
+  write(s.app, "dir", "now a file\n");
+  rmSync(join(s.app, "old.txt"));
+  write(s.app, "old.txt/part.txt", "now a folder\n");
+  assert.equal(s.run().code, 0);
+  assert.equal(s.merged("dir"), "now a file\n");
+  assert.equal(s.merged("old.txt/part.txt"), "now a folder\n");
+  s.done();
+});
+
+test("a changed vendored manifest refreshes the lockfile", () => {
+  const s = setup();
+  s.othersCommit("package-lock.json", "{}\n");
+  s.othersCommit("feature.txt", "f\n");
+  write(s.app, "feature.txt", "f\n");
+  s.run();
+  write(s.root, "shared/model-router/package.json", `${JSON.stringify({ name: "model-router", version: "1.0.0" })}\n`);
+  const messages = [];
+  s.run({ log: (line) => messages.push(line) });
+  assert.deepEqual(messages.filter((m) => m.startsWith("Warning")), []);
+  assert.notEqual(s.merged("package-lock.json"), "{}\n");
+  s.done();
+});
+
+test("publishes a mode change and a file removed from a vendored package", () => {
+  const s = setup();
+  write(s.root, "shared/model-router/a.js", "a\n");
+  write(s.root, "shared/model-router/gone.js", "g\n");
+  s.run();
+  rmSync(join(s.root, "shared/model-router/gone.js"));
+  chmodSync(join(s.app, "old.txt"), 0o755);
+  s.run();
+  assert.equal(s.merged("packages/model-router/gone.js"), null);
+  assert.equal(s.merged("packages/model-router/a.js"), "a\n");
+  assert.match(git(s.other, "ls-files", "-s", "old.txt"), /^100755/);
+  s.done();
+});
+
+test("--sync does not move the starting point past vendored code it does not write", () => {
+  const s = setup();
+  write(s.root, "shared/model-router/a.js", lines("top", "1", "2", "3", "4", "5", "end"));
+  s.run();
+  s.othersCommit("packages/model-router/a.js", lines("top", "1", "2", "3", "4", "5", "end by Codex"));
+  s.run({ sync: true });
+  write(s.root, "shared/model-router/a.js", lines("top by Tom", "1", "2", "3", "4", "5", "end"));
+  s.run();
+  assert.equal(s.merged("packages/model-router/a.js"), lines("top by Tom", "1", "2", "3", "4", "5", "end by Codex"));
+  s.done();
+});
+
+test("refuses the key formats the old push scripts refused", () => {
+  const s = setup();
+  s.run();
+  for (const key of [`AQ.${"a.".repeat(12)}`, `ndnstand_${"a1".repeat(12)}`, `M${"a".repeat(23)}.${"b".repeat(6)}.${"c".repeat(27)}`]) {
+    write(s.app, "leak.ts", `const k = "${key}";\n`);
+    assert.throws(() => s.run(), /Secret-like/);
+  }
   s.done();
 });
