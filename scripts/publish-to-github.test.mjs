@@ -136,3 +136,13 @@ test("a failing check keeps the change off main", () => {
   assert.equal(s.merged("new.txt"), null);
   s.done();
 });
+
+test("checks run against the app folder's installed packages", () => {
+  const s = setup({ checks: ["test -f node_modules/dep/ok"] });
+  write(s.app, "node_modules/dep/ok", "");
+  write(s.app, "new.txt", "x\n");
+  assert.equal(s.run().code, 0);
+  assert.equal(s.merged("new.txt"), "x\n");
+  assert.equal(s.merged("node_modules/dep/ok"), null);
+  s.done();
+});

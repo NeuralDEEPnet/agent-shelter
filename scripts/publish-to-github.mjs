@@ -14,7 +14,7 @@
 // Exit codes: 0 done, 1 refused (nothing pushed), 2 pushed to a branch for someone to merge.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 const SKIP_DIR_ANYWHERE = new Set([".git", "node_modules", "__pycache__"]);
 const SKIP_TOP_DIR = new Set(["dist", "dist-ssr", "dist-wall", "generated", "logs"]);
 const SKIP_FILE = [/^\.env(\..*)?$/, /\.env$/, /\.db$/, /\.db-(shm|wal)$/, /\.sqlite/, /\.log$/, /\.pem$/, /\.key$/, /^\.DS_Store$/, /^\.zerogpu-quota.*\.json$/];
-// Rewritten by tools on every machine. GitHub's copy wins.
+// Rewritten by npm on every machine. GitHub's copy wins.
 const GENERATED = new Set(["package-lock.json"]);
 const SECRET = /(nvapi-[A-Za-z0-9_-]{20,}|\bhf_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|AQ\.[A-Za-z0-9_-]{35,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
 const MASS_DELETE = 20;
@@ -229,16 +229,16 @@ export function publish(options) {
         if (!dirty) throw new Refused(`Could not merge main: ${merge.stderr}`);
         return toBranch(`Someone else changed the same lines:\n  ${clash.split("\n").join("\n  ")}`);
       }
-      if (round === 0) {
-        for (const check of config.checks ?? []) {
-          const result = spawnSync(check, { cwd: work, env, shell: true, encoding: "utf8" });
-          if (result.status !== 0) {
-            if (!dirty) throw new Refused(`Check failed: ${check}\n${result.stdout}${result.stderr}`);
-            return toBranch(`Check failed on the merged code: ${check}\n${result.stdout}${result.stderr}`);
-          }
-        }
-      }
       if (!dirty) break;
+      // Checked on every round: if main moved, this is different code.
+      for (const check of config.checks ?? []) {
+        // The scratch copy has no installed packages, so it borrows the app folder's.
+        for (const dir of ["node_modules", "generated"]) {
+          if (existsSync(join(app, dir)) && !existsSync(join(work, dir))) symlinkSync(join(app, dir), join(work, dir), "dir");
+        }
+        const result = spawnSync(check, { cwd: work, env, shell: true, encoding: "utf8", maxBuffer: 1 << 29 });
+        if (result.status !== 0) return toBranch(`Check failed on the merged code: ${check}\n${result.stdout}${result.stderr}`);
+      }
       const push = attempt(work, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
       if (push.status === 0) { pushed = true; break; }
     }

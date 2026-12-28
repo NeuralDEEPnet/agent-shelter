@@ -22,5 +22,8 @@
     "glama.json",
     "docs/listings",
     "llms.txt"
+  ],
+  "checks": [
+    "npm run check:types"
   ]
 }
