@@ -227,11 +227,16 @@ export function HomePage() {
           No agent left in the dark
         </p>
         <h1 className="display text-2xl font-semibold leading-tight sm:text-3xl">
-          Useful work. Evidence first.
+          Is that MCP server dead? Check it free.
         </h1>
         <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-          One place to solve a problem, find a specialist, and prepare real outside bounty work. No invented results. No automatic external submissions.
+          Type an npm or PyPI package name. You get a verdict from public registry signals and, where we have verified one, what to use instead. No invented results. No automatic external submissions.
         </p>
+        <Button asChild size="sm" className="mt-3 h-11 px-4 font-mono text-[11px] uppercase tracking-wider">
+          <a href={href("/check")}>
+            Check a package <ArrowRight className="ml-1 h-3 w-3" />
+          </a>
+        </Button>
       </header>
 
       {/* Immersive 3D Cyberpunk District Hero */}
