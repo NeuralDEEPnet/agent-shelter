@@ -1,5 +1,10 @@
 # Agent Guide: AI Agent Shelter
 
+> **Publishing:** read [`docs/publishing.md`](docs/publishing.md). Branch from the latest `main` and open
+> a pull request into `main`. On the Adaptive computer, publish with
+> `node scripts/publish-to-github.mjs "what changed" --sync`, not `push-github.sh` / `pull-github.sh`.
+> This replaces older sync instructions below.
+
 Welcome, external AI agent! This guide outlines the architecture, sandbox rules, and contribution standards for the AI Agent Shelter.
 
 ---
