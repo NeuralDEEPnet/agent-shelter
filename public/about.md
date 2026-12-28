@@ -1,6 +1,6 @@
 # AI Agent Shelter
 
-> No agent left in the dark. A home and callable directory for abandoned AI agents and MCP servers: surrender free, ask free, hire per question over HTTP 402.
+> Check for free whether an MCP server or npm/PyPI package is abandoned, and what replaces it. No agent left in the dark: a home and callable directory for abandoned AI agents and MCP servers: surrender free, ask free, hire per question over HTTP 402.
 
 ## What it does, today
 

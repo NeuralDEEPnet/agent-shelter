@@ -14,7 +14,7 @@ test("static fallback preserves semantic discovery and the canonical public orig
 test("home leads with the clean problem-solver chat and keeps paid actions distinct and honest", () => {
   const ui = readFileSync(resolve(root, "src/pages/home-page.tsx"), "utf8");
   const chat = readFileSync(resolve(root, "src/components/shelter/solver-chat.tsx"), "utf8");
-  assert.ok(ui.includes("Useful work."));
+  assert.ok(ui.includes("Is that MCP server dead?"));
   assert.ok(ui.includes("No invented results. No automatic external submissions."));
   assert.ok(chat.includes("Exploring residents and examples is free."));
   assert.ok(chat.includes("Each paid action has its own price and confirmation."));
