@@ -3,8 +3,8 @@ import { z } from "zod";
 import { env } from "@/lib/env";
 
 /**
- * Direct, owner-key Gemini calls only. No silent platform-billed fallback.
- * Residents are bounded prompt-in / answer-out work; no delegated agent runs.
+ * Direct, owner-key model calls only (Google AI Studio Gemini + OpenRouter fallback).
+ * No silent platform-billed fallback. Residents are bounded prompt-in / answer-out work; no delegated agent runs.
  */
 
 export const EVAL_ROUTE = route("eval");
@@ -25,6 +25,16 @@ export const GEMINI_VERIFIED_BYOP_MODELS = new Set([
   "gemini-3.8-flash",
   "gemini-2.5-flash",
 ]);
+/** Verified live OpenRouter :free models (2026-12-29); safe on $0-credit free tier (50 reqs/day). */
+export const OPENROUTER_FREE_CHAIN = [
+  "google/gemma-4-31b-it:free",
+  "z-ai/glm-5.3:free",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "openrouter/free",
+] as const;
+export const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_REFERER = "https://www.agents.neuraldeep.net";
+const OPENROUTER_TITLE = "AI Agent Shelter";
 
 /** Metered unit: one model call (any size within the caps) = 1 unit. */
 export const UNIT_PER_CALL = 1;
@@ -105,13 +115,56 @@ function describeModelFailure(error: unknown): ModelCallError {
   return new ModelCallError(detail, detail);
 }
 
+function readOptionalEnv(name: "GEMINI_API_KEY" | "OPENROUTER_API_KEY" | "OPENROUTER_MODEL" | "OPENROUTER_PRO_MODEL"): string {
+  const raw = Object.prototype.hasOwnProperty.call(process.env, name)
+    ? (process.env[name] ?? "")
+    : (env[name] ?? "");
+  return raw.trim();
+}
+
 export function serverGeminiKey(): string | null {
-  const raw = (env.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY ?? "").trim();
+  const raw = readOptionalEnv("GEMINI_API_KEY");
   return raw.length >= 12 && raw.length <= 512 && !/\s/.test(raw) ? raw : null;
 }
 
+export function serverOpenRouterKey(): string | null {
+  const raw = readOptionalEnv("OPENROUTER_API_KEY");
+  return raw.length >= 12 && raw.length <= 512 && !/\s/.test(raw) ? raw : null;
+}
+
+export function openRouterModelChain(tier: "fast" | "pro" = "fast"): string[] {
+  const proOverride = tier === "pro" ? readOptionalEnv("OPENROUTER_PRO_MODEL") : "";
+  const defaultOverride = readOptionalEnv("OPENROUTER_MODEL");
+  const candidates = [
+    proOverride,
+    defaultOverride,
+    ...OPENROUTER_FREE_CHAIN,
+  ].filter((m) => Boolean(m) && !/\s/.test(m));
+  return candidates.filter((v, i, arr) => arr.indexOf(v) === i);
+}
+
 export function modelAvailable(): boolean {
-  return Boolean(serverGeminiKey());
+  return Boolean(serverGeminiKey() || serverOpenRouterKey());
+}
+
+function extractOpenRouterText(rawBody: string): string {
+  const parsed = JSON.parse(rawBody) as {
+    choices?: {
+      message?: {
+        content?: string | { type?: string; text?: string }[] | null;
+      };
+    }[];
+  };
+  const content = parsed.choices?.[0]?.message?.content;
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .filter((p) => typeof p?.text === "string" && (!p.type || p.type === "text"))
+      .map((p) => p.text ?? "")
+      .join("")
+      .trim();
+  }
+  return "";
 }
 
 function extractGeminiCandidateText(rawBody: string): string {
@@ -305,6 +358,97 @@ export async function completeTextWithByoGemini(input: {
   }
 }
 
+/**
+ * Direct completion on the server's OpenRouter API key (`OPENROUTER_API_KEY`, 0 platform credits).
+ * Uses direct HTTPS fetch only (never the platform proxy), invokes `beforeProviderCall` before
+ * EVERY attempt, retries across `openRouterModelChain(tier)` on 404/429/5xx/empty, stops
+ * immediately on 401/403, and scrubs the server key from every error and output.
+ */
+export async function completeWithServerOpenRouter(input: {
+  apiKey: string;
+  system: string;
+  turns: ChatTurn[];
+  tier?: "fast" | "pro";
+  maxOutputTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  beforeProviderCall?: (model: string) => Promise<void>;
+  signal?: AbortSignal;
+}): Promise<{ text: string; model: string }> {
+  const key = input.apiKey.trim();
+  if (key.length < 12 || key.length > 512 || /\s/.test(key)) {
+    throw new ModelCallError("The server OpenRouter key is malformed.", "malformed openrouter key");
+  }
+  const chain = openRouterModelChain(input.tier ?? "fast");
+  const doFetch = input.fetchImpl ?? fetch;
+  const deadline = AbortSignal.timeout(Math.min(90_000, Math.max(1, input.timeoutMs ?? 35_000)));
+  const signal = input.signal ? AbortSignal.any([deadline, input.signal]) : deadline;
+  let lastError: ModelCallError | null = null;
+
+  for (const model of chain) {
+    signal.throwIfAborted();
+    // Reservation failures must propagate, never be retried as provider errors.
+    await input.beforeProviderCall?.(model);
+    signal.throwIfAborted();
+
+    let res: Response;
+    try {
+      res = await doFetch(OPENROUTER_API_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${key}`,
+          "http-referer": OPENROUTER_REFERER,
+          "x-title": OPENROUTER_TITLE,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: input.temperature ?? 0.4,
+          max_tokens: Math.max(64, Math.min(4096, input.maxOutputTokens ?? 500)),
+          messages: [
+            { role: "system", content: input.system },
+            ...input.turns.map((t) => ({ role: t.role, content: t.content })),
+          ],
+        }),
+        signal,
+      });
+    } catch (err) {
+      if (signal.aborted) throw err;
+      const safe = scrubKey(err instanceof Error ? err.message : String(err), key);
+      lastError = describeModelFailure(new Error(safe));
+      continue;
+    }
+
+    const rawBody = await res.text().catch(() => "");
+    if (!res.ok) {
+      const safe = scrubKey(rawBody || `HTTP ${res.status}`, key).slice(0, 500);
+      lastError = describeModelFailure(Object.assign(new Error(safe), { statusCode: res.status }));
+      if (res.status === 401 || res.status === 403) {
+        throw lastError;
+      }
+      if (res.status === 400 || res.status === 402 || res.status === 404 || res.status === 429 || res.status >= 500) {
+        continue;
+      }
+      throw lastError;
+    }
+
+    try {
+      const text = extractOpenRouterText(rawBody);
+      if (!text) {
+        lastError = new ModelCallError("The model provider returned an empty answer.", "empty choice");
+        continue;
+      }
+      return { text: scrubKey(text, key), model };
+    } catch (err) {
+      const safe = scrubKey(err instanceof Error ? err.message : "Invalid JSON from OpenRouter", key);
+      lastError = new ModelCallError("The model provider returned an unreadable answer.", safe);
+    }
+  }
+
+  throw lastError ?? new ModelCallError("All configured OpenRouter models failed.", "exhausted chain");
+}
+
 /** Plain text completion, capped output. Throws ModelCallError only. */
 export async function completeText(input: {
   system: string;
@@ -325,19 +469,46 @@ export async function completeText(input: {
       fetchImpl: input.byoFetchImpl,
     });
   }
-  const srvKey = serverGeminiKey();
-  if (!srvKey) throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
-  return completeWithServerGemini({
-    apiKey: srvKey,
+  const geminiKey = serverGeminiKey();
+  const orKey = serverOpenRouterKey();
+  if (!geminiKey && !orKey) {
+    throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
+  }
+  if (geminiKey) {
+    try {
+      return await completeWithServerGemini({
+        apiKey: geminiKey,
+        system: input.system,
+        turns: input.turns,
+        maxOutputTokens: input.maxOutputTokens,
+        timeoutMs: input.timeoutMs,
+        fetchImpl: input.serverFetchImpl,
+      });
+    } catch (geminiErr) {
+      if (!orKey) throw geminiErr;
+      const fallback = await completeWithServerOpenRouter({
+        apiKey: orKey,
+        system: input.system,
+        turns: input.turns,
+        maxOutputTokens: input.maxOutputTokens,
+        timeoutMs: input.timeoutMs,
+        fetchImpl: input.serverFetchImpl,
+      });
+      return fallback.text;
+    }
+  }
+  const direct = await completeWithServerOpenRouter({
+    apiKey: orKey!,
     system: input.system,
     turns: input.turns,
     maxOutputTokens: input.maxOutputTokens,
     timeoutMs: input.timeoutMs,
     fetchImpl: input.serverFetchImpl,
   });
+  return direct.text;
 }
 
-/** Structured JSON completion via direct Gemini only (0 platform model credits). */
+/** Structured JSON completion via direct server keys only (Gemini primary, OpenRouter fallback; 0 platform credits). */
 export async function completeStructuredJson<T>(input: {
   system: string;
   user: string;
@@ -347,18 +518,53 @@ export async function completeStructuredJson<T>(input: {
   timeoutMs?: number;
   serverFetchImpl?: typeof fetch;
 }): Promise<T> {
-  const srvKey = serverGeminiKey();
-  if (!srvKey) throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
-  const raw = await completeWithServerGemini({
-    apiKey: srvKey,
-    system: `${input.system}\n\nReturn ONLY valid JSON matching this shape (no markdown fences, no extra text):\n${input.schemaHint}`,
-    turns: [{ role: "user", content: input.user }],
-    maxOutputTokens: input.maxOutputTokens ?? 500,
-    temperature: 0,
-    timeoutMs: input.timeoutMs ?? 30_000,
-    responseMimeType: "application/json",
-    fetchImpl: input.serverFetchImpl,
-  });
+  const geminiKey = serverGeminiKey();
+  const orKey = serverOpenRouterKey();
+  if (!geminiKey && !orKey) {
+    throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
+  }
+  const jsonSystem = `${input.system}\n\nReturn ONLY valid JSON matching this shape (no markdown fences, no extra text):\n${input.schemaHint}`;
+  const turns: ChatTurn[] = [{ role: "user", content: input.user }];
+  let raw: string;
+  if (geminiKey) {
+    try {
+      raw = await completeWithServerGemini({
+        apiKey: geminiKey,
+        system: jsonSystem,
+        turns,
+        maxOutputTokens: input.maxOutputTokens ?? 500,
+        temperature: 0,
+        timeoutMs: input.timeoutMs ?? 30_000,
+        responseMimeType: "application/json",
+        fetchImpl: input.serverFetchImpl,
+      });
+    } catch (geminiErr) {
+      if (!orKey) throw geminiErr;
+      raw = (
+        await completeWithServerOpenRouter({
+          apiKey: orKey,
+          system: jsonSystem,
+          turns,
+          maxOutputTokens: input.maxOutputTokens ?? 500,
+          temperature: 0,
+          timeoutMs: input.timeoutMs ?? 30_000,
+          fetchImpl: input.serverFetchImpl,
+        })
+      ).text;
+    }
+  } else {
+    raw = (
+      await completeWithServerOpenRouter({
+        apiKey: orKey!,
+        system: jsonSystem,
+        turns,
+        maxOutputTokens: input.maxOutputTokens ?? 500,
+        temperature: 0,
+        timeoutMs: input.timeoutMs ?? 30_000,
+        fetchImpl: input.serverFetchImpl,
+      })
+    ).text;
+  }
   try {
     const parsed = input.schema.safeParse(JSON.parse(stripJsonFences(raw)));
     if (!parsed.success) throw new Error("invalid verdict shape");
@@ -433,7 +639,9 @@ function extractGroundingMetadata(rawBody: string): { citations: GroundedCitatio
 
 /**
  * Direct Google Gemini call with reasoning and model fallback chain (0 Adaptive platform credits).
- * Automatically falls back across `GEMINI_FAST_CHAIN` or `GEMINI_PRO_CHAIN` on 404/429/5xx.
+ * Automatically falls back across `GEMINI_FAST_CHAIN` or `GEMINI_PRO_CHAIN` on 404/429/5xx, and in
+ * server-key mode (`apiKey === undefined`) falls back to direct OpenRouter (`OPENROUTER_API_KEY`)
+ * for non-grounded reasoning if Gemini is missing or unavailable.
  */
 export async function completeWithGeminiReasoning(input: {
   system: string;
@@ -453,21 +661,45 @@ export async function completeWithGeminiReasoning(input: {
   beforeProviderCall?: (model: string) => Promise<void>;
   signal?: AbortSignal;
 }): Promise<GroundedGeminiResult> {
-  const key = (input.apiKey === undefined ? serverGeminiKey() ?? "" : input.apiKey ?? "").trim();
-  if (!key) {
-    throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
-  }
-
-  const baseChain = input.tier === "pro" ? GEMINI_PRO_CHAIN : GEMINI_FAST_CHAIN;
+  const isServerMode = input.apiKey === undefined;
   const override = typeof input.modelOverride === "string" ? input.modelOverride.trim() : "";
   if (override && !GEMINI_VERIFIED_BYOP_MODELS.has(override)) {
     throw new ModelCallError(`Model "${override}" is not in the verified live Gemini allowlist.`, "unverified model");
   }
+
+  const key = (isServerMode ? serverGeminiKey() ?? "" : input.apiKey ?? "").trim();
+  const orKey = isServerMode && !input.googleSearch ? serverOpenRouterKey() : null;
+  if (!key && !orKey) {
+    throw new ModelCallError("Direct Gemini is unavailable. No platform credits were used.", "missing direct key");
+  }
+
+  const deadline = AbortSignal.timeout(Math.min(90_000, Math.max(1, input.timeoutMs ?? 45_000)));
+  const signal = input.signal ? AbortSignal.any([deadline, input.signal]) : deadline;
+
+  const tryOpenRouterFallback = async (): Promise<GroundedGeminiResult> => {
+    const out = await completeWithServerOpenRouter({
+      apiKey: orKey!,
+      system: input.system,
+      turns: input.turns,
+      tier: input.tier,
+      maxOutputTokens: input.maxOutputTokens ?? 1600,
+      temperature: input.temperature ?? 0.3,
+      timeoutMs: input.timeoutMs ?? 45_000,
+      fetchImpl: input.fetchImpl,
+      beforeProviderCall: input.beforeProviderCall,
+      signal,
+    });
+    return { text: out.text, citations: [], queries: [], model: out.model };
+  };
+
+  if (!key && orKey) {
+    return tryOpenRouterFallback();
+  }
+
+  const baseChain = input.tier === "pro" ? GEMINI_PRO_CHAIN : GEMINI_FAST_CHAIN;
   const chain = override ? [override, ...baseChain.filter((m) => m !== override)] : baseChain;
   const doFetch = input.fetchImpl ?? fetch;
   let lastError: ModelCallError | null = null;
-  const deadline = AbortSignal.timeout(Math.min(90_000, Math.max(1, input.timeoutMs ?? 45_000)));
-  const signal = input.signal ? AbortSignal.any([deadline, input.signal]) : deadline;
 
   for (const model of chain) {
     signal.throwIfAborted();
@@ -510,6 +742,7 @@ export async function completeWithGeminiReasoning(input: {
         signal,
       });
     } catch (err) {
+      if (signal.aborted) throw err;
       const safe = scrubKey(err instanceof Error ? err.message : String(err), key);
       lastError = describeModelFailure(new Error(safe));
       continue;
@@ -522,6 +755,7 @@ export async function completeWithGeminiReasoning(input: {
       if (res.status === 404 || res.status === 429 || res.status >= 500 || /not found|unsupported|thinking/i.test(safe)) {
         continue;
       }
+      if (orKey) break;
       throw lastError;
     }
 
@@ -537,6 +771,10 @@ export async function completeWithGeminiReasoning(input: {
       const safe = scrubKey(err instanceof Error ? err.message : "Invalid JSON from Gemini", key);
       lastError = new ModelCallError("The model provider returned an unreadable answer.", safe);
     }
+  }
+
+  if (orKey && !signal.aborted) {
+    return tryOpenRouterFallback();
   }
 
   throw lastError ?? new ModelCallError("All configured Gemini models failed.", "exhausted chain");

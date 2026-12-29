@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { db } from "@/api/db";
 import { specFingerprint } from "@/api/services/intake";
-import { completeWithGeminiReasoning, serverGeminiKey } from "@/api/services/model";
+import { completeWithGeminiReasoning, modelAvailable } from "@/api/services/model";
 import { runStaticChecks } from "@/api/services/security";
 import { submitIntake } from "@/api/services/shelter";
 import { taskPolicy } from "@/api/services/task-policy";
@@ -25,7 +25,7 @@ export async function forgeSpecialistForBounty(bountyId: string, deps: ForgeDeps
   if (!policy.ok) return { ok: false, status: "policy", detail: policy.reason };
   const settings = await db.shelterSetting.findUnique({ where: { id: "shelter" } });
   if (settings?.paused || env.SHELTER_FORGE_DAILY_CAP === 0) return { ok: false, status: "paused", detail: "Specialist proposals are paused." };
-  if (!deps.complete && !serverGeminiKey()) return { ok: false, status: "no-model", detail: "Direct Gemini is unavailable; no platform model fallback is used." };
+  if (!deps.complete && !modelAvailable()) return { ok: false, status: "no-model", detail: "Direct model keys are unavailable; no platform model fallback is used." };
   const key = createHash("sha256").update(`${bounty.id}:${bounty.title}:${bounty.skills}`).digest("hex").slice(0, 40);
   const reservationId = `forge-proposal:${key}`;
   const previous = await db.auditEvent.findUnique({ where: { id: reservationId } });

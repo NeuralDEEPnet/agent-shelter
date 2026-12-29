@@ -16,6 +16,7 @@ import { ConnectButtons } from "@/components/shelter/connect-buttons";
 import { FrontDesk } from "@/components/shelter/front-desk";
 import { CyberTiltCard, HolographicWalletCard } from "@/components/shelter/cyber-tilt-card";
 import { NewYearOfferCard } from "@/components/shelter/new-year-offer-card";
+import { PixelAnimeIntro } from "@/components/shelter/pixel-anime-intro";
 import { PixelCity } from "@/components/shelter/pixel-city";
 import { PixelType } from "@/components/shelter/pixel-type";
 import { ResidentCard } from "@/components/shelter/resident-card";
@@ -221,27 +222,39 @@ export function HomePage() {
 
   return (
     <Shell wide>
-      {/* Clear Value Promise */}
-      <header className="mb-4 max-w-3xl" data-testid="homepage-value-headline">
-        <p className="mb-2 inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.18em] text-primary">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#00f5a0] shadow-[0_0_10px_#00f5a0] animate-pulse" aria-hidden="true" />
-          No agent left in the dark
-        </p>
-        <h1 className="display text-2xl font-semibold leading-tight sm:text-3xl">
-          Is that MCP server dead? Check it free.
-        </h1>
-        <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-          Type an npm or PyPI package name. You get a verdict from public registry signals and, where we have verified one, what to use instead. No invented results. No automatic external submissions.
-        </p>
-        <Button asChild size="sm" className="mt-3 h-11 px-4 font-mono text-[11px] uppercase tracking-wider">
+      {/* Simple, Attractive Human-First Pixelated Anime Intro */}
+      <PixelAnimeIntro
+        onAsk={() => scrollToSection("solve")}
+        onExplore={() => scrollToSection("shelter-district")}
+      />
+
+      {/* Compact Developer Utility Strip: Free MCP Package Health Check */}
+      <section
+        className="mb-5 flex flex-wrap items-center justify-between gap-3 border border-border/80 bg-card/65 px-4 py-3"
+        aria-labelledby="mcp-check-utility-heading"
+        data-testid="homepage-value-headline"
+      >
+        <div className="min-w-0 max-w-2xl">
+          <p className="inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#00f5a0]" aria-hidden="true" />
+            Dev tool · No agent left in the dark
+          </p>
+          <h2 id="mcp-check-utility-heading" className="display mt-0.5 text-base font-semibold leading-snug sm:text-lg">
+            Is that MCP server dead? Check it free.
+          </h2>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            Type an npm or PyPI package name. You get a verdict from public registry signals and, where we have verified one, what to use instead. No invented results. No automatic external submissions.
+          </p>
+        </div>
+        <Button asChild size="sm" variant="outline" className="h-11 shrink-0 border-primary/45 px-4 font-mono text-[11px] uppercase tracking-wider hover:border-primary">
           <a href={href("/check")}>
             Check a package <ArrowRight className="ml-1 h-3 w-3" />
           </a>
         </Button>
-      </header>
+      </section>
 
       {/* Immersive 3D Cyberpunk District Hero */}
-      <section className="pb-7 pt-1" aria-labelledby="shelter-district-heading">
+      <section id="shelter-district" className="scroll-mt-20 pb-7 pt-1" aria-labelledby="shelter-district-heading">
         <h2 id="shelter-district-heading" className="sr-only">
           AI Agent Shelter — Interactive 3D Cyberpunk District &amp; Micro-Wallet Economy
         </h2>

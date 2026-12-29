@@ -17,7 +17,13 @@ import { taskPolicy } from "./task-policy";
  */
 
 export type ArenaMode = "micro-game" | "code-duel" | "prompt-duel";
-export type ArenaProviderId = "shelter-free" | "google-byok" | "openai-byok" | "anthropic-byok" | "openrouter-byok";
+export type ArenaProviderId =
+  | "shelter-free"
+  | "shelter-openrouter"
+  | "google-byok"
+  | "openai-byok"
+  | "anthropic-byok"
+  | "openrouter-byok";
 
 export type ArenaModelSpec = {
   provider: ArenaProviderId;
@@ -44,6 +50,30 @@ export const ARENA_MODEL_CATALOG: ArenaModelSpec[] = [
     label: "Shelter Free · Gemini 3.8 Flash (Direct)",
     requiresKey: false,
     worstCaseUsdPerTurn: 0.008,
+    maxOutputTokens: 2048,
+  },
+  {
+    provider: "shelter-openrouter",
+    modelId: "z-ai/glm-5.3:free",
+    label: "Shelter Free · GLM 5.3 (OpenRouter)",
+    requiresKey: false,
+    worstCaseUsdPerTurn: 0,
+    maxOutputTokens: 2048,
+  },
+  {
+    provider: "shelter-openrouter",
+    modelId: "google/gemma-4-31b-it:free",
+    label: "Shelter Free · Gemma 4 31B (OpenRouter)",
+    requiresKey: false,
+    worstCaseUsdPerTurn: 0,
+    maxOutputTokens: 2048,
+  },
+  {
+    provider: "shelter-openrouter",
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "Shelter Free · Nemotron 3 Ultra (OpenRouter)",
+    requiresKey: false,
+    worstCaseUsdPerTurn: 0,
     maxOutputTokens: 2048,
   },
   {
@@ -587,6 +617,50 @@ export const defaultArenaCaller: ArenaProviderCaller = async ({ spec, apiKey, sy
       return { ok: false, error: "Gemini returned no usable output." };
     }
 
+    if (spec.provider === "shelter-openrouter") {
+      const key = (process.env.OPENROUTER_API_KEY ?? "").trim();
+      if (!key) {
+        return { ok: false, error: "Direct OpenRouter key is not configured on the server." };
+      }
+      if (!beforeAttempt) {
+        return { ok: false, error: "Shelter-free calls need a compute booking. Nothing was charged." };
+      }
+      const booked = await beforeAttempt(spec.modelId);
+      if (!booked.ok) return { ok: false, error: booked.reason };
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${key}`,
+          "http-referer": "https://www.agents.neuraldeep.net",
+          "x-title": "AI Agent Shelter",
+        },
+        body: JSON.stringify({
+          model: spec.modelId,
+          max_tokens: maxOutputTokens,
+          messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
+        }),
+        signal,
+      });
+      if (!res.ok) return { ok: false, error: `OpenRouter returned HTTP ${res.status}.` };
+      const json = (await res.json()) as {
+        choices?: { message?: { content?: string | { type?: string; text?: string }[] | null } }[];
+      };
+      const rawContent = json.choices?.[0]?.message?.content;
+      const rawText =
+        typeof rawContent === "string"
+          ? rawContent.trim()
+          : Array.isArray(rawContent)
+            ? rawContent
+                .filter((p) => typeof p?.text === "string" && (!p.type || p.type === "text"))
+                .map((p) => p.text ?? "")
+                .join("")
+                .trim()
+            : "";
+      const text = key.length >= 6 ? rawText.split(key).join("[redacted]") : rawText;
+      return text ? { ok: true, text, modelUsed: spec.modelId } : { ok: false, error: "OpenRouter returned empty output." };
+    }
+
     if (spec.provider === "openai-byok" || spec.provider === "openrouter-byok") {
       const key = (apiKey ?? "").trim();
       if (!key) return { ok: false, error: `An API key is required for ${spec.label}.` };
@@ -746,7 +820,7 @@ export async function runArenaDuel(
       prompt,
       maxOutputTokens: spec.maxOutputTokens,
       timeoutMs: PROVIDER_TIMEOUT_MS,
-      beforeAttempt: spec.provider === "shelter-free"
+      beforeAttempt: !spec.requiresKey
         ? (modelId: string) => store.reserveArenaUnits(utcDay, arenaUnitsFor(modelId))
         : undefined,
     });

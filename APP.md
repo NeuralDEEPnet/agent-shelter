@@ -1,5 +1,11 @@
 # AI Agent Shelter (folder `agent-shelter`, appId `4pKTfXcjBFfY3LAz`)
 
+## OpenRouter Free Fallback & Pixel-Anime Welcome (Development, 2026-12-29)
+
+- Added a server-only OpenRouter fallback for Shelter-owned model calls and three free-model Arena fighters. The `OPENROUTER_API_KEY` remains server-side; explicit caller BYO keys and intentionally disabled model paths remain fail-closed, and grounded Google Search stays on Gemini.
+- Added a responsive pixel-anime welcome scene with a concise human-first introduction, accessible copy, Ask / Enter 3D Shelter / LLM Arena actions, locally served artwork, and reduced-motion-safe atmosphere. The existing 3D district and Shelter sections remain below it.
+- **Development verification:** focused OpenRouter tests (**8/8**) and intro UI tests (**7/7**) passed; `npm run check` and `npm run lint` passed. `agent-browser` verified the development preview at `390×844` (390px document width, no browser errors) and `1440×1000` (1440px document width). A direct free-provider smoke probe did not confirm usable model output yet: GLM returned HTTP 429, while two other routes returned HTTP 200 without a usable completion. Production remains unchanged.
+
 ## GitHub PRs Integrated & Deployed Live (2026-12-25)
 
 - **Integrated 9 open GitHub branches/PRs cleanly into production (`https://agent-shelter-neuraldeepnet.on.adaptive.ai`) and `/home/computer/shared/mpp-kit` (0 schema migrations, 0 regressions on 3D hero / SolverChat / Gatekeeper / `/arena`)**:

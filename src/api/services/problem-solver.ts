@@ -3,7 +3,7 @@ import { db } from "@/api/db";
 import { runAgentLoop, sourceUrlsIn } from "@/api/services/agent-tools";
 import { freeQuestionsPerDay } from "@/api/services/free-tier";
 import { residentSystemPrompt } from "@/api/services/intake";
-import { completeWithGeminiGrounded, completeWithGeminiReasoning, serverGeminiKey } from "@/api/services/model";
+import { completeWithGeminiGrounded, completeWithGeminiReasoning, modelAvailable } from "@/api/services/model";
 import { autonomousUnitCeiling, parseSpec, utcDay } from "@/api/services/runtime";
 import { runStaticChecks } from "@/api/services/security";
 import { taskPolicy } from "@/api/services/task-policy";
@@ -109,7 +109,7 @@ export async function prepareProblemSolve(userId: string, input: { sessionId?: s
   if (!policy.ok) return refuse(notices.invalid(policy.reason ?? "This task is outside the supported scope."));
   const staticGate = runStaticChecks({ texts: [message], urls: [], toolNames: [] });
   if (!staticGate.passed) return refuse(notices.invalid("Remove credentials, private URLs or unsafe instructions before submitting."));
-  if (!serverGeminiKey()) return refuse(notices.unavailable("Direct Gemini is not configured. No platform credits will be used as fallback."));
+  if (!modelAvailable()) return refuse(notices.unavailable("Direct model keys are not configured. No platform credits will be used as fallback."));
   const s = await db.shelterSetting.findUnique({ where: { id: "shelter" } });
   if (s?.paused) return refuse(notices.paused(s.pauseReason));
   // No conversation id means "New chat": a new conversation, written only once the message is accepted.

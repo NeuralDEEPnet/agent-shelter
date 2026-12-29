@@ -23,6 +23,12 @@ const serverSchema = z.object({
   OPENROUTER_OPENCODE_BASE_URL: z.string().optional(),
   /** Direct Google AI Studio key (0 platform credits; primary model path when set). */
   GEMINI_API_KEY: z.string().optional(),
+  /** Direct OpenRouter API key (0 platform credits; fallback model path & free Arena fighters). */
+  OPENROUTER_API_KEY: z.string().optional(),
+  /** Optional OpenRouter model override for standard/fast calls (defaults to verified :free chain). */
+  OPENROUTER_MODEL: z.string().optional(),
+  /** Optional OpenRouter model override for pro/reasoning calls (defaults to OPENROUTER_MODEL or :free chain). */
+  OPENROUTER_PRO_MODEL: z.string().optional(),
 
   /** Comma-separated platform handles that are the shelter's owner(s). Owner-only
    *  admin procedures compare the caller's handle against this list. */

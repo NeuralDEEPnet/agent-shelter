@@ -299,6 +299,38 @@
 .city-caption span:last-child { color: var(--glow); }
 .pixel-rain { animation: shelter-rain 2s steps(4, end) infinite; }
 @keyframes shelter-rain { from { transform: translateY(-4px); } to { transform: translateY(6px); } }
+.pixel-art-crisp { image-rendering: pixelated; }
+.pixel-rain-drop {
+  position: absolute;
+  width: 2px;
+  background: linear-gradient(to bottom, transparent, rgba(93, 199, 228, 0.55));
+  opacity: 0;
+  animation: pixel-intro-rain 2s linear infinite;
+}
+.pixel-firefly {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  opacity: 0.25;
+  animation: pixel-intro-firefly 3.4s steps(6, end) infinite;
+}
+.pixel-cursor-blink {
+  animation: pixel-cursor-pulse 1.2s steps(2, end) infinite;
+}
+@keyframes pixel-intro-rain {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  12% { opacity: 0.55; }
+  85% { opacity: 0.4; }
+  100% { transform: translate3d(-10px, 460px, 0); opacity: 0; }
+}
+@keyframes pixel-intro-firefly {
+  0%, 100% { transform: translate3d(0, 0, 0); opacity: 0.22; }
+  50% { transform: translate3d(3px, -6px, 0); opacity: 0.92; }
+}
+@keyframes pixel-cursor-pulse {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.25; }
+}
 @keyframes cyber-pulse-bar {
   0%, 100% { transform: scaleY(0.55); opacity: 0.72; }
   50% { transform: scaleY(1); opacity: 1; }
@@ -353,7 +385,7 @@
   .district-panel { padding: 18px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pixel-rain, .cyber-bar-anim { animation: none; }
+  .pixel-rain, .pixel-rain-drop, .pixel-firefly, .pixel-cursor-blink, .cyber-bar-anim { animation: none; }
   .shelter-shell *, .shelter-shell *::before, .shelter-shell *::after { scroll-behavior: auto !important; transition: none !important; }
 }
 
@@ -418,6 +450,10 @@
   display: flex;
   flex-direction: column;
   reading-flow: flex-visual;
+}
+
+#shelter-main > #pixel-anime-intro {
+  order: -2;
 }
 
 #shelter-main > #new-year-offer,

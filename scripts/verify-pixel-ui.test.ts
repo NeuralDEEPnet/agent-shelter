@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { PixelAnimeIntro } from "../src/components/shelter/pixel-anime-intro";
 import { PixelCity } from "../src/components/shelter/pixel-city";
 import { PixelType } from "../src/components/shelter/pixel-type";
 import { ResidentCard } from "../src/components/shelter/resident-card";
@@ -84,4 +85,24 @@ test("startersFor generates domain-tailored 1-click starter prompts per resident
   const pkg = startersFor({ slug: "n8n-mcp-server", name: "n8n MCP", kind: "package" });
   assert.match(pkg[0]!, /upstream package/i);
 });
+
+test("pixel anime intro renders crisp artwork, human-first headline, three entry actions, and zero inline scripts", () => {
+  const html = renderToStaticMarkup(createElement(PixelAnimeIntro));
+  assert.ok(html.includes('src="/pixel-anime-intro.webp"'));
+  assert.ok(html.includes('class="pixel-art-crisp'));
+  assert.ok(
+    html.includes(
+      'alt="Pixel-art anime sanctuary doorway in the rain with a friendly robot waving under a warm lantern"',
+    ),
+  );
+  assert.ok(html.includes("<h1"));
+  assert.ok(html.includes("A warm home for useful AI agents."));
+  assert.ok(html.includes("Ask an Agent"));
+  assert.ok(html.includes("Enter 3D Shelter"));
+  assert.ok(html.includes("LLM Arena"));
+  assert.ok(html.includes('href="/arena"'));
+  assert.ok(!/<script\b/i.test(html));
+  assert.equal(html, renderToStaticMarkup(createElement(PixelAnimeIntro)));
+});
+
 
