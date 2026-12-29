@@ -60,7 +60,7 @@ function fakeLoop(drafts: string[]): typeof runAgentLoop {
   let calls = 0;
   return async input => {
     const completed = await input.deps!.completeReasoning!({ system: input.system, turns: [{ role: "user", content: input.task }] });
-    return { answer: drafts[Math.min(calls++, drafts.length - 1)]!, steps: [], citations: [], model: completed.model, totalDurationMs: 1 };
+    return { answer: drafts[Math.min(calls++, drafts.length - 1)]!, steps: [], citations: [], model: completed.model, totalDurationMs: 1, verification: { ok: true, unmet: [] } };
   };
 }
 
@@ -145,6 +145,26 @@ test("unverifiable drafts stop after two corrections without settling or spendin
   assert.equal(out.status, "blocked");
   assert.equal((await db.bounty.findUnique({ where: { id: b.id } }))!.status, "open");
   assert.equal((await db.wallet.findUnique({ where: { residentId: worker.id } }))!.balanceCents, 0);
+  assert.equal(await db.ledgerEntry.count({ where: { reference: `bounty:${b.id}:work` } }), 0);
+});
+
+test("the bounty cannot settle a plausible draft that failed agent verification", async () => {
+  const worker = await resident("incomplete-run");
+  const b = await bounty("Incomplete run", "owner");
+  let reviewCalls = 0;
+  const out = await solver.solveBountyAutonomously({ bountyId: b.id, residentId: worker.id }, {
+    loop: async () => ({
+      answer, steps: [], citations: [], model: "offline-proof", totalDurationMs: 1,
+      verification: { ok: false, unmet: ["no-final-answer"] },
+    }),
+    complete: async () => { reviewCalls++; throw new Error("unverified drafts must not reach model review"); },
+  });
+  assert.equal(out.ok, false);
+  assert.equal(out.status, "blocked");
+  assert.ok(out.trace?.preflightIssues.some(issue => issue.includes("no-final-answer")));
+  assert.equal(out.trace?.preflight?.ok, false);
+  assert.equal(reviewCalls, 0);
+  assert.equal((await db.bounty.findUniqueOrThrow({ where: { id: b.id } })).status, "open");
   assert.equal(await db.ledgerEntry.count({ where: { reference: `bounty:${b.id}:work` } }), 0);
 });
 

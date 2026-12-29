@@ -8,7 +8,7 @@ process.env.SHELTER_COMMONS_TURNS_PER_DAY = "500";
 process.env.SHELTER_CLEAN_APPROVAL = "false";
 
 const { db } = await import("../src/api/db");
-const { runAgentLoop, webFetchTool } = await import("../src/api/services/agent-tools");
+const { runAgentLoop, parseLoopAction, webFetchTool } = await import("../src/api/services/agent-tools");
 const { getExternalBountyMetadata, isBlockedExternalId } = await import("../src/api/services/bounty-harvester");
 const { runGatekeeperAudit } = await import("../src/api/services/bounty-gatekeeper");
 const solver = await import("../src/api/services/bounty-solver");
@@ -79,6 +79,50 @@ test("a source found by this run's search can be read", async () => {
   });
   assert.deepEqual(fetched, ["https://release.example.com/notes"]);
   assert.equal(out.verification.ok, true);
+});
+
+test("empty model output is not a final answer", () => {
+  assert.equal(parseLoopAction("   ").action, "invalid");
+  assert.equal(parseLoopAction("```json\n```").action, "invalid");
+  assert.equal(parseLoopAction("```json\nnot valid JSON\n```").action, "invalid");
+});
+
+test("exhausted action budget without a final answer fails verification", async () => {
+  const out = await runAgentLoop({
+    system: "test", task: "Write a workshop welcome.", maxSteps: 1,
+    deps: { completeReasoning: scriptedModel([{ action: "unsupported" }]) },
+  });
+  assert.equal(out.verification.ok, false);
+  assert.ok(out.verification.unmet.includes("no-final-answer"));
+  assert.match(out.answer, /did not produce a final answer/);
+});
+
+test("a valid final answer still passes when no tool evidence is required", async () => {
+  const out = await runAgentLoop({
+    system: "test", task: "Write a workshop welcome.", maxSteps: 1,
+    deps: { completeReasoning: scriptedModel([{ action: "final", answer: "Welcome to the workshop!" }]) },
+  });
+  assert.equal(out.verification.ok, true);
+  assert.equal(out.answer, "Welcome to the workshop!");
+});
+
+test("conversation scaffolding does not impose research or computation on creative tasks", async () => {
+  const answer = { action: "final", answer: "Welcome to the workshop!" };
+  const out = await runAgentLoop({
+    system: "test",
+    task: "Previous task: calculate fees.\n\nCurrent task: Write a workshop welcome.",
+    verificationTask: "Write a workshop welcome.",
+    maxSteps: 1,
+    deps: { completeReasoning: scriptedModel([answer]) },
+  });
+  assert.equal(out.verification.ok, true);
+  const research = await runAgentLoop({
+    system: "test", task: "Current task: What are the latest fees?",
+    verificationTask: "What are the latest fees?", maxSteps: 1,
+    deps: { completeReasoning: scriptedModel([answer]) },
+  });
+  assert.equal(research.verification.ok, false);
+  assert.ok(research.verification.unmet.some(issue => /research/.test(issue)));
 });
 
 test("a GitHub issue is read through the public API and keeps its page as the source", async () => {

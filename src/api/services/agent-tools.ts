@@ -216,7 +216,9 @@ export function describeShelterToolsForPrompt(enabled: { web?: boolean; compute?
 type ParsedAction = { action: "web_search"; query: string } | { action: "web_fetch"; url: string } | { action: "run_compute"; code: string } | { action: "call_mcp"; server: string; tool: string; args: Record<string, unknown> } | { action: "final"; answer: string } | { action: "invalid"; reason: string };
 export function parseLoopAction(raw: string): ParsedAction {
   const trimmed = raw.trim();
+  if (!trimmed) return { action: "invalid", reason: "Empty model response." };
   const unfenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed)?.[1]?.trim() ?? trimmed;
+  if (!unfenced) return { action: "invalid", reason: "Empty model response." };
   try {
     const obj = JSON.parse(unfenced) as Record<string, unknown>;
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { action: "invalid", reason: "Expected one JSON action object." };
@@ -228,7 +230,7 @@ export function parseLoopAction(raw: string): ParsedAction {
     return { action: "invalid", reason: "Unsupported or incomplete action." };
   } catch {
     // Plain Markdown can be a final answer, but malformed action JSON is never exposed.
-    return /^[{[]/.test(unfenced) ? { action: "invalid", reason: "Action JSON could not be parsed." } : { action: "final", answer: trimmed };
+    return /^```json\b/i.test(trimmed) || /^[{[]/.test(unfenced) ? { action: "invalid", reason: "Action JSON could not be parsed." } : { action: "final", answer: trimmed };
   }
 }
 
@@ -257,6 +259,8 @@ export async function runAgentLoop(input: {
   deps?: AgentLoopDeps; signal?: AbortSignal; timeoutMs?: number; beforeProviderCall?: (model: string) => Promise<void>;
   /** Sources the caller vouches for (the person's own message): read first and required. Default: the sources the task names. */
   sourceUrls?: string[];
+  /** The actual task for evidence checks, excluding conversation history and retry scaffolding. */
+  verificationTask?: string;
   /** More addresses the model may read, such as sources from the person's earlier messages. */
   fetchableUrls?: string[];
 }): Promise<{ answer: string; steps: AgentStepTrace[]; citations: GroundedCitation[]; model: string; totalDurationMs: number; verification: { ok: boolean; unmet: string[] } }> {
@@ -285,8 +289,9 @@ export async function runAgentLoop(input: {
   // The model may read only these addresses and the sources this run's searches return.
   // An address it makes up could carry the conversation out in its query string.
   const fetchable = new Set([...requiredUrls, ...(input.fetchableUrls ?? []).flatMap(u => canonicalUrl(u) ?? [])]);
-  const requiresCompute = /\b(?:regex|regular expression|calculat\w*|compute|arithmetic|math|fee\s*table|percentage|word[ -]?count|unit economics)\b/i.test(input.task) || /\d\s*[+*/×÷]\s*\d/.test(input.task);
-  const requiresResearch = /\b(?:current|latest|today|live\s+(?:facts|prices|pricing|data)|pricing|regulations?)\b/i.test(input.task);
+  const verificationTask = input.verificationTask ?? input.task;
+  const requiresCompute = /\b(?:regex|regular expression|calculat\w*|compute|arithmetic|math|fee\s*table|percentage|word[ -]?count|unit economics)\b/i.test(verificationTask) || /\d\s*[+*/×÷]\s*\d/.test(verificationTask);
+  const requiresResearch = /\b(?:current|latest|today|live\s+(?:facts|prices|pricing|data)|pricing|regulations?)\b/i.test(verificationTask);
   const missing = () => {
     const unmet = requiredUrls.filter(url => !steps.some(s => s.ok && s.kind === "web_fetch" && s.url === url)).map(url => `Source not fetched: ${url}`);
     if (requiresCompute && !steps.some(s => s.ok && (s.kind === "run_compute" || s.kind === "call_mcp"))) unmet.push("No successful deterministic tool observation.");
@@ -363,7 +368,8 @@ export async function runAgentLoop(input: {
     const completion = await withSignal(complete({ system, turns, tier: input.tier ?? "fast", maxOutputTokens, temperature: 0.2, thinkingBudget: 512, timeoutMs: Math.min(30_000, MAX_LOOP_DURATION_MS - (Date.now() - started)), ...dispatch }), signal);
     lastModel = completion.model;
     const parsed = parseLoopAction(completion.text);
-    const answer = parsed.action === "final" ? parsed.answer : "The model did not produce a final answer within the bounded run.";
+    if (parsed.action !== "final") return result("The model did not produce a final answer within the bounded run.", ["no-final-answer", ...unmet]);
+    const answer = parsed.answer;
     const policy = denied(answer);
     if (policy) return result(policy, ["policy-refusal"]);
     return result(unmet.length ? `Unverified draft — ${unmet.join("; ")}\n\n${answer}` : answer, unmet);
