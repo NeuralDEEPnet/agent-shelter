@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ARENA_MODEL_CATALOG,
+  buildShowcaseMatch,
   computeArenaLeaderboard,
   defaultArenaCaller,
   defaultArenaStore,
@@ -389,4 +390,83 @@ test("private and one-sided matches leave the public leaderboard unchanged", () 
   });
   assert.deepEqual(computeArenaLeaderboard([m("p1", false, true), m("p2", true, false)]), []);
   assert.equal(computeArenaLeaderboard([m("p3", true, true)]).length, 2);
+});
+
+test("micro-game sanitizer allows CSS top/margin-top, rect.top, and strips leading prose while still blocking real frame escapes and truncated HTML", () => {
+  // Showcase games (which use r.top) must themselves pass the sanitizer.
+  const showcase = buildShowcaseMatch();
+  assert.equal(sanitizeArenaMicroGameHtml(showcase.fighterA.output).ok, true);
+  assert.equal(sanitizeArenaMicroGameHtml(showcase.fighterB.output).ok, true);
+
+  // Leading checklist prose mentioning "parent" + legitimate CSS top & rect.top inside fenced HTML must pass.
+  const proseWrappedValid = [
+    "* Zero storage/cookie/parent access? Yes.",
+    "Let's assemble the complete file.",
+    "```html",
+    "<!DOCTYPE html><html><head><style>body{margin-top:8px;top:0}</style></head><body><div>Top Score: <span id='s'>0</span></div><canvas id='c'></canvas><script>const c=document.getElementById('c');let top=12;c.addEventListener('pointermove',e=>{const r=c.getBoundingClientRect();top=e.clientY-r.top;});function loop(){requestAnimationFrame(loop)}loop()</script></body></html>",
+    "```",
+  ].join("\n");
+  const validRes = sanitizeArenaMicroGameHtml(proseWrappedValid);
+  assert.equal(validRes.ok, true);
+  if (validRes.ok) {
+    assert.ok(validRes.extracted.startsWith("<!DOCTYPE html>"));
+    assert.ok(validRes.extracted.endsWith("</html>"));
+  }
+
+  // Exact failure shape from user report: checklist prose + unclosed ```html + truncated <html lang -> clear truncation error, NOT false parent/top blame.
+  const truncatedUserReport = [
+    "* Zero storage/cookie/parent access? Yes (high score kept in memory variable only during session).",
+    "",
+    "Let's assemble and polish the complete file.```html",
+    "<!DOCTYPE html>",
+    "<html lang",
+  ].join("\n");
+  const truncRes = sanitizeArenaMicroGameHtml(truncatedUserReport);
+  assert.equal(truncRes.ok, false);
+  if (!truncRes.ok) {
+    assert.match(truncRes.reason, /cut off|truncated/i);
+    assert.doesNotMatch(truncRes.reason, /parent\/top/i);
+  }
+
+  // Real frame-escape attempts must remain strictly blocked.
+  for (const escapeAttempt of [
+    `<canvas></canvas><script>parent.postMessage("x","*")</script>`,
+    `<canvas></canvas><script>top.location="https://evil.test"</script>`,
+    `<canvas></canvas><script>self.top.postMessage("x","*")</script>`,
+    `<canvas></canvas><script>window["opener"].close()</script>`,
+    `<canvas></canvas><button onclick="parent.postMessage('x','*')">Play</button>`,
+    `<canvas></canvas><a href="https://evil.test" target="_top">Go</a>`,
+  ]) {
+    const blocked = sanitizeArenaMicroGameHtml(escapeAttempt);
+    assert.equal(blocked.ok, false, `must block real escape: ${escapeAttempt}`);
+    if (!blocked.ok) assert.match(blocked.reason, /parent\/top/i);
+  }
+});
+
+test("defaultArenaCaller disables thinking on Flash by default and retries without thinkingConfig if HTTP 400", async () => {
+  const realFetch = globalThis.fetch;
+  const realKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-gemini-key-not-real";
+  const bodies: { thinkingBudget?: number }[] = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? "{}")) as { generationConfig?: { thinkingConfig?: { thinkingBudget?: number } } };
+    bodies.push({ thinkingBudget: parsed.generationConfig?.thinkingConfig?.thinkingBudget });
+    if (bodies.length === 1) return new Response("invalid thinkingConfig", { status: 400 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: SAFE_GAME }] } }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const flash = ARENA_MODEL_CATALOG.find((m) => m.provider === "shelter-free" && m.modelId === "gemini-3.8-flash")!;
+    const res = await defaultArenaCaller({
+      spec: flash,
+      apiKey: null,
+      ...ARGS,
+      beforeAttempt: async () => ({ ok: true }),
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(bodies, [{ thinkingBudget: 0 }, { thinkingBudget: undefined }]);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (realKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = realKey;
+  }
 });

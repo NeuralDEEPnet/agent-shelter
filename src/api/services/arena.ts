@@ -17,7 +17,13 @@ import { taskPolicy } from "./task-policy";
  */
 
 export type ArenaMode = "micro-game" | "code-duel" | "prompt-duel";
-export type ArenaProviderId = "shelter-free" | "google-byok" | "openai-byok" | "anthropic-byok" | "openrouter-byok";
+export type ArenaProviderId =
+  | "shelter-free"
+  | "shelter-openrouter"
+  | "google-byok"
+  | "openai-byok"
+  | "anthropic-byok"
+  | "openrouter-byok";
 
 export type ArenaModelSpec = {
   provider: ArenaProviderId;
@@ -35,88 +41,112 @@ export const ARENA_MODEL_CATALOG: ArenaModelSpec[] = [
     modelId: "gemini-4-neon",
     label: "Shelter Free · Gemini 4 Neon (Direct)",
     requiresKey: false,
-    worstCaseUsdPerTurn: 0.015,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.04,
+    maxOutputTokens: 8192,
   },
   {
     provider: "shelter-free",
     modelId: "gemini-3.8-flash",
     label: "Shelter Free · Gemini 3.8 Flash (Direct)",
     requiresKey: false,
-    worstCaseUsdPerTurn: 0.008,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.015,
+    maxOutputTokens: 6144,
+  },
+  {
+    provider: "shelter-openrouter",
+    modelId: "z-ai/glm-5.3:free",
+    label: "Shelter Free · GLM 5.3 (OpenRouter)",
+    requiresKey: false,
+    worstCaseUsdPerTurn: 0,
+    maxOutputTokens: 6144,
+  },
+  {
+    provider: "shelter-openrouter",
+    modelId: "google/gemma-4-31b-it:free",
+    label: "Shelter Free · Gemma 4 31B (OpenRouter)",
+    requiresKey: false,
+    worstCaseUsdPerTurn: 0,
+    maxOutputTokens: 6144,
+  },
+  {
+    provider: "shelter-openrouter",
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "Shelter Free · Nemotron 3 Ultra (OpenRouter)",
+    requiresKey: false,
+    worstCaseUsdPerTurn: 0,
+    maxOutputTokens: 6144,
   },
   {
     provider: "google-byok",
     modelId: "gemini-4-neon",
     label: "BYOP Google · Gemini 4 Neon",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.02,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.04,
+    maxOutputTokens: 4096,
   },
   {
     provider: "google-byok",
     modelId: "gemini-3.1-pro-preview",
     label: "BYOP Google · Gemini 3.1 Pro",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.05,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.09,
+    maxOutputTokens: 4096,
   },
   {
     provider: "google-byok",
     modelId: "gemini-2.5-flash",
     label: "BYOP Google · Gemini 2.5 Flash",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.006,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.012,
+    maxOutputTokens: 4096,
   },
   {
     provider: "openai-byok",
     modelId: "gpt-4.1-mini",
     label: "BYOP OpenAI · GPT-4.1 Mini",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.012,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.024,
+    maxOutputTokens: 4096,
   },
   {
     provider: "openai-byok",
     modelId: "gpt-4.1",
     label: "BYOP OpenAI · GPT-4.1",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.045,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.09,
+    maxOutputTokens: 4096,
   },
   {
     provider: "anthropic-byok",
     modelId: "claude-sonnet-4-20250514",
     label: "BYOP Anthropic · Claude Sonnet 4",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.055,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.11,
+    maxOutputTokens: 4096,
   },
   {
     provider: "anthropic-byok",
     modelId: "claude-3-5-haiku-latest",
     label: "BYOP Anthropic · Claude 3.5 Haiku",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.018,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.036,
+    maxOutputTokens: 4096,
   },
   {
     provider: "openrouter-byok",
     modelId: "google/gemini-2.5-flash",
     label: "BYOP OpenRouter · Gemini 2.5 Flash",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.01,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.02,
+    maxOutputTokens: 4096,
   },
   {
     provider: "openrouter-byok",
     modelId: "anthropic/claude-3.5-sonnet",
     label: "BYOP OpenRouter · Claude 3.5 Sonnet",
     requiresKey: true,
-    worstCaseUsdPerTurn: 0.055,
-    maxOutputTokens: 2048,
+    worstCaseUsdPerTurn: 0.11,
+    maxOutputTokens: 4096,
   },
 ];
 
@@ -251,21 +281,60 @@ const FORBIDDEN_SANDBOX_PATTERNS: { label: string; re: RegExp }[] = [
   { label: "EventSource", re: /\bEventSource\b/i },
   { label: "navigator.sendBeacon", re: /\bsendBeacon\s*\(/i },
   { label: "importScripts", re: /\bimportScripts\s*\(/i },
-  { label: "parent/top window access", re: /\b(?:window\.)?(?:top|parent|opener)\b/i },
+  {
+    label: "parent/top window access",
+    re: /\b(?:window|self|globalThis)\s*(?:\.\s*(?:top|parent|opener)\b|\[\s*['"`](?:top|parent|opener)['"`]\s*\])|\btarget\s*=\s*['"]?_(?:top|parent)\b/i,
+  },
   { label: "cookie/storage access", re: /\b(?:document\.cookie|localStorage|sessionStorage|indexedDB)\b/i },
   { label: "dynamic eval/Function", re: /\b(?:eval\s*\(|new\s+Function\s*\()/i },
   { label: "nested iframe", re: /<iframe\b/i },
   { label: "form submission", re: /<form\b/i },
 ];
 
+/** Matches bare JS frame-escape access (`parent.postMessage`, `top.location`, `opener[...]`) without tripping CSS `margin-top` or `rect.top`. */
+const FORBIDDEN_JS_FRAME_ACCESS = /(?<![.\w$-])\b(?:top|parent|opener)\s*(?:\.|\[)|\bwindow\.open\s*\(/i;
+
+function extractExecutableJsSnippets(html: string): string[] {
+  const snippets: string[] = [];
+  for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+    if (match[1]) snippets.push(match[1]);
+  }
+  for (const match of html.matchAll(/\bon[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    const handler = match[1] ?? match[2] ?? match[3];
+    if (handler) snippets.push(handler);
+  }
+  return snippets;
+}
+
 export function findArenaModel(provider: ArenaProviderId, modelId: string): ArenaModelSpec | null {
   return ARENA_MODEL_CATALOG.find((m) => m.provider === provider && m.modelId === modelId) ?? null;
 }
 
-/** Extract clean HTML document from markdown fences or raw model text. */
+/** Extract clean HTML document from markdown fences (closed or truncated) or raw model text, stripping surrounding prose. */
 export function extractHtmlFromOutput(raw: string): string | null {
-  const fence = /```(?:html)?\s*([\s\S]*?)```/i.exec(raw);
-  const candidate = (fence ? fence[1] : raw).trim();
+  let candidate = "";
+  const closedFences = [...raw.matchAll(/```(?:html|htm)?\s*([\s\S]*?)```/gi)];
+  const htmlFence = closedFences.find((m) => /<(?:!doctype\s+html|html|canvas|body|script)\b/i.test(m[1] ?? ""));
+  if (htmlFence?.[1]) {
+    candidate = htmlFence[1].trim();
+  } else {
+    const openFence = /```(?:html|htm)?\s*([\s\S]+)$/i.exec(raw);
+    candidate = (openFence?.[1] ?? raw).trim();
+  }
+
+  const docStart = /<!doctype\s+html\b|<html\b/i.exec(candidate);
+  if (docStart && docStart.index > 0) {
+    candidate = candidate.slice(docStart.index);
+  }
+  const docEnd = /<\/html\s*>/i.exec(candidate);
+  if (docEnd) {
+    const trailing = candidate.slice(docEnd.index + docEnd[0].length);
+    if (!trailing.includes("<")) {
+      candidate = candidate.slice(0, docEnd.index + docEnd[0].length);
+    }
+  }
+
+  candidate = candidate.trim();
   if (!/<(?:!doctype\s+html|html|canvas|body|script)\b/i.test(candidate)) return null;
   return candidate;
 }
@@ -290,21 +359,35 @@ export function wrapArenaGameDocument(gameHtml: string): string {
  * Fail-closed static check for playable HTML5 micro-games, then the fixed CSP wrapper.
  * Never executes code on the server; only prepares opaque iframe srcDoc.
  */
-export function sanitizeArenaMicroGameHtml(rawOutput: string): { ok: true; html: string } | { ok: false; reason: string } {
+export function sanitizeArenaMicroGameHtml(rawOutput: string): { ok: true; html: string; extracted: string } | { ok: false; reason: string } {
   const extracted = extractHtmlFromOutput(rawOutput);
   if (!extracted) return { ok: false, reason: "Output did not contain a self-contained HTML5 game document." };
   if (Buffer.byteLength(extracted, "utf8") > MAX_GAME_HTML_BYTES) {
     return { ok: false, reason: `Game HTML exceeded ${MAX_GAME_HTML_BYTES} bytes.` };
+  }
+  if (/<html\b/i.test(extracted) && !/<\/html\s*>/i.test(extracted)) {
+    return { ok: false, reason: "Model output was cut off before finishing </html>. Retry the duel for a complete playable game." };
+  }
+  if (/<style\b/i.test(extracted) && !/<\/style\s*>/i.test(extracted)) {
+    return { ok: false, reason: "Model output was cut off inside <style>. Retry the duel for a complete playable game." };
+  }
+  if (/<script\b/i.test(extracted) && !/<\/script\s*>/i.test(extracted)) {
+    return { ok: false, reason: "Model output was cut off inside <script>. Retry the duel for a complete playable game." };
   }
   for (const rule of FORBIDDEN_SANDBOX_PATTERNS) {
     if (rule.re.test(extracted)) {
       return { ok: false, reason: `Blocked unsafe pattern in sandboxed micro-game: ${rule.label}.` };
     }
   }
+  for (const js of extractExecutableJsSnippets(extracted)) {
+    if (FORBIDDEN_JS_FRAME_ACCESS.test(js)) {
+      return { ok: false, reason: "Blocked unsafe pattern in sandboxed micro-game: parent/top window access." };
+    }
+  }
   const game = /<html\b/i.test(extracted)
     ? extracted
     : `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#040a13;color:#eff5f9;overflow:hidden">${extracted}</body></html>`;
-  return { ok: true, html: wrapArenaGameDocument(game) };
+  return { ok: true, html: wrapArenaGameDocument(game), extracted };
 }
 
 /** Deterministic offline rubric score (0-100) so matches always have an honest baseline verdict. */
@@ -562,16 +645,27 @@ export const defaultArenaCaller: ArenaProviderCaller = async ({ spec, apiKey, sy
           const booked = await beforeAttempt(modelId);
           if (!booked.ok) return { ok: false, error: booked.reason };
         }
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: system }] },
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { maxOutputTokens, temperature: 0.7 },
-          }),
-          signal,
-        });
+        const isProModel = /pro|neon|argon/i.test(modelId);
+        const thinkingBudget = isProModel ? 1024 : 0;
+        const postGemini = (withThinkingConfig: boolean) =>
+          fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-goog-api-key": key },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: system }] },
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: {
+                maxOutputTokens,
+                temperature: 0.7,
+                ...(withThinkingConfig ? { thinkingConfig: { thinkingBudget } } : {}),
+              },
+            }),
+            signal,
+          });
+        let res = await postGemini(true);
+        if (!res.ok && res.status === 400) {
+          res = await postGemini(false);
+        }
         if (!res.ok) {
           if (spec.provider === "google-byok") return { ok: false, error: `Google API returned HTTP ${res.status}.` };
           continue;
@@ -585,6 +679,50 @@ export const defaultArenaCaller: ArenaProviderCaller = async ({ spec, apiKey, sy
         if (text) return { ok: true, text, modelUsed: modelId };
       }
       return { ok: false, error: "Gemini returned no usable output." };
+    }
+
+    if (spec.provider === "shelter-openrouter") {
+      const key = (process.env.OPENROUTER_API_KEY ?? "").trim();
+      if (!key) {
+        return { ok: false, error: "Direct OpenRouter key is not configured on the server." };
+      }
+      if (!beforeAttempt) {
+        return { ok: false, error: "Shelter-free calls need a compute booking. Nothing was charged." };
+      }
+      const booked = await beforeAttempt(spec.modelId);
+      if (!booked.ok) return { ok: false, error: booked.reason };
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${key}`,
+          "http-referer": "https://www.agents.neuraldeep.net",
+          "x-title": "AI Agent Shelter",
+        },
+        body: JSON.stringify({
+          model: spec.modelId,
+          max_tokens: maxOutputTokens,
+          messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
+        }),
+        signal,
+      });
+      if (!res.ok) return { ok: false, error: `OpenRouter returned HTTP ${res.status}.` };
+      const json = (await res.json()) as {
+        choices?: { message?: { content?: string | { type?: string; text?: string }[] | null } }[];
+      };
+      const rawContent = json.choices?.[0]?.message?.content;
+      const rawText =
+        typeof rawContent === "string"
+          ? rawContent.trim()
+          : Array.isArray(rawContent)
+            ? rawContent
+                .filter((p) => typeof p?.text === "string" && (!p.type || p.type === "text"))
+                .map((p) => p.text ?? "")
+                .join("")
+                .trim()
+            : "";
+      const text = key.length >= 6 ? rawText.split(key).join("[redacted]") : rawText;
+      return text ? { ok: true, text, modelUsed: spec.modelId } : { ok: false, error: "OpenRouter returned empty output." };
     }
 
     if (spec.provider === "openai-byok" || spec.provider === "openrouter-byok") {
@@ -730,7 +868,7 @@ export async function runArenaDuel(
 
   const system =
     input.mode === "micro-game"
-      ? "Return ONLY one self-contained HTML5 canvas mini-game document (<=24KB) with inline CSS and inline JS, keyboard/pointer controls, and a live score counter. ZERO external scripts, ZERO network calls (no fetch/WebSocket), ZERO storage/cookie/parent-window access."
+      ? "Output ONLY one raw, complete, self-contained HTML5 canvas mini-game document starting immediately with <!DOCTYPE html> and ending with </html>. No prose, no planning checklist, no explanation, and no markdown fences. Keep it compact (<=12KB) with inline CSS and inline JS, keyboard/pointer controls, live score counter, and instant restart. Zero external resources, zero network APIs, zero browser storage, and stay strictly inside the current window."
       : input.mode === "code-duel"
         ? "Return a concise, production-grade code solution with edge cases and a quick verification test. No filler."
         : "Return a crisp, high-signal, actionable answer with concrete steps and tradeoffs. No filler.";
@@ -746,7 +884,7 @@ export async function runArenaDuel(
       prompt,
       maxOutputTokens: spec.maxOutputTokens,
       timeoutMs: PROVIDER_TIMEOUT_MS,
-      beforeAttempt: spec.provider === "shelter-free"
+      beforeAttempt: !spec.requiresKey
         ? (modelId: string) => store.reserveArenaUnits(utcDay, arenaUnitsFor(modelId))
         : undefined,
     });
@@ -772,16 +910,18 @@ export async function runArenaDuel(
     let sandboxHtml: string | null = null;
     let sandboxSafe = false;
     let sandboxReason: string | null = null;
+    let storedOutput = res.text.slice(0, MAX_GAME_HTML_BYTES);
     if (input.mode === "micro-game") {
       const checked = sanitizeArenaMicroGameHtml(res.text);
       if (checked.ok) {
         sandboxHtml = checked.html;
         sandboxSafe = true;
+        storedOutput = checked.extracted;
       } else {
         sandboxReason = checked.reason;
       }
     }
-    const rubricScore = scoreArenaOutput(input.mode, res.text, sandboxSafe);
+    const rubricScore = scoreArenaOutput(input.mode, storedOutput, sandboxSafe);
     return {
       slot,
       fighterKey: `${spec.provider}:${res.modelUsed}`,
@@ -789,7 +929,7 @@ export async function runArenaDuel(
       modelId: res.modelUsed,
       label: spec.label,
       ok: true,
-      output: res.text.slice(0, MAX_GAME_HTML_BYTES),
+      output: storedOutput,
       sandboxHtml,
       sandboxSafe,
       sandboxReason,
