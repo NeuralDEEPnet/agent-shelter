@@ -8,7 +8,7 @@
   },
   "license": "MIT",
   "private": true,
-  "version": "1.73.0",
+  "version": "1.79.0",
   "type": "module",
   "scripts": {
     "dev:vite": "vite --host 0.0.0.0 2>&1 | tee -a vite-dev.log",
@@ -37,7 +37,7 @@
     "prod:build:vite": "node scripts/build-prod-staged.mjs",
     "prod:build:types": "mkdir -p dist && cp dev-api-exports.d.ts dist/api-exports.d.ts.tmp && mv dist/api-exports.d.ts.tmp dist/api-exports.d.ts",
     "prod:build": "dotenv -e .env.production -- run-s prod:migrations prod:build:vite prod:build:types",
-    "prod:migrations": "dotenv -e .env.production -- prisma migrate deploy 2>&1 | tee -a api-prod.log",
+    "prod:migrations": "dotenv -e .env.production -- node scripts/prod-migrations-retry.mjs",
     "prod:free-ports": "for f in node_modules/.cache/agent-shelter-prod-supervisor.pid node_modules/.cache/agent-shelter-prod-vite-supervisor.pid; do if [ -f \"$f\" ]; then kill $(cat \"$f\") 2>/dev/null || true; rm -f \"$f\"; fi; done; for p in $PORT $((PORT+1)); do lsof -ti :$p | xargs -r kill -9 2>/dev/null; done; true",
     "prod:vite": "node scripts/supervise-prod-vite.mjs 2>&1 | tee -a vite-prod.log",
     "prod:api": "sh scripts/run-built-api.sh 2>&1 | tee -a api-prod.log",
