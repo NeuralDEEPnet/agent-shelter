@@ -179,6 +179,7 @@ export async function processProblemSolve(input: { userId: string; sessionId: st
       // Only the person's own words name sources. Addresses in earlier answers or fetched
       // pages are never fetched on their own, so nothing can be steered into leaking this chat.
       sourceUrls: sourceUrlsIn(task),
+      verificationTask: task,
       fetchableUrls: [task, ...view.messages.slice(-7, -1).filter((m) => m.role === "user").map((m) => m.content)].flatMap((text) => sourceUrlsIn(text, 12)),
       tier: "fast", maxSteps: 3, maxOutputTokens: 1600,
       deps: {
@@ -196,7 +197,9 @@ export async function processProblemSolve(input: { userId: string; sessionId: st
     if (!answer || !taskPolicy(answer).ok || !runStaticChecks({ texts: [answer], urls: [], toolNames: [] }).passed) throw new Error("output-refused");
     const assistant: SolverMessage = { id: randomUUID(), role: "assistant", content: answer, createdAt: new Date().toISOString(), trace: out.steps.map(({ kind, label, summary, ok: success, durationMs }) => ({ kind, label, summary, ok: success, durationMs })), citations: out.citations };
     await append(userId, { sessionId, type: "message", message: assistant, runId });
-    await append(userId, { sessionId, type: "status", status: "done", runId });
+    await append(userId, out.verification.ok
+      ? { sessionId, type: "status", status: "done", runId }
+      : { sessionId, type: "status", status: "failed", runId, failure: "This answer is incomplete or could not be verified. Your conversation and available draft are saved. No payment was taken." });
   } catch {
     await append(userId, { sessionId, type: "status", status: "failed", runId, failure: "This solve could not finish within the available model, safety or compute limits. Your message is saved. No payment was taken." });
   }

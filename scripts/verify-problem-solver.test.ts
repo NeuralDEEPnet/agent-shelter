@@ -62,7 +62,7 @@ test("queued solves are idempotent, private, and reserve each model call before 
   await processProblemSolve({ userId: owner, sessionId, runId }, { loop: async (input) => {
     loops++;
     await input.deps!.completeReasoning!({ system: "proof", turns: [], fetchImpl: async () => Response.json({ candidates: [{ content: { parts: [{ text: "Welcome!" }] } }] }) });
-    return { answer: "Welcome to our workshop. Bring your curiosity and make something useful.", steps: [], citations: [], model: "offline-proof", totalDurationMs: 1 };
+    return { answer: "Welcome to our workshop. Bring your curiosity and make something useful.", steps: [], citations: [], model: "offline-proof", totalDurationMs: 1, verification: { ok: true, unmet: [] } };
   } });
   const finished = await getPrivateSolverSession(owner, { sessionId });
   assert.equal(finished.ok && finished.data.status, "done");
@@ -86,13 +86,31 @@ test("a message without a conversation id starts a new chat, and only the person
   assert.notEqual(prepared.data.sessionId, first.data.sessionId, "New chat must not reopen the latest conversation");
   assert.equal(prepared.data.messages.length, 1);
   claimIds.push(`solver-run:${prepared.data.runId}`);
-  let seen: { sourceUrls?: string[]; fetchableUrls?: string[] } = {};
+  let seen: { sourceUrls?: string[]; fetchableUrls?: string[]; verificationTask?: string } = {};
   await processProblemSolve({ userId: owner, sessionId: prepared.data.sessionId, runId: prepared.data.runId }, { loop: async (input) => {
-    seen = { sourceUrls: input.sourceUrls, fetchableUrls: input.fetchableUrls };
+    seen = { sourceUrls: input.sourceUrls, fetchableUrls: input.fetchableUrls, verificationTask: input.verificationTask };
     return { answer: "The guide covers setup, limits and support.", steps: [], citations: [], model: "offline-proof", totalDurationMs: 1, verification: { ok: true, unmet: [] } };
   } });
   assert.deepEqual(seen.sourceUrls, ["https://docs.example.org/guide"]);
   assert.deepEqual(seen.fetchableUrls, ["https://docs.example.org/guide"]);
+  assert.equal(seen.verificationTask, "Summarize https://docs.example.org/guide for our team.");
+});
+
+test("an unverified run saves its draft but is not marked done", async () => {
+  const prepared = await prepareProblemSolve(owner, { message: "Write a short workshop agenda." });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  if (!prepared.ok || !prepared.data.runId) return;
+  const { sessionId, runId } = prepared.data;
+  claimIds.push(`solver-run:${runId}`);
+  await processProblemSolve({ userId: owner, sessionId, runId }, { loop: async () => ({
+    answer: "Incomplete draft: introductions and workshop goals.",
+    steps: [], citations: [], model: "offline-proof", totalDurationMs: 1,
+    verification: { ok: false, unmet: ["no-final-answer"] },
+  }) });
+  const result = await getPrivateSolverSession(owner, { sessionId });
+  assert.equal(result.ok && result.data.status, "failed");
+  assert.equal(result.ok && result.data.pending, false);
+  assert.equal(result.ok && result.data.messages.at(-1)?.content, "Incomplete draft: introductions and workshop goals.");
 });
 
 test("a refused new chat leaves no empty conversation behind", async () => {
